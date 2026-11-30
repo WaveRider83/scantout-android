@@ -2,4 +2,5 @@
 <paths>
     <files-path name="scans" path="scans/" />
     <cache-path name="updates" path="update/" />
+    <cache-path name="wo" path="wo/" />
 </paths>
