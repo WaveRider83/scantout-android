@@ -890,21 +890,31 @@ private fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> U
             val aspect = bmpSafe.width.toFloat() / bmpSafe.height.toFloat()
             val maxH = 340.dp
             BoxWithConstraints(
-                Modifier.fillMaxWidth().height(maxH).clipToBounds(),
+                Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
-            // conteneur plein largeur x maxH : le zoom peut occuper tout l'espace disponible
-            val w = minOf(maxWidth, maxH * aspect)
+            // le cadre grandit en layout avec le zoom jusqu'à la largeur écran, puis relais graphique
+            val w0 = minOf(maxWidth, maxH * aspect)
+            val cap = (maxWidth / w0).coerceAtLeast(1f)
+            val layoutZoom = minOf(zoom, cap)
+            val layerZoom = zoom / layoutZoom
+            val w = w0 * layoutZoom
             val h = w / aspect
             Box(
                 Modifier
                     .size(w, h)
-                    .clipToBounds()
                     .onGloballyPositioned { viewSize = it.size }
                     .pointerInput(Unit) {
                         detectTransformGestures { _, panChange, zoomChange, _ ->
-                            zoom = (zoom * zoomChange).coerceIn(1f, 6f)
-                            pan += panChange * zoom
+                            val nz = (zoom * zoomChange).coerceIn(1f, 8f)
+                            zoom = nz
+                            val lz = nz / minOf(nz, cap)
+                            val maxPanX = viewSize.width * (lz - 1f) / 2f
+                            val maxPanY = viewSize.height * (lz - 1f) / 2f
+                            pan = Offset(
+                                (pan.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                                (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY)
+                            )
                         }
                     }
                     .pointerInput(shownZones().size, viewSize) {
@@ -912,9 +922,10 @@ private fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> U
                             if (viewSize.width == 0) return@detectTapGestures
                             val cx = viewSize.width / 2f
                             val cy = viewSize.height / 2f
+                            val lz = zoom / minOf(zoom, cap)
                             // position dans le repere de l'image non transformee
-                            val lx = (offset.x - cx - pan.x) / zoom + cx
-                            val ly = (offset.y - cy - pan.y) / zoom + cy
+                            val lx = (offset.x - cx - pan.x) / lz + cx
+                            val ly = (offset.y - cy - pan.y) / lz + cy
                             val sx = bmpSafe.width.toFloat() / viewSize.width
                             val sy = bmpSafe.height.toFloat() / viewSize.height
                             val ix = lx * sx
@@ -933,8 +944,8 @@ private fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> U
                     Modifier
                         .fillMaxSize()
                         .graphicsLayer(
-                            scaleX = zoom,
-                            scaleY = zoom,
+                            scaleX = layerZoom,
+                            scaleY = layerZoom,
                             translationX = pan.x,
                             translationY = pan.y
                         )

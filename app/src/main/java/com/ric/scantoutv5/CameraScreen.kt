@@ -69,7 +69,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
     val imageCapture = remember {
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-            .setTargetResolution(android.util.Size(1440, 1080))
+            .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
             .build()
     }
     var camera by remember { mutableStateOf<Camera?>(null) }
@@ -125,7 +125,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
                 future.addListener({
                     val provider = future.get()
                     val preview = Preview.Builder()
-                        .setTargetResolution(android.util.Size(1440, 1080))
+                        .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
                         .build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
