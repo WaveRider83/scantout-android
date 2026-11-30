@@ -112,12 +112,15 @@ private fun sanitizeFileName(raw: String): String {
     return cleaned.ifBlank { "captures_ocr" }
 }
 
+private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
+
+/** Suggestions courtes type numéro de série : jetons alphanumériques 5-20 car. avec lettres ET chiffres. */
 private fun shareSuggestions(context: android.content.Context, files: List<File>): List<String> =
     files.asSequence()
-        .flatMap { ocrTextOf(context, it)?.lines()?.asSequence() ?: emptySequence() }
-        .map { it.trim() }
-        .filter { it.length >= 4 }
-        .distinct()
+        .flatMap { ocrTextOf(context, it)?.let { t -> snToken.findAll(t) } ?: emptySequence() }
+        .map { it.value.trim().trim('-', '_', '.', '/') }
+        .filter { it.length in 5..20 && it.any(Char::isLetter) && it.any(Char::isDigit) }
+        .distinctBy { it.uppercase() }
         .take(4)
         .toList()
 
@@ -1432,12 +1435,12 @@ fun CapturesScreen(onBack: () -> Unit) {
         val suggestions = remember(checked) { shareSuggestions(context, selFiles) }
         SuggestNameDialog(
             title = "Nouveau groupe",
-            initial = suggestions.firstOrNull() ?: "",
+            initial = "",
             suggestions = suggestions,
             confirmLabel = "Créer",
             onDismiss = { showNewGroupFromSel = false },
             onConfirm = { name ->
-                val g = GroupsStore.create(context, name)
+                val g = GroupsStore.create(context, name.ifBlank { "Nouveau groupe" })
                 GroupsStore.addPages(context, g.id, selFiles.map { it.name })
                 refreshGroups()
                 toast(context, "Groupe « $name » créé")
