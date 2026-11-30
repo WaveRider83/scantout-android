@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Folder
@@ -965,6 +966,8 @@ fun CapturesScreen(onBack: () -> Unit) {
     LaunchedEffect(detailState) { snapshotFlow { detailState.firstVisibleItemIndex }.collectLatest { Settings.setScrollPos(context, "DETAIL", it) } }
     var selectionMode by remember { mutableStateOf(false) }
     var checked by remember { mutableStateOf(setOf<String>()) }
+    var showWo by remember { mutableStateOf(false) }
+    var woSource by remember { mutableStateOf<String?>(null) }
     fun groupSelected(g: CaptureGroup): Boolean {
         if (g.pages.isEmpty()) return false
         val dir = CapturesStore.scansDir(context)
@@ -988,8 +991,13 @@ fun CapturesScreen(onBack: () -> Unit) {
         }
     }
 
-    BackHandler(enabled = selected != null || selectionMode) {
-        if (selected != null) {
+    BackHandler(enabled = showWo || selected != null || selectionMode) {
+        if (showWo) {
+            showWo = false
+            woSource = null
+            checked = emptySet()
+            selectionMode = false
+        } else if (selected != null) {
             selected = null
             captures = CapturesStore.list(context)
         } else {
@@ -1013,6 +1021,15 @@ fun CapturesScreen(onBack: () -> Unit) {
         g.pages.map { File(CapturesStore.scansDir(context), it) }.filter { it.exists() }
 
     val current = selected
+    if (showWo) {
+        com.ric.scantoutv5.wo.WoScreen(sourcePath = woSource, onBack = {
+            showWo = false
+            woSource = null
+            checked = emptySet()
+            selectionMode = false
+        })
+        return
+    }
     if (current != null) {
         CaptureDetail(file = current, onBack = {
             selected = null
@@ -1105,6 +1122,14 @@ fun CapturesScreen(onBack: () -> Unit) {
                     shareFiles(shown.filter { it.absolutePath in checked })
                 }, enabled = checked.isNotEmpty()) {
                     Icon(Icons.Default.Share, contentDescription = "Partager la sélection",
+                        tint = if (checked.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = {
+                    woSource = captures.filter { it.absolutePath in checked }
+                        .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
+                    showWo = true
+                }, enabled = checked.isNotEmpty()) {
+                    Icon(Icons.Default.Description, contentDescription = "Créer un WO depuis la sélection (cliché le plus ancien)",
                         tint = if (checked.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Box {
