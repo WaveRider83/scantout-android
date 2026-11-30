@@ -46,6 +46,29 @@ object CapturesStore {
         }
     }
 
+    private val exifTimeCache = java.util.concurrent.ConcurrentHashMap<String, Long>() // -1 = pas d'EXIF
+
+    /** Date de prise selon l'EXIF (DateTimeOriginal, sinon DateTimeDigitized, sinon DateTime), ou null. Mise en cache par (chemin + mtime). */
+    fun exifTime(file: File): Long? {
+        val key = file.path + ":" + file.lastModified()
+        val v = exifTimeCache.getOrPut(key) {
+            try {
+                val exif = androidx.exifinterface.media.ExifInterface(file.absolutePath)
+                val s = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL)
+                    ?: exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_DIGITIZED)
+                    ?: exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME)
+                if (s.isNullOrBlank()) -1L
+                else SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).parse(s.trim())?.time ?: -1L
+            } catch (e: Exception) {
+                -1L
+            }
+        }
+        return if (v == -1L) null else v
+    }
+
+    /** Date d'affichage/tri : EXIF si présent, sinon lastModified. */
+    fun photoTime(file: File): Long = exifTime(file) ?: file.lastModified()
+
     fun deleteAll(context: Context) {
         scansDir(context).listFiles()?.forEach { it.delete() }
     }
