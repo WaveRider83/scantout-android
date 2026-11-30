@@ -324,8 +324,11 @@ fun loadRotatedBitmap(context: android.content.Context, file: java.io.File, maxD
 
 fun rotateBitmapTop(src: android.graphics.Bitmap, degrees: Float): android.graphics.Bitmap {
     if (degrees % 360f == 0f) return src
-    val m = android.graphics.Matrix().apply { postRotate(degrees, src.width / 2f, src.height / 2f) }
-    val out = android.graphics.Bitmap.createBitmap(src.width, src.height, android.graphics.Bitmap.Config.ARGB_8888)
+    val m = android.graphics.Matrix().apply { postRotate(degrees) }
+    val bounds = android.graphics.RectF(0f, 0f, src.width.toFloat(), src.height.toFloat())
+    m.mapRect(bounds)
+    val out = android.graphics.Bitmap.createBitmap(bounds.width().toInt(), bounds.height().toInt(), android.graphics.Bitmap.Config.ARGB_8888)
+    m.postTranslate(-bounds.left, -bounds.top)
     val c = android.graphics.Canvas(out)
     c.drawColor(android.graphics.Color.WHITE)
     c.drawBitmap(src, m, null)

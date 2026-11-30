@@ -83,6 +83,22 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
     var lastCaptured by remember { mutableStateOf<File?>(null) }
     var capturing by remember { mutableStateOf(false) }
     val executor = remember { Executors.newSingleThreadExecutor() }
+    val previewHolder = remember { object { var view: PreviewView? = null } }
+
+    // B: la photo enregistrée = exactement le cadre visible en visée (recadrage centré à l'aspect de l'écran)
+    fun cropToPreviewView(file: File, viewW: Int, viewH: Int) {
+        if (viewW <= 0 || viewH <= 0) return
+        val bmp = CapturesStore.decodeBitmap(file, 10000) ?: return
+        val scale = maxOf(viewW.toFloat() / bmp.width, viewH.toFloat() / bmp.height)
+        val visW = (viewW / scale).toInt().coerceAtMost(bmp.width)
+        val visH = (viewH / scale).toInt().coerceAtMost(bmp.height)
+        if (visW >= bmp.width && visH >= bmp.height) { bmp.recycle(); return }
+        val x = (bmp.width - visW) / 2
+        val y = (bmp.height - visH) / 2
+        val cropped = android.graphics.Bitmap.createBitmap(bmp, x, y, visW, visH)
+        java.io.FileOutputStream(file).use { cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, it) }
+        cropped.recycle(); bmp.recycle()
+    }
 
     Box(
         Modifier
@@ -104,10 +120,13 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
                 val previewView = PreviewView(ctx).apply {
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                 }
+                previewHolder.view = previewView
                 val future = ProcessCameraProvider.getInstance(ctx)
                 future.addListener({
                     val provider = future.get()
-                    val preview = Preview.Builder().build().also {
+                    val preview = Preview.Builder()
+                        .setTargetResolution(android.util.Size(1440, 1080))
+                        .build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
                     try {
@@ -188,12 +207,17 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
                 onClick = {
                     if (capturing) return@Button
                     capturing = true
+                    (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
+                        imageCapture.targetRotation = it
+                    }
                     val out = CapturesStore.newCaptureFile(context)
                     imageCapture.takePicture(
                         ImageCapture.OutputFileOptions.Builder(out).build(),
                         executor,
                         object : ImageCapture.OnImageSavedCallback {
                             override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                                val pv = previewHolder.view
+                                if (pv != null) cropToPreviewView(out, pv.width, pv.height)
                                 capturing = false
                                 lastCaptured = out
                             }
