@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -114,14 +115,15 @@ private fun sanitizeFileName(raw: String): String {
 
 private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 
-/** Suggestions courtes type numéro de série : jetons alphanumériques 5-20 car. avec lettres ET chiffres. */
+/** Suggestions courtes type numéro de série : jetons alphanumériques 5-20 car. avec lettres ET chiffres. Triés chronologiquement (le 1er fichier porte les premières suggestions). */
 private fun shareSuggestions(context: android.content.Context, files: List<File>): List<String> =
-    files.asSequence()
+    files.sortedBy { runCatching { CapturesStore.photoTime(it) }.getOrDefault(Long.MAX_VALUE) }
+        .asSequence()
         .flatMap { ocrTextOf(context, it)?.let { t -> snToken.findAll(t) } ?: emptySequence() }
         .map { it.value.trim().trim('-', '_', '.', '/') }
         .filter { it.length in 5..20 && it.any(Char::isLetter) && it.any(Char::isDigit) }
         .distinctBy { it.uppercase() }
-        .take(4)
+        .take(12)
         .toList()
 
 private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String): File? = runCatching {
@@ -650,6 +652,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SuggestNameDialog(
     title: String,
@@ -673,8 +676,8 @@ private fun SuggestNameDialog(
                 )
                 if (suggestions.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        suggestions.distinct().take(6).forEach { s ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        suggestions.distinct().take(12).forEach { s ->
                             AssistChip(onClick = { name = s }, label = { Text(s.take(40), maxLines = 1) })
                         }
                     }
@@ -1434,7 +1437,8 @@ fun CapturesScreen(onBack: () -> Unit) {
 
     if (showNewGroupFromSel) {
         val selFiles = captures.filter { it.absolutePath in checked }
-        val suggestions = remember(checked) { shareSuggestions(context, selFiles) }
+        val firstChrono = selFiles.minByOrNull { runCatching { CapturesStore.photoTime(it) }.getOrDefault(Long.MAX_VALUE) }
+        val suggestions = remember(checked) { firstChrono?.let { shareSuggestions(context, listOf(it)) } ?: emptyList() }
         SuggestNameDialog(
             title = "Nouveau groupe",
             initial = "",
