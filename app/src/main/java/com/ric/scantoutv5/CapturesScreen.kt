@@ -393,7 +393,9 @@ private fun DragHandleIcon(onDragStart: () -> Unit, onDrag: (Offset) -> Unit, on
 @Composable
 private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, rounded: Boolean = true, showBadge: Boolean = true) {
     val context = LocalContext.current
-    val first = GroupsStore.effectiveCover(group)?.let { File(CapturesStore.scansDir(context), it).takeIf { f -> f.exists() } }
+    val scansDir = remember { CapturesStore.scansDir(context) }
+    val first = remember(group.pages, group.cover) { GroupsStore.effectiveCover(group, scansDir) }
+        ?.let { File(scansDir, it).takeIf { f -> f.exists() } }
     val bmp = remember(first?.absolutePath, group.pages) {
         first?.let { f -> loadRotatedBitmap(context, f, 512, OcrSelectionStore.loadRotation(context, f.name)) }?.asImageBitmap()
     }
@@ -2082,14 +2084,15 @@ private fun GroupCoverDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val current = GroupsStore.effectiveCover(group)
+    val current = GroupsStore.effectiveCover(group, CapturesStore.scansDir(context))
+    val sortedPages = remember(pages) { pages.sortedBy { CapturesStore.photoTime(it) } }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Image de couverture") },
         text = {
             Column {
-                TextButton(onClick = { onPick(null) }) { Text("Première page (par défaut)") }
-                val rows = pages.chunked(3)
+                TextButton(onClick = { onPick(null) }) { Text("La plus ancienne (par défaut)") }
+                val rows = sortedPages.chunked(3)
                 rows.forEach { row ->
                     Row {
                         row.forEach { f ->
