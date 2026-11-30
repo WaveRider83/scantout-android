@@ -7,3 +7,4 @@ build/
 *.apk
 PLAN_V5.md
 .kotlin/
+tools/smoke_shots/
