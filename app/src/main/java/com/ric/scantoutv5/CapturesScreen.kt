@@ -549,7 +549,7 @@ private fun GroupGridItem(group: CaptureGroup, selectionMode: Boolean, isChecked
         }
         Text((if (depth > 0) "↳ ".repeat(depth) else "") + group.name, style = MaterialTheme.typography.labelSmall, maxLines = 1,
             modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
-        Text("${group.pages.size} page(s) · ${fmtDateMs(group.createdAt)}",
+        Text("${group.pages.size} page(s) · ${fmtDateMs(CapturesStore.oldestPageTime(LocalContext.current, group.pages, group.createdAt))}",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
@@ -594,7 +594,7 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
         Column(Modifier.weight(1f)) {
             Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                 modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
-            Text("${group.pages.size} page(s) · ${fmtDateMs(group.createdAt)}",
+            Text("${group.pages.size} page(s) · ${fmtDateMs(CapturesStore.oldestPageTime(LocalContext.current, group.pages, group.createdAt))}",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (selectionMode) DragHandleIcon(onDragStart, onDrag, onDragEnd)
@@ -641,7 +641,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                 Column(Modifier.weight(1f)) {
                     Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                         modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
-                    Text("${group.pages.size} page(s) · ${fmtDateMs(group.createdAt)}",
+                    Text("${group.pages.size} page(s) · ${fmtDateMs(CapturesStore.oldestPageTime(LocalContext.current, group.pages, group.createdAt))}",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -691,9 +691,9 @@ private class CaptureEntry(val file: File, override val depth: Int = 0) : HistEn
     override val key get() = "f:" + file.name
     override val time get() = CapturesStore.photoTime(file)
 }
-private class GroupEntry(val group: CaptureGroup, override val depth: Int = 0) : HistEntry() {
+private class GroupEntry(val group: CaptureGroup, override val depth: Int = 0, val oldest: Long) : HistEntry() {
     override val key get() = "g:" + group.id
-    override val time get() = group.createdAt
+    override val time get() = oldest
 }
 
 @Composable
@@ -781,7 +781,7 @@ fun CapturesScreen(onBack: () -> Unit) {
     fun topLevelKeys(): List<String> {
         val grouped = groupsLive.value.flatMap { it.pages }.toSet()
         val items = captures.filter { it.name !in grouped }.map { CaptureEntry(it) } +
-            groupsLive.value.map { GroupEntry(it) }
+            groupsLive.value.map { GroupEntry(it, 0, CapturesStore.oldestPageTime(context, it.pages, it.createdAt)) }
         return sortItems(items).map { entryKey(it) }
     }
 
@@ -934,10 +934,10 @@ fun CapturesScreen(onBack: () -> Unit) {
         val childrenOf = groups.groupBy { it.parentId }
         val dir = CapturesStore.scansDir(context)
         val roots: List<HistEntry> = captures.filter { it.name !in grouped }.map { CaptureEntry(it, 0) } +
-            (childrenOf[null].orEmpty().map { GroupEntry(it, 0) })
+            (childrenOf[null].orEmpty().map { GroupEntry(it, 0, CapturesStore.oldestPageTime(context, it.pages, it.createdAt)) })
         fun rec(parentId: String?, depth: Int): List<HistEntry> = buildList {
             val kids = if (parentId == null) roots else emptyList()
-            val grp = if (parentId == null) kids else (childrenOf[parentId].orEmpty().map { GroupEntry(it, depth) })
+            val grp = if (parentId == null) kids else (childrenOf[parentId].orEmpty().map { GroupEntry(it, depth, CapturesStore.oldestPageTime(context, it.pages, it.createdAt)) })
             for (e in sortItems(grp)) {
                 add(e)
                 if (e is GroupEntry && e.group.id in expandedGroups) {
