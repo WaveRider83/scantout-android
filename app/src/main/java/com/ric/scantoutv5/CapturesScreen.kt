@@ -335,8 +335,7 @@ private fun ShareFormatDialog(files: List<File>, onDismiss: () -> Unit) {
 
 private enum class ViewMode { GRID, LIST, DETAIL }
 
-private fun fmtDate(f: File): String =
-    java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(f.lastModified()))
+private fun fmtDate(f: File): String = fmtDateMs(CapturesStore.photoTime(f))
 
 private fun fmtDateMs(ms: Long): String =
     java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ms))
@@ -685,7 +684,7 @@ private fun SuggestNameDialog(
 private sealed class HistEntry { abstract val key: String; abstract val time: Long; abstract val depth: Int }
 private class CaptureEntry(val file: File, override val depth: Int = 0) : HistEntry() {
     override val key get() = "f:" + file.name
-    override val time get() = file.lastModified()
+    override val time get() = CapturesStore.photoTime(file)
 }
 private class GroupEntry(val group: CaptureGroup, override val depth: Int = 0) : HistEntry() {
     override val key get() = "g:" + group.id
