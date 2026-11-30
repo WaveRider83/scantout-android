@@ -13,6 +13,14 @@ object Settings {
     private const val KEY_VIEW_MODE = "view_mode"
     private const val KEY_SORT_ASC = "sort_asc"
     private const val KEY_SCROLL = "scroll_"
+    private const val KEY_EXPANDED = "expanded_groups"
+    private const val KEY_ORDER_MODE = "order_mode"
+    private const val KEY_MANUAL_ORDER = "manual_order"
+    private const val KEY_HAPTICS = "haptics_enabled"
+
+    const val ORDER_DATE_DESC = "date_desc"
+    const val ORDER_DATE_ASC = "date_asc"
+    const val ORDER_CUSTOM = "custom"
 
     fun darkTheme(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DARK, true)
@@ -50,11 +58,37 @@ object Settings {
     fun setSortAscending(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SORT_ASC, value).apply()
 
+    fun orderMode(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ORDER_MODE, null)
+            ?: (if (sortAscending(context)) ORDER_DATE_ASC else ORDER_DATE_DESC)
+
+    fun setOrderMode(context: Context, mode: String) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_ORDER_MODE, mode).apply()
+
+    fun manualOrder(context: Context): List<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_MANUAL_ORDER, "")?.split('\u0001')?.filter { it.isNotEmpty() } ?: emptyList()
+
+    fun setManualOrder(context: Context, order: List<String>) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_MANUAL_ORDER, order.joinToString("\u0001")).apply()
+
     fun scrollPos(context: Context, mode: String): Int =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_SCROLL + mode, 0)
 
+    fun expandedGroups(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet(KEY_EXPANDED, emptySet()) ?: emptySet()
+
+    fun setExpandedGroups(context: Context, ids: Set<String>) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putStringSet(KEY_EXPANDED, ids).apply()
+
     fun setScrollPos(context: Context, mode: String, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_SCROLL + mode, value).apply()
+
+    fun hapticsEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_HAPTICS, true)
+
+    fun setHapticsEnabled(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_HAPTICS, value).apply()
 
     fun barcodesEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARCODES, true)

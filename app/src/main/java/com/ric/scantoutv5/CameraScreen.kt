@@ -17,8 +17,12 @@ import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.*
@@ -77,7 +81,14 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
 
     var flashMode by remember { mutableStateOf(ImageCapture.FLASH_MODE_OFF) }
     var menuOpen by remember { mutableStateOf(false) }
+    var activeGroupId by remember { mutableStateOf(GroupsStore.activeGroupId(context)) }
+    var groupMenuOpen by remember { mutableStateOf(false) }
+    var newGroupDialog by remember { mutableStateOf(false) }
+    var newGroupName by remember { mutableStateOf("") }
+    var groups by remember { mutableStateOf(GroupsStore.list(context)) }
+    val activeGroup = groups.firstOrNull { it.id == activeGroupId }
     var barcodesOn by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
+    var hapticsOn by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
     var showAbout by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var lastCaptured by remember { mutableStateOf<File?>(null) }
@@ -144,6 +155,49 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
                 previewView
             }
         )
+
+        // Sélecteur de groupe (haut gauche)
+        Box(modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
+            TextButton(
+                onClick = { groups = GroupsStore.list(context); groupMenuOpen = true },
+                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF00E5FF)),
+                modifier = Modifier.background(Color(0x8805070F), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+            ) {
+                Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(6.dp))
+                Text(activeGroup?.name ?: "Sans groupe", maxLines = 1)
+            }
+            DropdownMenu(expanded = groupMenuOpen, onDismissRequest = { groupMenuOpen = false }) {
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                    text = { Text("Aucun groupe") },
+                    trailingIcon = { if (activeGroupId == null) Icon(Icons.Default.Check, contentDescription = null) },
+                    onClick = {
+                        activeGroupId = null
+                        GroupsStore.setActiveGroupId(context, null)
+                        groupMenuOpen = false
+                    }
+                )
+                groups.forEach { g ->
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                        text = { Text("${g.name}  (${g.pages.size})", maxLines = 1) },
+                        trailingIcon = { if (g.id == activeGroupId) Icon(Icons.Default.Check, contentDescription = null) },
+                        onClick = {
+                            activeGroupId = g.id
+                            GroupsStore.setActiveGroupId(context, g.id)
+                            groupMenuOpen = false
+                        }
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                    text = { Text("Nouveau groupe…") },
+                    onClick = { groupMenuOpen = false; newGroupName = ""; newGroupDialog = true }
+                )
+            }
+        }
 
         // Flash (haut droite, sous la status bar)
         IconButton(
@@ -218,6 +272,14 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
                             override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                                 val pv = previewHolder.view
                                 if (pv != null) cropToPreviewView(out, pv.width, pv.height)
+                                activeGroupId?.let { gid ->
+                                    GroupsStore.addPage(context, gid, out.name)
+                                    ContextCompat.getMainExecutor(context).execute {
+                                        groups = GroupsStore.list(context)
+                                        val gname = groups.firstOrNull { it.id == gid }?.name ?: "groupe"
+                                        Toast.makeText(context, "Ajoutée à « $gname »", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                                 capturing = false
                                 lastCaptured = out
                             }
@@ -247,6 +309,14 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
                         }
                     )
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Vibration, contentDescription = null) },
+                        text = { Text(if (hapticsOn) "Vibrations : ON" else "Vibrations : OFF") },
+                        onClick = {
+                            hapticsOn = !hapticsOn
+                            Settings.setHapticsEnabled(context, hapticsOn)
+                        }
+                    )
+                    DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Brightness6, contentDescription = null) },
                         text = { Text(if (Settings.darkTheme(context)) "Thème : sombre" else "Thème : clair") },
                         onClick = {
@@ -273,6 +343,32 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
         AboutDialog(onDismiss = { showAbout = false })
     }
 
+    if (newGroupDialog) {
+        AlertDialog(
+            onDismissRequest = { newGroupDialog = false },
+            title = { Text("Nouveau groupe") },
+            text = {
+                OutlinedTextField(
+                    value = newGroupName,
+                    onValueChange = { newGroupName = it },
+                    singleLine = true,
+                    label = { Text("Nom du groupe") },
+                    placeholder = { Text("ex. Devis Dupont") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val g = GroupsStore.create(context, newGroupName.ifBlank { "Groupe " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date()) })
+                    GroupsStore.setActiveGroupId(context, g.id)
+                    activeGroupId = g.id
+                    groups = GroupsStore.list(context)
+                    newGroupDialog = false
+                }) { Text("Créer et utiliser") }
+            },
+            dismissButton = { TextButton(onClick = { newGroupDialog = false }) { Text("Annuler") } }
+        )
+    }
+
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
@@ -281,6 +377,9 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     CapturesStore.deleteAll(context)
+                    GroupsStore.deleteAll(context)
+                    activeGroupId = null
+                    groups = emptyList()
                     lastCaptured = null
                     confirmClear = false
                     Toast.makeText(context, "Historique effacé", Toast.LENGTH_SHORT).show()
