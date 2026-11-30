@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -12,9 +13,14 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -23,15 +29,28 @@ import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOff
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -51,7 +70,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
@@ -311,6 +338,12 @@ private enum class ViewMode { GRID, LIST, DETAIL }
 private fun fmtDate(f: File): String =
     java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(f.lastModified()))
 
+private fun fmtDateMs(ms: Long): String =
+    java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ms))
+
+private fun toast(context: android.content.Context, msg: String) =
+    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+
 private fun fmtSize(f: File): String {
     val kb = f.length() / 1024.0
     return if (kb < 1024) "%.0f Ko".format(kb) else "%.1f Mo".format(kb / 1024.0)
@@ -336,12 +369,581 @@ fun rotateBitmapTop(src: android.graphics.Bitmap, degrees: Float): android.graph
 }
 
 @Composable
+private fun DragHandleIcon(onDragStart: () -> Unit, onDrag: (Offset) -> Unit, onDragEnd: () -> Unit, modifier: Modifier = Modifier) {
+    val haptics = LocalHapticFeedback.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    Icon(
+        Icons.Default.DragIndicator,
+        contentDescription = "Maintenir puis glisser pour déplacer",
+        tint = Color.White,
+        modifier = modifier
+            .background(Color(0x88000000), RoundedCornerShape(50))
+            .padding(4.dp)
+            .size(26.dp)
+            .dragHandleGesture(
+                onDragStart = { if (Settings.hapticsEnabled(ctx)) haptics.performHapticFeedback(HapticFeedbackType.LongPress); onDragStart() },
+                onDrag = onDrag,
+                onDragEnd = onDragEnd
+            )
+    )
+}
+
+@Composable
+private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, rounded: Boolean = true, showBadge: Boolean = true) {
+    val context = LocalContext.current
+    val first = GroupsStore.effectiveCover(group)?.let { File(CapturesStore.scansDir(context), it).takeIf { f -> f.exists() } }
+    val bmp = remember(first?.absolutePath, group.pages) {
+        first?.let { f -> loadRotatedBitmap(context, f, 512, OcrSelectionStore.loadRotation(context, f.name)) }?.asImageBitmap()
+    }
+    Box(modifier
+        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(if (rounded) 12.dp else 0.dp))
+        .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f), RoundedCornerShape(if (rounded) 12.dp else 0.dp))
+        .clipToBounds()) {
+        if (bmp != null) {
+            Image(bitmap = bmp, contentDescription = group.name, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Box(Modifier.fillMaxSize().background(Color(0x33000000)))
+        } else {
+            Icon(Icons.Default.Folder, contentDescription = null,
+                modifier = Modifier.align(Alignment.Center).size(44.dp),
+                tint = MaterialTheme.colorScheme.primary)
+        }
+        if (showBadge) {
+            Icon(Icons.Default.Folder, contentDescription = "Groupe", tint = Color(0xFF00E5FF),
+                modifier = Modifier.align(Alignment.TopStart).padding(4.dp).size(18.dp)
+                    .background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape).padding(2.dp))
+        }
+        Text("${group.pages.size}", color = Color.White, style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                .background(Color(0xCC000000), RoundedCornerShape(8.dp))
+                .padding(horizontal = 6.dp, vertical = 1.dp))
+    }
+}
+
+private fun Modifier.tapOrLongPress(onTap: () -> Unit, onLongPress: () -> Unit): Modifier =
+    this.pointerInput(Unit) { detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress() }) }
+
+private fun Modifier.dragHandleGesture(onDragStart: () -> Unit, onDrag: (Offset) -> Unit, onDragEnd: () -> Unit): Modifier =
+    this.pointerInput(Unit) {
+        val slop = viewConfiguration.touchSlop
+        val holdMs = 400L
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var last = down.position
+            // Phase 1 : le doigt doit rester ~immobile pendant `holdMs` (sinon ce n'est pas un drag)
+            var started = false
+            val deadline = System.currentTimeMillis() + holdMs
+            while (!started) {
+                val remaining = deadline - System.currentTimeMillis()
+                val ev = withTimeoutOrNull(remaining.coerceAtLeast(1L)) { awaitPointerEvent() }
+                if (ev == null) {
+                    started = true
+                    onDragStart()
+                    continue
+                }
+                val ch = ev.changes.firstOrNull { it.id == down.id } ?: continue
+                if (!ch.pressed) return@awaitEachGesture
+                if ((ch.position - down.position).getDistance() > slop) return@awaitEachGesture
+                last = ch.position
+            }
+            // Phase 2 : glisser actif
+            while (true) {
+                val ev = awaitPointerEvent()
+                val ch = ev.changes.firstOrNull { it.id == down.id } ?: continue
+                if (!ch.pressed) break
+                val delta = ch.position - last
+                last = ch.position
+                if (delta != Offset.Zero) {
+                    ch.consume()
+                    onDrag(delta)
+                }
+            }
+            onDragEnd()
+        }
+    }
+
+@Composable
+private fun GroupMenu(onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit, onNewSubgroup: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Default.MoreVert, contentDescription = "Options du groupe")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                text = { Text("Renommer…") },
+                onClick = { open = false; onRename() }
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                text = { Text("Nouveau sous-groupe…") },
+                onClick = { open = false; onNewSubgroup() }
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Default.AddPhotoAlternate, contentDescription = null) },
+                text = { Text("Image de couverture…") },
+                onClick = { open = false; onCover() }
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                text = { Text("Partager / PDF…") },
+                onClick = { open = false; onShare() }
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Default.LinkOff, contentDescription = null) },
+                text = { Text("Dégrouper (garder les photos)") },
+                onClick = { open = false; onUngroup() }
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                text = { Text("Supprimer le groupe et ses photos", color = MaterialTheme.colorScheme.error) },
+                onClick = { open = false; onDelete() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpandChevron(expanded: Boolean, onClick: (() -> Unit)? = null) {
+    val base = Modifier
+        .size(28.dp)
+        .background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape)
+        .padding(2.dp)
+    val mod = if (onClick != null) base
+        .clickable(onClickLabel = if (expanded) "Replier le groupe" else "Déplier le groupe", onClick = onClick)
+        .size(40.dp) else base
+    Icon(
+        if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+        contentDescription = if (expanded) "Replier le groupe" else "Déplier le groupe",
+        tint = Color.White,
+        modifier = mod
+    )
+}
+
+@Composable
+private fun GroupGridItem(group: CaptureGroup, selectionMode: Boolean, isChecked: Boolean, expanded: Boolean,
+                          onToggle: () -> Unit, onOpen: () -> Unit, onLongPress: () -> Unit,
+                          onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
+                          onNewSubgroup: () -> Unit,
+                          onDragStart: () -> Unit, onDrag: (Offset) -> Unit, onDragEnd: () -> Unit,
+                          dragging: Boolean = false, depth: Int = 0) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.alpha(if (dragging) 0.35f else 1f)) {
+        Box {
+            GroupThumb(group, Modifier.fillMaxWidth().aspectRatio(1f).tapOrLongPress(
+            onTap = { if (selectionMode) onToggle() else onOpen() },
+            onLongPress = onLongPress), showBadge = !selectionMode)
+            if (selectionMode) {
+                Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.align(Alignment.TopStart))
+            } else {
+                Box(Modifier.align(Alignment.TopEnd)) {
+                    GroupMenu(onRename = onRename, onCover = onCover, onShare = onShare, onUngroup = onUngroup, onDelete = onDelete, onNewSubgroup = onNewSubgroup)
+                }
+            }
+            Box(Modifier.align(Alignment.BottomStart).padding(4.dp)) { ExpandChevron(expanded, onOpen) }
+            if (selectionMode) DragHandleIcon(onDragStart, onDrag, onDragEnd, Modifier.align(Alignment.BottomEnd).padding(4.dp))
+        }
+        Text((if (depth > 0) "↳ ".repeat(depth) else "") + group.name, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+            modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
+        Text("${group.pages.size} page(s) · ${fmtDateMs(group.createdAt)}",
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+    }
+}
+
+@Composable
+private fun TreeGuides(depth: Int) {
+    repeat(depth) {
+        Box(Modifier.width(18.dp).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.fillMaxHeight().padding(start = 8.dp).width(2.dp).background(Color(0x59FFFFFF)))
+        }
+    }
+}
+
+@Composable
+private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked: Boolean, expanded: Boolean,
+                         onToggle: () -> Unit, onOpen: () -> Unit, onLongPress: () -> Unit,
+                         onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
+                         onNewSubgroup: () -> Unit,
+                         onDragStart: () -> Unit, onDrag: (Offset) -> Unit, onDragEnd: () -> Unit,
+                         dragging: Boolean = false, depth: Int = 0) {
+    Row(
+        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TreeGuides(depth)
+        Row(
+        Modifier.weight(1f)
+            .alpha(if (dragging) 0.35f else 1f)
+            .clipToBounds()
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+            .tapOrLongPress(
+            onTap = { if (selectionMode) onToggle() else onOpen() },
+            onLongPress = onLongPress)
+            .padding(vertical = 4.dp, horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (selectionMode) {
+            Checkbox(checked = isChecked, onCheckedChange = { onToggle() })
+        }
+        GroupThumb(group, Modifier.size(56.dp), showBadge = !selectionMode)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
+            Text("${group.pages.size} page(s) · ${fmtDateMs(group.createdAt)}",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (selectionMode) DragHandleIcon(onDragStart, onDrag, onDragEnd)
+        ExpandChevron(expanded, onOpen)
+        if (!selectionMode) {
+            GroupMenu(onRename = onRename, onCover = onCover, onShare = onShare, onUngroup = onUngroup, onDelete = onDelete, onNewSubgroup = onNewSubgroup)
+        }
+    }
+    }
+}
+
+@Composable
+private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isChecked: Boolean, expanded: Boolean,
+                            onToggle: () -> Unit, onOpen: () -> Unit, onLongPress: () -> Unit,
+                            onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
+                            onNewSubgroup: () -> Unit,
+                            onDragStart: () -> Unit, onDrag: (Offset) -> Unit, onDragEnd: () -> Unit,
+                            dragging: Boolean = false, depth: Int = 0) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+        TreeGuides(depth)
+        Card(
+        modifier = Modifier.weight(1f).alpha(if (dragging) 0.35f else 1f).tapOrLongPress(
+            onTap = { if (selectionMode) onToggle() else onOpen() },
+            onLongPress = onLongPress),
+        shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+    ) {
+        Column {
+            Box {
+                GroupThumb(group, Modifier.fillMaxWidth().height(140.dp), showBadge = !selectionMode)
+                if (selectionMode) {
+                    Checkbox(checked = isChecked, onCheckedChange = { onToggle() },
+                        modifier = Modifier.align(Alignment.TopStart).padding(4.dp))
+                } else {
+                    Box(Modifier.align(Alignment.TopEnd)) {
+                        GroupMenu(onRename = onRename, onCover = onCover, onShare = onShare, onUngroup = onUngroup, onDelete = onDelete, onNewSubgroup = onNewSubgroup)
+                    }
+                }
+                Box(Modifier.align(Alignment.BottomStart).padding(8.dp)) { ExpandChevron(expanded, onOpen) }
+                if (selectionMode) DragHandleIcon(onDragStart, onDrag, onDragEnd, Modifier.align(Alignment.BottomEnd).padding(6.dp))
+            }
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                        modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
+                    Text("${group.pages.size} page(s) · ${fmtDateMs(group.createdAt)}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun SuggestNameDialog(
+    title: String,
+    initial: String,
+    suggestions: List<String>,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember(initial) { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("Nom du groupe") }
+                )
+                if (suggestions.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        suggestions.distinct().take(6).forEach { s ->
+                            AssistChip(onClick = { name = s }, label = { Text(s.take(40), maxLines = 1) })
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(name.trim().ifBlank { initial }) }) { Text(confirmLabel) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
+    )
+}
+
+private sealed class HistEntry { abstract val key: String; abstract val time: Long; abstract val depth: Int }
+private class CaptureEntry(val file: File, override val depth: Int = 0) : HistEntry() {
+    override val key get() = "f:" + file.name
+    override val time get() = file.lastModified()
+}
+private class GroupEntry(val group: CaptureGroup, override val depth: Int = 0) : HistEntry() {
+    override val key get() = "g:" + group.id
+    override val time get() = group.createdAt
+}
+
+@Composable
 fun CapturesScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var captures by remember { mutableStateOf(CapturesStore.list(context)) }
-    var ascending by remember { mutableStateOf(Settings.sortAscending(context)) }
-    val shown = remember(captures, ascending) {
-        if (ascending) captures.sortedBy { it.lastModified() } else captures.sortedByDescending { it.lastModified() }
+    var orderMode by remember { mutableStateOf(Settings.orderMode(context)) }
+    val manualOrder = remember { mutableStateOf(Settings.manualOrder(context)) }
+    fun entryKey(e: HistEntry): String = when (e) {
+        is CaptureEntry -> "f:" + e.file.name
+        is GroupEntry -> "g:" + e.group.id
+    }
+    fun sortItems(items: List<HistEntry>): List<HistEntry> = when (orderMode) {
+        Settings.ORDER_DATE_ASC -> items.sortedBy { it.time }
+        Settings.ORDER_CUSTOM -> {
+            val idx = manualOrder.value.withIndex().associate { it.value to it.index }
+            items.sortedWith(compareBy({ idx[entryKey(it)] ?: Int.MAX_VALUE }, { -it.time }))
+        }
+        else -> items.sortedByDescending { it.time }
+    }
+    var groups by remember { mutableStateOf(GroupsStore.list(context)) }
+    var expandedGroups by remember { mutableStateOf(Settings.expandedGroups(context)) }
+    var renameGroup by remember { mutableStateOf<CaptureGroup?>(null) }
+    var coverGroup by remember { mutableStateOf<CaptureGroup?>(null) }
+    var deleteGroup by remember { mutableStateOf<CaptureGroup?>(null) }
+    var showAddToGroup by remember { mutableStateOf(false) }
+    var showNewGroupFromSel by remember { mutableStateOf(false) }
+    var newSubGroupOf by remember { mutableStateOf<CaptureGroup?>(null) }
+    fun refreshGroups() {
+        groups = GroupsStore.list(context)
+        val ids = groups.map { it.id }.toSet()
+        if (!ids.containsAll(expandedGroups)) {
+            expandedGroups = expandedGroups.intersect(ids)
+            Settings.setExpandedGroups(context, expandedGroups)
+        }
+    }
+    fun toggleExpand(id: String) {
+        expandedGroups = if (id in expandedGroups) expandedGroups - id else expandedGroups + id
+        Settings.setExpandedGroups(context, expandedGroups)
+    }
+
+    // --- glisser-déposer : réordonner les pages / déplacer une capture vers un groupe ---
+    val groupsLive = rememberUpdatedState(groups)
+    val itemBounds = remember { mutableStateMapOf<String, Rect>() }
+    val groupBounds = remember { mutableStateMapOf<String, Rect>() }
+    var dragFile by remember { mutableStateOf<String?>(null) }
+    var dragGroupId by remember { mutableStateOf<String?>(null) }
+    var dragGroupDesc by remember { mutableStateOf(emptySet<String>()) }
+    var pendingMove by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var dragOverExit by remember { mutableStateOf(false) }
+    var exitBounds by remember { mutableStateOf<Rect?>(null) }
+    var dragSourceGroup by remember { mutableStateOf<String?>(null) }
+    var dragOverGroupId by remember { mutableStateOf<String?>(null) }
+    var dragOverPage by remember { mutableStateOf<String?>(null) }
+    val dragPoint = remember { mutableStateOf(Offset.Zero) }
+
+    fun dragStarted(f: File) {
+        dragFile = f.name
+        dragGroupId = null
+        dragSourceGroup = groupsLive.value.firstOrNull { it.pages.contains(f.name) }?.id
+        dragOverGroupId = null
+        dragOverPage = null
+        dragOverExit = false
+        dragPoint.value = itemBounds[f.name]?.center ?: Offset.Zero
+    }
+
+    fun collectDescendants(id: String): Set<String> {
+        val all = groupsLive.value
+        val out = HashSet<String>()
+        fun walk(cur: String) { all.forEach { if (it.parentId == cur && out.add(it.id)) walk(it.id) } }
+        walk(id)
+        return out
+    }
+    fun dragGroupStarted(id: String) {
+        dragGroupId = id
+        dragFile = null
+        dragSourceGroup = null
+        dragOverGroupId = null
+        dragOverPage = null
+        dragOverExit = false
+        dragGroupDesc = collectDescendants(id)
+        dragPoint.value = groupBounds[id]?.center ?: Offset.Zero
+    }
+
+    fun topLevelKeys(): List<String> {
+        val grouped = groupsLive.value.flatMap { it.pages }.toSet()
+        val items = captures.filter { it.name !in grouped }.map { CaptureEntry(it) } +
+            groupsLive.value.map { GroupEntry(it) }
+        return sortItems(items).map { entryKey(it) }
+    }
+
+    fun boundsOfKey(key: String): Rect? = when {
+        key.startsWith("f:") -> itemBounds[key.removePrefix("f:")]
+        key.startsWith("g:") -> groupBounds[key.removePrefix("g:")]
+        else -> null
+    }
+
+    fun insertBeforeRect(r: Rect): Boolean {
+        val p = dragPoint.value
+        val dy = p.y - r.center.y
+        return if (kotlin.math.abs(dy) > r.height * 0.25f) dy < 0 else p.x < r.center.x
+    }
+
+    fun globalReorder(dragKey: String, targetKey: String, before: Boolean) {
+        val cur = topLevelKeys().toMutableList()
+        cur.remove(dragKey)
+        var idx = cur.indexOf(targetKey)
+        if (idx < 0) cur.add(dragKey) else {
+            if (!before) idx += 1
+            cur.add(idx.coerceIn(0, cur.size), dragKey)
+        }
+        manualOrder.value = cur
+        Settings.setManualOrder(context, cur)
+        if (orderMode != Settings.ORDER_CUSTOM) {
+            orderMode = Settings.ORDER_CUSTOM
+            Settings.setOrderMode(context, Settings.ORDER_CUSTOM)
+        }
+    }
+
+    fun dragMoved(delta: Offset) {
+        dragPoint.value += delta
+        val p = dragPoint.value
+        dragOverExit = ((dragFile != null && dragSourceGroup != null) || dragGroupId != null) &&
+            exitBounds?.let { androidx.compose.ui.geometry.Rect(it.left - 40f, it.top - 300f, it.right + 40f, it.bottom + 40f).contains(p) } == true
+        dragOverGroupId = groupBounds.entries.firstOrNull { it.value.contains(p) && it.key != dragSourceGroup && it.key != dragGroupId && it.key !in dragGroupDesc }?.key
+        val draggedPages: Set<String> = dragGroupId?.let { gid ->
+            groupsLive.value.filter { it.id == gid || it.id in dragGroupDesc }.flatMap { it.pages }.toSet()
+        } ?: emptySet()
+        dragOverPage = itemBounds.entries.firstOrNull { it.key != dragFile && it.value.contains(p) && it.key !in draggedPages }?.key
+    }
+
+    fun dragEnded() {
+        val gd = dragGroupId
+        if (gd != null) {
+            if (dragOverExit) {
+                // sortir le groupe de son parent -> racine
+                val gName = groupsLive.value.firstOrNull { it.id == gd }?.name
+                GroupsStore.setParent(context, gd, null)
+                refreshGroups()
+                toast(context, "« $gName » sorti à la racine")
+            } else if (dragOverGroupId != null) {
+                val target = groupsLive.value.firstOrNull { it.id == dragOverGroupId }
+                if (target != null) {
+                    val rect = groupBounds[dragOverGroupId]
+                    val relY = if (rect != null && rect.height > 0f) (dragPoint.value.y - rect.top) / rect.height else 0.5f
+                    if (relY in 0.35f..0.65f) {
+                        // centre du groupe cible -> imbriquer dedans (confirmation)
+                        val draggedName = groupsLive.value.firstOrNull { it.id == gd }?.name ?: "ce groupe"
+                        pendingMove = "Imbriquer « $draggedName » dans « ${target.name} » ?" to {
+                            if (GroupsStore.setParent(context, gd, target.id)) {
+                                expandedGroups = expandedGroups + target.id
+                                toast(context, "« $draggedName » imbriqué dans « ${target.name} »")
+                            } else {
+                                toast(context, "Impossible : cela créerait un cycle")
+                            }
+                            refreshGroups()
+                        }
+                    } else {
+                        // haut/bas -> réordonner comme voisin, même niveau que la cible
+                        if (GroupsStore.setParent(context, gd, target.parentId)) {
+                            globalReorder("g:" + gd, "g:" + target.id, before = relY < 0.35f)
+                        }
+                    }
+                }
+            } else if (dragOverPage != null) {
+                // déposer sur une page -> même niveau que le groupe qui la contient
+                val holder = groupsLive.value.firstOrNull { it.pages.contains(dragOverPage) }
+                val rootDrop = holder == null
+                val gdName = groupsLive.value.firstOrNull { it.id == gd }?.name
+                if (GroupsStore.setParent(context, gd, holder?.parentId)) {
+                    if (rootDrop) toast(context, "« $gdName » déplacé à la racine")
+                    if (holder != null) {
+                        globalReorder("g:" + gd, "g:" + holder.id, before = insertBeforeRect(groupBounds[holder.id] ?: Rect(0f, 0f, 0f, 0f)))
+                    }
+                    refreshGroups()
+                }
+            }
+        } else {
+            val f = dragFile
+            if (f != null) {
+                val src = dragSourceGroup
+                val overGroup = dragOverGroupId
+                val hit = dragOverPage
+                val targetGroupOfHit = hit?.let { hf -> groupsLive.value.firstOrNull { it.pages.contains(hf) }?.id }
+                when {
+                    dragOverExit && src != null -> {
+                        GroupsStore.removePage(context, src, f)
+                        toast(context, "Capture retirée du groupe")
+                    }
+                    overGroup != null -> {
+                        val gName = groupsLive.value.firstOrNull { it.id == overGroup }?.name ?: "ce groupe"
+                        pendingMove = "Déplacer cette capture vers « $gName » ?" to {
+                            if (src != null) GroupsStore.removePage(context, src, f)
+                            GroupsStore.addPage(context, overGroup, f)
+                            refreshGroups()
+                            toast(context, "Capture déplacée vers « $gName »")
+                        }
+                    }
+                    hit != null && targetGroupOfHit != null -> {
+                        if (src == targetGroupOfHit) {
+                            val g = groupsLive.value.first { it.id == src }
+                            GroupsStore.movePageTo(context, src!!, f, g.pages.indexOf(hit))
+                        } else {
+                            val gName = groupsLive.value.firstOrNull { it.id == targetGroupOfHit }?.name ?: "ce groupe"
+                            pendingMove = "Déplacer cette capture vers « $gName » ?" to {
+                                if (src != null) GroupsStore.removePage(context, src, f)
+                                GroupsStore.addPage(context, targetGroupOfHit, f)
+                                val g2 = GroupsStore.list(context).first { it.id == targetGroupOfHit }
+                                val idx = g2.pages.indexOf(hit)
+                                if (idx >= 0) GroupsStore.movePageTo(context, targetGroupOfHit, f, idx)
+                                refreshGroups()
+                                toast(context, "Capture déplacée vers « $gName »")
+                            }
+                        }
+                    }
+                    hit != null && targetGroupOfHit == null -> {
+                        if (src != null) GroupsStore.removePage(context, src, f)
+                        globalReorder("f:" + f, "f:" + hit, insertBeforeRect(itemBounds[hit] ?: Rect(0f, 0f, 0f, 0f)))
+                    }
+                }
+                refreshGroups()
+            }
+        }
+        dragFile = null
+        dragGroupId = null
+        dragGroupDesc = emptySet()
+        dragOverGroupId = null
+        dragOverPage = null
+        dragOverExit = false
+    }
+    // Les pages groupées vivent dans leur groupe ; le flux fusionne captures et groupes par date (comme un explorateur de fichiers).
+    val shown = remember(captures, orderMode, groups, manualOrder.value) {
+        val grouped = groups.flatMap { it.pages }.toSet()
+        sortItems(captures.filter { it.name !in grouped }.map { CaptureEntry(it) }).map { (it as CaptureEntry).file }
+    }
+    val entries = remember(captures, groups, orderMode, expandedGroups, manualOrder.value) {
+        val grouped = groups.flatMap { it.pages }.toSet()
+        val childrenOf = groups.groupBy { it.parentId }
+        val dir = CapturesStore.scansDir(context)
+        val roots: List<HistEntry> = captures.filter { it.name !in grouped }.map { CaptureEntry(it, 0) } +
+            (childrenOf[null].orEmpty().map { GroupEntry(it, 0) })
+        fun rec(parentId: String?, depth: Int): List<HistEntry> = buildList {
+            val kids = if (parentId == null) roots else emptyList()
+            val grp = if (parentId == null) kids else (childrenOf[parentId].orEmpty().map { GroupEntry(it, depth) })
+            for (e in sortItems(grp)) {
+                add(e)
+                if (e is GroupEntry && e.group.id in expandedGroups) {
+                    // pages du groupe (ordre manuel), puis sous-groupes (triés)
+                    e.group.pages.map { File(dir, it) }.filter { it.exists() }.forEach { f -> add(CaptureEntry(f, depth + 1)) }
+                    addAll(rec(e.group.id, depth + 1))
+                }
+            }
+        }
+        rec(null, 0)
     }
     // Rotations lues en une seule passe (évite de relire le JSON par item)
     val rotationMap = remember(captures) { OcrSelectionStore.loadAllRotations(context) }
@@ -351,19 +953,31 @@ fun CapturesScreen(onBack: () -> Unit) {
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "LIST"))
     val detailState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "DETAIL"))
     LaunchedEffect(viewMode) { Settings.setViewMode(context, viewMode.name) }
-    LaunchedEffect(ascending) { Settings.setSortAscending(context, ascending) }
     LaunchedEffect(gridState) { snapshotFlow { gridState.firstVisibleItemIndex }.collectLatest { Settings.setScrollPos(context, "GRID", it) } }
     LaunchedEffect(listState) { snapshotFlow { listState.firstVisibleItemIndex }.collectLatest { Settings.setScrollPos(context, "LIST", it) } }
     LaunchedEffect(detailState) { snapshotFlow { detailState.firstVisibleItemIndex }.collectLatest { Settings.setScrollPos(context, "DETAIL", it) } }
     var selectionMode by remember { mutableStateOf(false) }
     var checked by remember { mutableStateOf(setOf<String>()) }
+    fun groupSelected(g: CaptureGroup): Boolean {
+        if (g.pages.isEmpty()) return false
+        val dir = CapturesStore.scansDir(context)
+        return g.pages.all { (File(dir, it).absolutePath) in checked }
+    }
+    fun toggleGroup(g: CaptureGroup) {
+        val dir = CapturesStore.scansDir(context)
+        val paths = g.pages.map { File(dir, it).absolutePath }.toSet()
+        checked = if (groupSelected(g)) checked - paths else checked + paths
+    }
     var confirmDelete by remember { mutableStateOf(false) }
+    var importPending by remember { mutableStateOf<File?>(null) }
+    var importNewGroup by remember { mutableStateOf(false) }
     val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            CapturesStore.importFromUri(context, uri)
+            val f = CapturesStore.importFromUri(context, uri)
             captures = CapturesStore.list(context)
+            if (f != null) importPending = f
         }
     }
 
@@ -385,8 +999,11 @@ fun CapturesScreen(onBack: () -> Unit) {
     fun shareFiles(files: List<File>) {
         if (files.isEmpty()) return
         val order = shown.map { it.absolutePath }
-        shareDialog = files.sortedBy { order.indexOf(it.absolutePath) }
+        shareDialog = files.sortedWith(compareBy({ if (order.indexOf(it.absolutePath) >= 0) order.indexOf(it.absolutePath) else Int.MAX_VALUE }, { it.lastModified() }))
     }
+
+    fun groupPages(g: CaptureGroup): List<File> =
+        g.pages.map { File(CapturesStore.scansDir(context), it) }.filter { it.exists() }
 
     val current = selected
     if (current != null) {
@@ -394,33 +1011,34 @@ fun CapturesScreen(onBack: () -> Unit) {
             selected = null
             captures = CapturesStore.list(context)
         }, onRenamed = { newFile ->
+            GroupsStore.renamePageEverywhere(context, current.name, newFile.name)
             selected = newFile
             captures = CapturesStore.list(context)
+            refreshGroups()
         })
         return
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         // Barre haute : retour + titre + modes d'affichage + sélection
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onBack) { Text("← Retour") }
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
             if (selectionMode) {
-                Text("${checked.size} sélectionnée(s)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text("${checked.size}", style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
             } else {
                 Spacer(Modifier.weight(1f))
-            }
-            IconButton(onClick = {
-                Settings.setDarkTheme(context, !Settings.darkTheme(context))
-                (context as? android.app.Activity)?.recreate()
-            }) {
-                Icon(Icons.Default.Brightness6, contentDescription = "Basculer thème")
             }
             if (!selectionMode) {
                 IconButton(onClick = { importLauncher.launch("image/*") }) {
                     Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Importer une image",
+                        tint = MaterialTheme.colorScheme.primary)
+                }
+                IconButton(onClick = { showNewGroupFromSel = true }) {
+                    Icon(Icons.Default.CreateNewFolder, contentDescription = "Nouveau groupe",
                         tint = MaterialTheme.colorScheme.primary)
                 }
                 IconButton(onClick = { viewMode = ViewMode.GRID }) {
@@ -435,19 +1053,94 @@ fun CapturesScreen(onBack: () -> Unit) {
                     Icon(Icons.Default.ViewAgenda, contentDescription = "Détail",
                         tint = if (viewMode == ViewMode.DETAIL) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                 }
-                IconButton(onClick = { ascending = !ascending }) {
+                IconButton(onClick = { selectionMode = true }) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = "Sélection multiple",
+                        tint = MaterialTheme.colorScheme.onSurface)
+                }
+                IconButton(onClick = {
+                    orderMode = when (orderMode) {
+                        Settings.ORDER_DATE_DESC -> Settings.ORDER_DATE_ASC
+                        Settings.ORDER_DATE_ASC -> {
+                            val topKeys = entries.filter { it !is CaptureEntry || it.depth == 0 }.map { entryKey(it) }
+                            if (manualOrder.value.isEmpty()) {
+                                manualOrder.value = topKeys
+                                Settings.setManualOrder(context, topKeys)
+                            }
+                            Settings.ORDER_CUSTOM
+                        }
+                        else -> Settings.ORDER_DATE_DESC
+                    }
+                    Settings.setOrderMode(context, orderMode)
+                }) {
                     Icon(
-                        if (ascending) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (ascending) "Ordre chronologique (ancien → récent)" else "Ordre anti-chronologique (récent → ancien)",
+                        when (orderMode) {
+                            Settings.ORDER_DATE_ASC -> Icons.Default.KeyboardArrowUp
+                            Settings.ORDER_CUSTOM -> Icons.AutoMirrored.Filled.List
+                            else -> Icons.Default.KeyboardArrowDown
+                        },
+                        contentDescription = when (orderMode) {
+                            Settings.ORDER_DATE_ASC -> "Ordre chronologique (ancien → récent) — toucher pour ordre personnalisé"
+                            Settings.ORDER_CUSTOM -> "Ordre personnalisé (glisser-déposer) — toucher pour ordre par date"
+                            else -> "Ordre anti-chronologique (récent → ancien) — toucher pour ordre chronologique"
+                        },
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
             } else {
+                val allChecked = captures.isNotEmpty() && captures.all { it.absolutePath in checked }
+                IconButton(onClick = {
+                    checked = if (allChecked) emptySet() else captures.map { it.absolutePath }.toSet()
+                }, enabled = captures.isNotEmpty()) {
+                    Icon(Icons.Default.SelectAll, contentDescription = if (allChecked) "Tout désélectionner" else "Tout sélectionner",
+                        tint = if (allChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                }
                 IconButton(onClick = {
                     shareFiles(shown.filter { it.absolutePath in checked })
                 }, enabled = checked.isNotEmpty()) {
                     Icon(Icons.Default.Share, contentDescription = "Partager la sélection",
                         tint = if (checked.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Box {
+                    IconButton(onClick = { showAddToGroup = true }, enabled = checked.isNotEmpty()) {
+                        Icon(Icons.Default.Folder, contentDescription = "Ajouter à un groupe",
+                            tint = if (checked.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DropdownMenu(expanded = showAddToGroup, onDismissRequest = { showAddToGroup = false }) {
+                        groups.forEach { g ->
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                                text = { Text(g.name, maxLines = 1) },
+                                onClick = {
+                                    val names = captures.filter { it.absolutePath in checked }.map { it.name }
+                                    GroupsStore.addPages(context, g.id, names)
+                                    refreshGroups()
+                                    checked = emptySet()
+                                    selectionMode = false
+                                    showAddToGroup = false
+                                }
+                            )
+                        }
+                        if (groups.any { g -> g.pages.any { p -> captures.any { c -> c.absolutePath in checked && c.name == p } } }) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Default.FolderOff, contentDescription = null) },
+                                text = { Text("Retirer du groupe") },
+                                onClick = {
+                                    val names = captures.filter { it.absolutePath in checked }.map { it.name }
+                                    groups.forEach { g -> names.forEach { n -> if (g.pages.contains(n)) GroupsStore.removePage(context, g.id, n) } }
+                                    refreshGroups()
+                                    checked = emptySet()
+                                    selectionMode = false
+                                    showAddToGroup = false
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                            text = { Text("Nouveau groupe…") },
+                            onClick = { showAddToGroup = false; showNewGroupFromSel = true }
+                        )
+                    }
                 }
                 IconButton(onClick = { confirmDelete = true }, enabled = checked.isNotEmpty()) {
                     Icon(Icons.Default.Delete, contentDescription = "Supprimer la sélection",
@@ -459,7 +1152,7 @@ fun CapturesScreen(onBack: () -> Unit) {
             }
         }
 
-        if (shown.isEmpty()) {
+        if (entries.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("Aucune capture")
             }
@@ -473,10 +1166,38 @@ fun CapturesScreen(onBack: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    items(shown, key = { it.absolutePath }) { file ->
+                    items(entries, key = { it.key }) { entry ->
+                        if (entry is GroupEntry) {
+                            Box(Modifier
+                                .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
+                                .then(if (dragOverGroupId == entry.group.id) Modifier.border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(14.dp)) else Modifier)) {
+                            GroupGridItem(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups,
+                                onToggle = { toggleGroup(entry.group) },
+                                onOpen = { toggleExpand(entry.group.id) },
+                                onLongPress = { selectionMode = true; toggleGroup(entry.group) },
+                                onRename = { renameGroup = entry.group },
+                                onCover = { coverGroup = entry.group },
+                                onShare = { shareDialog = groupPages(entry.group) },
+                                onUngroup = { GroupsStore.delete(context, entry.group.id, false); refreshGroups(); toast(context, "Groupe dégroupé, photos conservées") },
+                                onDelete = { deleteGroup = entry.group },
+                                onDragStart = { dragGroupStarted(entry.group.id) },
+                                onDrag = { dragMoved(it) },
+                                onDragEnd = { dragEnded() },
+                                onNewSubgroup = { newSubGroupOf = entry.group },
+                                dragging = dragGroupId == entry.group.id,
+                                depth = entry.depth)
+                            }
+                            return@items
+                        }
+                        val file = (entry as CaptureEntry).file
+                        val depth = entry.depth; val indented = depth > 0
                         val bmp = remember(file.absolutePath, rotationMap[file.name] ?: 0) { loadRotatedBitmap(context, file, 512, rotationMap[file.name] ?: 0)?.asImageBitmap() }
                         val isChecked = file.absolutePath in checked
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier
+                            .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
+                            .alpha(if (dragFile == file.name) 0.35f else 1f)
+                            .then(if (dragOverPage == file.name) Modifier.border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(10.dp)) else Modifier)
+                            .then(if (depth > 0) Modifier.padding(start = (depth * 18).dp) else Modifier)) {
                             Box {
                                 if (bmp != null) {
                                     Image(
@@ -484,12 +1205,9 @@ fun CapturesScreen(onBack: () -> Unit) {
                                         contentDescription = file.name,
                                         modifier = Modifier
                                             .aspectRatio(1f)
-                                            .pointerInput(selectionMode) {
-                                                detectTapGestures(
-                                                    onTap = { if (selectionMode) toggleCheck(file) else selected = file },
-                                                    onLongPress = { if (!selectionMode) { selectionMode = true; checked = setOf(file.absolutePath) } }
-                                                )
-                                            }
+                                            .tapOrLongPress(
+                                                onTap = { if (selectionMode) toggleCheck(file) else selected = file },
+                                                onLongPress = { selectionMode = true; checked = checked + file.absolutePath })
                                     )
                                 }
                                 if (selectionMode) {
@@ -499,6 +1217,13 @@ fun CapturesScreen(onBack: () -> Unit) {
                                         modifier = Modifier.align(Alignment.TopStart)
                                     )
                                 }
+                                if (indented) {
+                                    Icon(Icons.Default.Folder, contentDescription = "Page de groupe",
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(18.dp),
+                                        tint = Color(0xFF00E5FF))
+                                }
+                                if (selectionMode) DragHandleIcon({ dragStarted(file) }, { dragMoved(it) }, { dragEnded() },
+                                    Modifier.align(Alignment.BottomEnd).padding(3.dp))
                             }
                             Text(fmtDate(file), style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
@@ -509,18 +1234,47 @@ fun CapturesScreen(onBack: () -> Unit) {
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    items(shown, key = { it.absolutePath }) { file ->
+                    items(entries, key = { it.key }) { entry ->
+                        if (entry is GroupEntry) {
+                            Box(Modifier
+                                .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
+                                .then(if (dragOverGroupId == entry.group.id) Modifier.border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(12.dp)) else Modifier)) {
+                            GroupListRow(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups,
+                                onToggle = { toggleGroup(entry.group) },
+                                onOpen = { toggleExpand(entry.group.id) },
+                                onLongPress = { selectionMode = true; toggleGroup(entry.group) },
+                                onRename = { renameGroup = entry.group },
+                                onCover = { coverGroup = entry.group },
+                                onShare = { shareDialog = groupPages(entry.group) },
+                                onUngroup = { GroupsStore.delete(context, entry.group.id, false); refreshGroups(); toast(context, "Groupe dégroupé, photos conservées") },
+                                onDelete = { deleteGroup = entry.group },
+                                onDragStart = { dragGroupStarted(entry.group.id) },
+                                onDrag = { dragMoved(it) },
+                                onDragEnd = { dragEnded() },
+                                onNewSubgroup = { newSubGroupOf = entry.group },
+                                dragging = dragGroupId == entry.group.id,
+                                depth = entry.depth)
+                            }
+                            return@items
+                        }
+                        val file = (entry as CaptureEntry).file
+                        val depth = entry.depth; val indented = depth > 0
                         val bmp = remember(file.absolutePath, rotationMap[file.name] ?: 0) { loadRotatedBitmap(context, file, 512, rotationMap[file.name] ?: 0)?.asImageBitmap() }
                         val isChecked = file.absolutePath in checked
                         Row(
+                            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TreeGuides(depth)
+                            Row(
                             Modifier
-                                .fillMaxWidth()
-                                .pointerInput(selectionMode) {
-                                    detectTapGestures(
-                                        onTap = { if (selectionMode) toggleCheck(file) else selected = file },
-                                        onLongPress = { if (!selectionMode) { selectionMode = true; checked = setOf(file.absolutePath) } }
-                                    )
-                                }
+                                .weight(1f)
+                                .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
+                                .alpha(if (dragFile == file.name) 0.35f else 1f)
+                                .then(if (dragOverPage == file.name) Modifier.border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(10.dp)) else Modifier)
+                                .tapOrLongPress(
+                                                onTap = { if (selectionMode) toggleCheck(file) else selected = file },
+                                                onLongPress = { selectionMode = true; checked = checked + file.absolutePath })
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -540,6 +1294,9 @@ fun CapturesScreen(onBack: () -> Unit) {
                                 Text(fmtSize(file), style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            Spacer(Modifier.weight(1f))
+                            if (selectionMode) DragHandleIcon({ dragStarted(file) }, { dragMoved(it) }, { dragEnded() })
+                            }
                         }
                         HorizontalDivider()
                     }
@@ -550,18 +1307,44 @@ fun CapturesScreen(onBack: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    items(shown, key = { it.absolutePath }) { file ->
+                    items(entries, key = { it.key }) { entry ->
+                        if (entry is GroupEntry) {
+                            Box(Modifier
+                                .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
+                                .then(if (dragOverGroupId == entry.group.id) Modifier.border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(14.dp)) else Modifier)) {
+                            GroupDetailCard(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups,
+                                onToggle = { toggleGroup(entry.group) },
+                                onOpen = { toggleExpand(entry.group.id) },
+                                onLongPress = { selectionMode = true; toggleGroup(entry.group) },
+                                onRename = { renameGroup = entry.group },
+                                onCover = { coverGroup = entry.group },
+                                onShare = { shareDialog = groupPages(entry.group) },
+                                onUngroup = { GroupsStore.delete(context, entry.group.id, false); refreshGroups(); toast(context, "Groupe dégroupé, photos conservées") },
+                                onDelete = { deleteGroup = entry.group },
+                                onDragStart = { dragGroupStarted(entry.group.id) },
+                                onDrag = { dragMoved(it) },
+                                onDragEnd = { dragEnded() },
+                                onNewSubgroup = { newSubGroupOf = entry.group },
+                                dragging = dragGroupId == entry.group.id,
+                                depth = entry.depth)
+                            }
+                            return@items
+                        }
+                        val file = (entry as CaptureEntry).file
+                        val depth = entry.depth; val indented = depth > 0
                         val bmp = remember(file.absolutePath, rotationMap[file.name] ?: 0) { loadRotatedBitmap(context, file, 512, rotationMap[file.name] ?: 0)?.asImageBitmap() }
                         val isChecked = file.absolutePath in checked
-                        Card(
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+                            TreeGuides(depth)
+                            Card(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .pointerInput(selectionMode) {
-                                    detectTapGestures(
-                                        onTap = { if (selectionMode) toggleCheck(file) else selected = file },
-                                        onLongPress = { if (!selectionMode) { selectionMode = true; checked = setOf(file.absolutePath) } }
-                                    )
-                                }
+                                .weight(1f)
+                                .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
+                                .alpha(if (dragFile == file.name) 0.35f else 1f)
+                                .then(if (dragOverPage == file.name) Modifier.border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(12.dp)) else Modifier)
+                                .tapOrLongPress(
+                                                onTap = { if (selectionMode) toggleCheck(file) else selected = file },
+                                                onLongPress = { selectionMode = true; checked = checked + file.absolutePath })
                         ) {
                             Column {
                                 Box {
@@ -579,6 +1362,8 @@ fun CapturesScreen(onBack: () -> Unit) {
                                             modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
                                         )
                                     }
+                                    if (selectionMode) DragHandleIcon({ dragStarted(file) }, { dragMoved(it) }, { dragEnded() },
+                                        Modifier.align(Alignment.BottomEnd).padding(6.dp))
                                 }
                                 Row(
                                     Modifier.padding(12.dp),
@@ -593,6 +1378,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -610,8 +1396,12 @@ fun CapturesScreen(onBack: () -> Unit) {
             text = { Text("Cette action est définitive.") },
             confirmButton = {
                 TextButton(onClick = {
-                    captures.filter { it.absolutePath in checked }.forEach { it.delete() }
+                    captures.filter { it.absolutePath in checked }.forEach {
+                        GroupsStore.removePageEverywhere(context, it.name)
+                        it.delete()
+                    }
                     captures = CapturesStore.list(context)
+                    refreshGroups()
                     checked = emptySet()
                     selectionMode = false
                     confirmDelete = false
@@ -620,7 +1410,177 @@ fun CapturesScreen(onBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuler") } }
         )
     }
+
+    newSubGroupOf?.let { parent ->
+        SuggestNameDialog(
+            title = "Nouveau sous-groupe de « ${parent.name} »",
+            initial = "",
+            suggestions = emptyList(),
+            confirmLabel = "Créer",
+            onDismiss = { newSubGroupOf = null },
+            onConfirm = { name ->
+                GroupsStore.create(context, name, parentId = parent.id)
+                expandedGroups = expandedGroups + parent.id
+                refreshGroups()
+                toast(context, "Sous-groupe « $name » créé")
+                newSubGroupOf = null
+            }
+        )
+    }
+
+    if (showNewGroupFromSel) {
+        val selFiles = captures.filter { it.absolutePath in checked }
+        val suggestions = remember(checked) { shareSuggestions(context, selFiles) }
+        SuggestNameDialog(
+            title = "Nouveau groupe",
+            initial = suggestions.firstOrNull() ?: "",
+            suggestions = suggestions,
+            confirmLabel = "Créer",
+            onDismiss = { showNewGroupFromSel = false },
+            onConfirm = { name ->
+                val g = GroupsStore.create(context, name)
+                GroupsStore.addPages(context, g.id, selFiles.map { it.name })
+                refreshGroups()
+                toast(context, "Groupe « $name » créé")
+                checked = emptySet()
+                selectionMode = false
+                showNewGroupFromSel = false
+            }
+        )
+    }
+
+    renameGroup?.let { g ->
+        val pages = groupPages(g)
+        val suggestions = remember(g.id, pages.size) { shareSuggestions(context, pages) }
+        SuggestNameDialog(
+            title = "Renommer le groupe",
+            initial = g.name,
+            suggestions = suggestions,
+            confirmLabel = "Renommer",
+            onDismiss = { renameGroup = null },
+            onConfirm = { name ->
+                GroupsStore.rename(context, g.id, name)
+                refreshGroups()
+                renameGroup = null
+            }
+        )
+    }
+
+    deleteGroup?.let { g ->
+        AlertDialog(
+            onDismissRequest = { deleteGroup = null },
+            title = { Text("Supprimer « ${g.name} » ?") },
+            text = { Text("${g.pages.size} page(s) concernée(s). Dégrouper conserve les photos ; le groupe disparaît.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    GroupsStore.delete(context, g.id, true)
+                    captures = CapturesStore.list(context)
+                    refreshGroups()
+                    toast(context, "Groupe et photos supprimés")
+                    deleteGroup = null
+                }) { Text("Supprimer les photos", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    GroupsStore.delete(context, g.id, false)
+                    refreshGroups()
+                    toast(context, "Groupe dégroupé, photos conservées")
+                    deleteGroup = null
+                }) { Text("Dégrouper seulement") }
+            }
+        )
+    }
+
+    coverGroup?.let { g ->
+        GroupCoverDialog(
+            group = g,
+            pages = groupPages(g),
+            onPick = { page ->
+                GroupsStore.setCover(context, g.id, page)
+                refreshGroups()
+                coverGroup = null
+            },
+            onDismiss = { coverGroup = null }
+        )
+    }
+
+    if (!importNewGroup) importPending?.let { imported ->
+        AlertDialog(
+            onDismissRequest = { importPending = null },
+            title = { Text("Ajouter à un groupe ?") },
+            text = {
+                Column {
+                    TextButton(onClick = { importPending = null }) { Text("Aucun groupe") }
+                    groups.forEach { g ->
+                        TextButton(onClick = {
+                            GroupsStore.addPage(context, g.id, imported.name)
+                            refreshGroups()
+                            importPending = null
+                        }) { Text("📁 ${g.name}") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { importNewGroup = true }) { Text("Nouveau groupe…") }
+            },
+            dismissButton = { TextButton(onClick = { importPending = null }) { Text("Fermer") } }
+        )
+    }
+
+    if (importNewGroup) {
+        val imported = importPending
+        SuggestNameDialog(
+            title = "Nouveau groupe",
+            initial = "",
+            suggestions = emptyList(),
+            confirmLabel = "Créer",
+            onDismiss = { importNewGroup = false },
+            onConfirm = { name ->
+                val g = GroupsStore.create(context, name)
+                imported?.let { GroupsStore.addPage(context, g.id, it.name) }
+                refreshGroups()
+                toast(context, "Groupe « $name » créé")
+                importNewGroup = false
+                importPending = null
+            }
+        )
+    }
+
+    pendingMove?.let { (title, action) ->
+        AlertDialog(
+            onDismissRequest = { pendingMove = null },
+            title = { Text(title) },
+            text = { Text("Le déplacement modifie le groupe d'appartenance. Tu peux annuler.") },
+            confirmButton = {
+                TextButton(onClick = { pendingMove = null; action() }) { Text("Déplacer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingMove = null }) { Text("Annuler") }
+            }
+        )
+    }
+
+    if ((dragFile != null && dragSourceGroup != null) || dragGroupId != null) {
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(top = 0.dp)
+                .onGloballyPositioned { exitBounds = it.boundsInRoot() }
+                .background(if (dragOverExit) MaterialTheme.colorScheme.primary else Color(0xCC101418))
+                .padding(vertical = 18.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                if (dragGroupId != null) "Relâcher ici pour sortir à la racine" else "Relâcher ici pour sortir du groupe",
+                color = if (dragOverExit) MaterialTheme.colorScheme.onPrimary else Color.White,
+                maxLines = 1
+            )
+        }
+    }
+    }
 }
+
 
 @Composable
 private fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> Unit = {}) {
@@ -1110,4 +2070,45 @@ private fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> U
             onRenamed = { newFile -> renameDialog = false; onRenamed(newFile) }
         )
     }
+}
+
+@Composable
+private fun GroupCoverDialog(
+    group: CaptureGroup,
+    pages: List<File>,
+    onPick: (page: String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val current = GroupsStore.effectiveCover(group)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Image de couverture") },
+        text = {
+            Column {
+                TextButton(onClick = { onPick(null) }) { Text("Première page (par défaut)") }
+                val rows = pages.chunked(3)
+                rows.forEach { row ->
+                    Row {
+                        row.forEach { f ->
+                            val bmp = remember(f.absolutePath) {
+                                loadRotatedBitmap(context, f, 256, OcrSelectionStore.loadRotation(context, f.name))?.asImageBitmap()
+                            }
+                            Box(Modifier
+                                .padding(4.dp)
+                                .size(96.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(if (f.name == current) 3.dp else 1.dp,
+                                    if (f.name == current) MaterialTheme.colorScheme.primary else Color(0x33FFFFFF),
+                                    RoundedCornerShape(10.dp))
+                                .clickable { onPick(f.name) }) {
+                                if (bmp != null) Image(bmp, contentDescription = f.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } }
+    )
 }
