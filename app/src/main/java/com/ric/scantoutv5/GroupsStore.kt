@@ -168,9 +168,16 @@ object GroupsStore {
         }, active)
     }
 
-    /** Page de couverture effective : le choix utilisateur s'il est encore valide, sinon la première page. */
-    fun effectiveCover(g: CaptureGroup): String? =
-        g.cover?.takeIf { it in g.pages } ?: g.pages.firstOrNull()
+    /** Page de couverture effective : choix utilisateur s'il est encore valide, sinon la page la plus ancienne (date EXIF si dispo). dir = dossier scans pour lire les dates. */
+    fun effectiveCover(g: CaptureGroup, dir: java.io.File? = null): String? {
+        g.cover?.takeIf { it in g.pages }?.let { return it }
+        if (dir != null && g.pages.size > 1) {
+            g.pages.minByOrNull { p ->
+                runCatching { CapturesStore.photoTime(java.io.File(dir, p)) }.getOrDefault(Long.MAX_VALUE)
+            }?.let { return it }
+        }
+        return g.pages.firstOrNull()
+    }
 
     @Synchronized
     fun removePage(context: Context, groupId: String, fileName: String) {
