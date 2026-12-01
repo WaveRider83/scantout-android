@@ -393,8 +393,14 @@ private fun DragHandleIcon(onDragStart: () -> Unit, onDrag: (Offset) -> Unit, on
     )
 }
 
+private fun groupCountText(group: CaptureGroup, subCount: Int): String {
+    val base = if (group.pages.size == 1) "1 page" else "${group.pages.size} page(s)"
+    return if (subCount > 0) base + if (subCount == 1) " · 1 sous-dossier" else " · $subCount sous-dossiers"
+    else base
+}
+
 @Composable
-private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, rounded: Boolean = true, showBadge: Boolean = true) {
+private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, rounded: Boolean = true, showBadge: Boolean = true, subCount: Int = 0) {
     val context = LocalContext.current
     val scansDir = remember { CapturesStore.scansDir(context) }
     val first = remember(group.pages, group.cover) { GroupsStore.effectiveCover(group, scansDir) }
@@ -419,7 +425,7 @@ private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, round
                 modifier = Modifier.align(Alignment.TopStart).padding(4.dp).size(18.dp)
                     .background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape).padding(2.dp))
         }
-        Text("${group.pages.size}", color = Color.White, style = MaterialTheme.typography.labelMedium,
+        Text("${group.pages.size + subCount}", color = Color.White, style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
                 .background(Color(0xCC000000), RoundedCornerShape(8.dp))
                 .padding(horizontal = 6.dp, vertical = 1.dp))
@@ -533,13 +539,13 @@ private fun GroupGridItem(group: CaptureGroup, selectionMode: Boolean, isChecked
                           onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
                           onNewSubgroup: () -> Unit,
                           onDragStart: () -> Unit, onDrag: (Offset) -> Unit, onDragEnd: () -> Unit,
-                          dragging: Boolean = false, depth: Int = 0) {
+                          dragging: Boolean = false, depth: Int = 0, subCount: Int = 0) {
     Column(horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.alpha(if (dragging) 0.35f else 1f)) {
         Box {
             GroupThumb(group, Modifier.fillMaxWidth().aspectRatio(1f).tapOrLongPress(
             onTap = { if (selectionMode) onToggle() else onOpen() },
-            onLongPress = onLongPress), showBadge = !selectionMode)
+            onLongPress = onLongPress), showBadge = !selectionMode, subCount = subCount)
             if (selectionMode) {
                 Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.align(Alignment.TopStart))
             } else {
@@ -552,7 +558,7 @@ private fun GroupGridItem(group: CaptureGroup, selectionMode: Boolean, isChecked
         }
         Text((if (depth > 0) "↳ ".repeat(depth) else "") + group.name, style = MaterialTheme.typography.labelSmall, maxLines = 1,
             modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
-        Text("${group.pages.size} page(s) · ${fmtDateMs(CapturesStore.oldestPageTime(LocalContext.current, group.pages, group.createdAt))}",
+        Text("${groupCountText(group, subCount)} · ${fmtDateMs(CapturesStore.oldestPageTime(LocalContext.current, group.pages, group.createdAt))}",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
@@ -572,7 +578,7 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
                          onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
                          onNewSubgroup: () -> Unit,
                          onDragStart: () -> Unit, onDrag: (Offset) -> Unit, onDragEnd: () -> Unit,
-                         dragging: Boolean = false, depth: Int = 0) {
+                         dragging: Boolean = false, depth: Int = 0, subCount: Int = 0) {
     Row(
         Modifier.fillMaxWidth().height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically
@@ -592,12 +598,12 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
         if (selectionMode) {
             Checkbox(checked = isChecked, onCheckedChange = { onToggle() })
         }
-        GroupThumb(group, Modifier.size(56.dp), showBadge = !selectionMode)
+        GroupThumb(group, Modifier.size(56.dp), showBadge = !selectionMode, subCount = subCount)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                 modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
-            Text("${group.pages.size} page(s) · ${fmtDateMs(CapturesStore.oldestPageTime(LocalContext.current, group.pages, group.createdAt))}",
+            Text("${groupCountText(group, subCount)} · ${fmtDateMs(CapturesStore.oldestPageTime(LocalContext.current, group.pages, group.createdAt))}",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (selectionMode) DragHandleIcon(onDragStart, onDrag, onDragEnd)
@@ -615,7 +621,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                             onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
                             onNewSubgroup: () -> Unit,
                             onDragStart: () -> Unit, onDrag: (Offset) -> Unit, onDragEnd: () -> Unit,
-                            dragging: Boolean = false, depth: Int = 0) {
+                            dragging: Boolean = false, depth: Int = 0, subCount: Int = 0) {
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
         TreeGuides(depth)
         Card(
@@ -628,7 +634,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
     ) {
         Column {
             Box {
-                GroupThumb(group, Modifier.fillMaxWidth().height(140.dp), showBadge = !selectionMode)
+                GroupThumb(group, Modifier.fillMaxWidth().height(140.dp), showBadge = !selectionMode, subCount = subCount)
                 if (selectionMode) {
                     Checkbox(checked = isChecked, onCheckedChange = { onToggle() },
                         modifier = Modifier.align(Alignment.TopStart).padding(4.dp))
@@ -644,7 +650,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                 Column(Modifier.weight(1f)) {
                     Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                         modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
-                    Text("${group.pages.size} page(s) · ${fmtDateMs(CapturesStore.oldestPageTime(LocalContext.current, group.pages, group.createdAt))}",
+                    Text("${groupCountText(group, subCount)} · ${fmtDateMs(CapturesStore.oldestPageTime(LocalContext.current, group.pages, group.createdAt))}",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -1213,7 +1219,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
                                 .then(if (dragOverGroupId == entry.group.id) Modifier.border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(14.dp)) else Modifier)) {
-                            GroupGridItem(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups,
+                            GroupGridItem(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id },
                                 onToggle = { toggleGroup(entry.group) },
                                 onOpen = { toggleExpand(entry.group.id) },
                                 onLongPress = { selectionMode = true; toggleGroup(entry.group) },
@@ -1281,7 +1287,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
                                 .then(if (dragOverGroupId == entry.group.id) Modifier.border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(12.dp)) else Modifier)) {
-                            GroupListRow(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups,
+                            GroupListRow(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id },
                                 onToggle = { toggleGroup(entry.group) },
                                 onOpen = { toggleExpand(entry.group.id) },
                                 onLongPress = { selectionMode = true; toggleGroup(entry.group) },
@@ -1354,7 +1360,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
                                 .then(if (dragOverGroupId == entry.group.id) Modifier.border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(14.dp)) else Modifier)) {
-                            GroupDetailCard(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups,
+                            GroupDetailCard(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id },
                                 onToggle = { toggleGroup(entry.group) },
                                 onOpen = { toggleExpand(entry.group.id) },
                                 onLongPress = { selectionMode = true; toggleGroup(entry.group) },

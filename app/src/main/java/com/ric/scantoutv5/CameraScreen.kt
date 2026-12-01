@@ -10,8 +10,9 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -108,6 +109,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
         groups.filter { it.id !in seen }.forEach { out.add(it to 0) } // orphelins éventuels
         out
     }
+    val subCounts = remember(groups) { groups.groupBy { it.parentId }.mapValues { it.value.size } }
     var barcodesOn by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
     var hapticsOn by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
     var showAbout by remember { mutableStateOf(false) }
@@ -188,53 +190,74 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                 Spacer(Modifier.size(6.dp))
                 Text(activeGroup?.name ?: "Sans groupe", maxLines = 1)
             }
-            DropdownMenu(
-                expanded = groupMenuOpen,
-                onDismissRequest = { groupMenuOpen = false },
-                modifier = Modifier.heightIn(max = 440.dp)
-            ) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                    text = { Text("Aucun groupe") },
-                    trailingIcon = { if (activeGroupId == null) Icon(Icons.Default.Check, contentDescription = null) },
-                    onClick = {
-                        activeGroupId = null
-                        GroupsStore.setActiveGroupId(context, null)
-                        groupMenuOpen = false
-                    }
-                )
-                Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
-                    groupTree.forEach { (g, depth) ->
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                            text = {
-                                Text(
-                                    (if (depth > 0) "    ".repeat(depth) + "↳ " else "") +
-                                        "${g.name}  (${g.pages.size})" + if (g.notes.isNotBlank()) "  ✎" else "",
-                                    maxLines = 1
-                                )
-                            },
-                            trailingIcon = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (g.id == activeGroupId) Icon(Icons.Default.Check, contentDescription = null)
-                                    IconButton(onClick = { groupMenuOpen = false; editGroupId = g.id }, modifier = Modifier.size(36.dp)) {
+            if (groupMenuOpen) {
+                AlertDialog(
+                    onDismissRequest = { groupMenuOpen = false },
+                    title = { Text("Choisir un groupe") },
+                    text = {
+                        LazyColumn(Modifier.heightIn(max = 460.dp)) {
+                            item {
+                                Row(
+                                    Modifier.fillMaxWidth().clickable {
+                                        activeGroupId = null
+                                        GroupsStore.setActiveGroupId(context, null)
+                                        groupMenuOpen = false
+                                    }.padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.width(12.dp))
+                                    Text("Aucun groupe", modifier = Modifier.weight(1f))
+                                    if (activeGroupId == null) Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            items(groupTree, key = { it.first.id }) { (g, depth) ->
+                                val subs = subCounts[g.id] ?: 0
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clickable {
+                                            activeGroupId = g.id
+                                            GroupsStore.setActiveGroupId(context, g.id)
+                                            groupMenuOpen = false
+                                        }
+                                        .padding(start = (depth * 20).dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (depth > 0) Text("↳", modifier = Modifier.padding(end = 6.dp), color = MaterialTheme.colorScheme.primary)
+                                    Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(g.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                        Text(
+                                            buildString {
+                                                append("${g.pages.size} page(s)")
+                                                if (subs > 0) append(if (subs == 1) " · 1 sous-dossier" else " · $subs sous-dossiers")
+                                                if (g.notes.isNotBlank()) append("  ✎")
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (g.id == activeGroupId) Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 4.dp))
+                                    IconButton(onClick = { groupMenuOpen = false; editGroupId = g.id }, modifier = Modifier.size(40.dp)) {
                                         Icon(Icons.Default.Edit, contentDescription = "Fiche du groupe", modifier = Modifier.size(18.dp))
                                     }
                                 }
-                            },
-                            onClick = {
-                                activeGroupId = g.id
-                                GroupsStore.setActiveGroupId(context, g.id)
-                                groupMenuOpen = false
                             }
-                        )
-                    }
-                }
-                HorizontalDivider()
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
-                    text = { Text("Nouveau groupe…") },
-                    onClick = { groupMenuOpen = false; newGroupName = ""; newGroupDialog = true }
+                            item { HorizontalDivider() }
+                            item {
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { groupMenuOpen = false; newGroupName = ""; newGroupDialog = true }.padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(12.dp))
+                                    Text("Nouveau groupe…")
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { groupMenuOpen = false }) { Text("Fermer") } }
                 )
             }
         }
