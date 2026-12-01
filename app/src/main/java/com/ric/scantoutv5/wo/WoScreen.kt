@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -22,7 +23,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -103,14 +104,69 @@ private fun Field(
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
     placeholder: String = "",
+    suggestions: List<String> = emptyList(),
+    ocrChoices: List<String> = emptyList(),
+    baseChoices: List<String> = emptyList(),
 ) {
-    OutlinedTextField(
-        value = value, onValueChange = onChange,
-        label = { Text(label) },
-        placeholder = if (placeholder.isNotEmpty()) ({ Text(placeholder) }) else null,
-        singleLine = singleLine,
-        modifier = modifier.fillMaxWidth(),
-    )
+    var expanded by remember { mutableStateOf(false) }
+    var pickerOpen by remember { mutableStateOf(false) }
+    val canPick = ocrChoices.isNotEmpty() || baseChoices.isNotEmpty()
+    androidx.compose.foundation.layout.Box(modifier) {
+        OutlinedTextField(
+            value = value, onValueChange = { onChange(it); expanded = true },
+            label = { Text(label) },
+            placeholder = if (placeholder.isNotEmpty()) ({ Text(placeholder) }) else null,
+            singleLine = singleLine,
+            modifier = Modifier.fillMaxWidth().onFocusEvent { if (!it.isFocused) expanded = false },
+            trailingIcon = if (canPick) ({
+                IconButton(onClick = { pickerOpen = true }) {
+                        Text("▾", color = MaterialTheme.colorScheme.primary)
+                }
+            }) else null,
+        )
+        // Sélecteur de source : capture OCR puis base locale
+        androidx.compose.material3.DropdownMenu(
+            expanded = pickerOpen,
+            onDismissRequest = { pickerOpen = false },
+        ) {
+            if (ocrChoices.isNotEmpty()) {
+                Text("Capture OCR", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                ocrChoices.take(10).forEach { c ->
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text(c, maxLines = 1) },
+                        onClick = { onChange(c); pickerOpen = false; expanded = false },
+                    )
+                }
+            }
+            if (ocrChoices.isNotEmpty() && baseChoices.isNotEmpty()) {
+                androidx.compose.material3.HorizontalDivider()
+            }
+            if (baseChoices.isNotEmpty()) {
+                Text("Base locale", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                baseChoices.take(10).forEach { c ->
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text(c, maxLines = 1) },
+                        onClick = { onChange(c); pickerOpen = false; expanded = false },
+                    )
+                }
+            }
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = expanded && !pickerOpen && suggestions.isNotEmpty(),
+            onDismissRequest = { expanded = false },
+        ) {
+            suggestions.forEach { sug ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(sug, maxLines = 1) },
+                    onClick = { onChange(sug); expanded = false },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -129,9 +185,47 @@ private fun SectionCard(title: String, content: @Composable androidx.compose.fou
 }
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+private fun fieldSuggestions(
+    all: List<WoClient>, field: String, query: String,
+    currentSn: String, currentName: String,
+): List<String> {
+    val q = normLoose(query)
+    if (q.length < 2) return emptyList()
+    val extractor: (WoClient) -> String = { c ->
+        when (field) {
+            "sn" -> c.sn; "modele" -> c.modele; "matricule" -> c.sn
+            "clientName" -> c.name; "address" -> c.address; "phone" -> c.phone
+            "attention" -> c.attention; "contract" -> c.contract
+            "siren" -> c.siren; "siret" -> c.siret; "vat" -> c.vat
+            "wStart" -> c.wStart; "wEnd" -> c.wEnd
+            else -> ""
+        }
+    }
+    val nsn = normLoose(currentSn); val nname = normLoose(currentName)
+    fun bias(c: WoClient): Int {
+        var b = 0
+        if (nsn.length >= 4 && normLoose(c.sn) == nsn) b += 100
+        if (nname.length >= 2 && (normLoose(c.name).startsWith(nname))) b += 50
+        else if (nname.length >= 2 && normLoose(c.name).contains(nname)) b += 20
+        return b
+    }
+    return all.asSequence()
+        .map { it to extractor(it) }
+        .filter { (_, v) -> v.isNotBlank() && normLoose(v).contains(q) }
+        .sortedWith(compareByDescending<Pair<WoClient, String>> { bias(it.first) }.thenBy { it.second.length })
+        .map { it.second }
+        .distinct()
+        .take(6)
+        .toList()
+}
+
 @Composable
 fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     val context = LocalContext.current
+    var baseClients by remember { mutableStateOf<List<WoClient>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        baseClients = withContext(Dispatchers.IO) { WoClients.all(context) }
+    }
     val prefs = remember { context.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
@@ -144,6 +238,10 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     val modeleCandidates = remember(ocrTokens) {
         ocrTokens.filter { it.any { c -> c.isLetter() } }.take(8)
     }
+    val ocrDates = remember(ocrTokens) {
+        ocrTokens.filter { it.matches(Regex("""\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}""")) }.distinct().take(8)
+    }
+    val ocrDateChoices = if (ocrDates.isNotEmpty()) ocrDates else ocrTokens
 
     var sn by remember { mutableStateOf(snCandidates.firstOrNull() ?: "") }
     var modele by remember { mutableStateOf("") }
@@ -153,6 +251,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     var phone by remember { mutableStateOf("") }
     var attention by remember { mutableStateOf("") }
     var siren by remember { mutableStateOf("") }
+    var siret by remember { mutableStateOf("") }
     var vat by remember { mutableStateOf("") }
     var contract by remember { mutableStateOf(prefs.getString("contract", "Full Risk") ?: "Full Risk") }
     var wStart by remember { mutableStateOf("") }
@@ -162,7 +261,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     var callTime by remember { mutableStateOf(TIME_FMT.format(Date())) }
     var down by remember { mutableStateOf("0% down") }
     var desc by remember { mutableStateOf("") }
-    var technician by remember { mutableStateOf(prefs.getString("technician", "Cedric Burnotte") ?: "Cedric Burnotte") }
+    var technician by remember { mutableStateOf(prefs.getString("technician", "") ?: "") }
 
     val garantieAuto = remember(wEnd) {
         val d = parseDateLoose(wEnd)
@@ -174,22 +273,51 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     }
     val garantieLine = garantieManual ?: garantieAuto
 
-    // Recherche dans la base locale
-    var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf(listOf<WoClient>()) }
+    // Auto-remplissage depuis la base locale (recherche silencieuse dès que le SN détecté correspond)
     var dbCount by remember { mutableStateOf(WoClients.count(context)) }
-    fun runSearch(q: String) {
-        query = q
-        results = if (q.length >= 2) WoClients.search(context, q, 8) else emptyList()
-    }
+    var clientExtra by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var lastAutoFill by remember { mutableStateOf<Map<String, String>?>(null) }
+    fun formSnapshot() = mapOf(
+        "clientName" to clientName, "address" to address, "phone" to phone,
+        "attention" to attention, "vat" to vat, "siren" to siren, "siret" to siret,
+        "contract" to contract, "modele" to modele, "wStart" to wStart, "wEnd" to wEnd,
+    )
+
     fun fillFrom(c: WoClient) {
+        clientExtra = c.extra
         clientName = c.name; address = c.address; phone = c.phone; attention = c.attention
-        vat = c.vat; siren = c.siren; if (c.contract.isNotBlank()) contract = c.contract
+        vat = c.vat; siren = c.siren; siret = c.siret; if (c.contract.isNotBlank()) contract = c.contract
         if (c.modele.isNotBlank()) modele = c.modele
         if (c.sn.isNotBlank()) sn = c.sn
         if (c.wStart.isNotBlank()) wStart = c.wStart
         if (c.wEnd.isNotBlank()) wEnd = c.wEnd
-        query = ""; results = emptyList()
+        lastAutoFill = formSnapshot()
+    }
+
+    fun sug(field: String, query: String) = fieldSuggestions(baseClients, field, query, sn, clientName)
+
+    // Auto-remplissage : dès que le SN correspond à une fiche locale, pré-remplir les champs.
+    // Si la TVA est absente de la fiche, recherche automatique via l'API publique
+    // recherche-entreprises (SIREN/SIRET/TVA à partir du nom + code postal).
+    LaunchedEffect(sn) {
+        val q = sn.trim()
+        if (q.length >= 4) {
+            val match = withContext(Dispatchers.IO) { WoClients.findBySn(context, q) }
+            // Ne pas écraser des corrections manuelles : n'applique que si le formulaire
+            // est encore tel que le dernier auto-remplissage l'a laissé (ou jamais rempli).
+            if (match != null && (lastAutoFill == null || formSnapshot() == lastAutoFill)) {
+                fillFrom(match)
+                if (match.vat.isBlank() && match.name.isNotBlank()) {
+                    val m = withContext(Dispatchers.IO) { EntrepriseApi.search(match.name, match.address) }
+                    if (m != null) {
+                        if (vat.isBlank()) vat = m.tva ?: vat
+                        if (siren.isBlank()) siren = m.siren
+                        if (siret.isBlank()) siret = m.siret
+                        lastAutoFill = formSnapshot()
+                    }
+                }
+            }
+        }
     }
 
     // --- Profils technicien/ingénieur ---
@@ -202,14 +330,18 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     val selectedProfile = profiles.firstOrNull { it.id == selectedProfileId }
 
     // --- Import de fichier tableur ---
-    var importedRows by remember { mutableStateOf<List<List<String>>?>(null) }
-    var importedIsXlsx by remember { mutableStateOf(true) }
-    var mapping by remember { mutableStateOf<Map<Int, WoField>>(emptyMap()) }
-    var tableWidth by remember { mutableStateOf(0) }
-    var headerLabels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var pendingSignature by remember { mutableStateOf("") }
-    var headerRowIndex by remember { mutableStateOf(0) }
-    var showClearDb by remember { mutableStateOf(false) }
+    var showImport by remember { mutableStateOf(false) }
+    var pendingImportUris by remember { mutableStateOf<List<Uri>?>(null) }
+    var showTemplates by remember { mutableStateOf(false) }
+    var templateMenuOpen by remember { mutableStateOf(false) }
+    var selectedTemplateId by remember { mutableStateOf<String?>(null) }
+    val templates = remember { try { TemplateStore.list(context) } catch (e: Exception) { emptyList() } }
+    val activeTemplate = templates.firstOrNull { it.id == selectedTemplateId }
+    // Clés utilisées par le modèle actif (sources du mapping) — null = tout afficher
+    val usedKeys: Set<String>? = activeTemplate?.mapping?.values?.filter { it.isNotBlank() }?.toSet()
+    fun showKey(k: String): Boolean = usedKeys == null || k in usedKeys
+    fun anyShow(keys: List<String>) = keys.any { showKey(it) }
+    var showBase by remember { mutableStateOf(false) }
     var viesState by remember { mutableStateOf<String?>(null) } // null, "…", "OK", "Invalide", "Erreur"
     var toast by remember { mutableStateOf<String?>(null) }
 
@@ -219,41 +351,58 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
         }
     }
 
-    fun importUri(uri: Uri) {
-        scope.launch {
-            val parsed = withContext(Dispatchers.IO) {
-                try {
-                    val name = uri.lastPathSegment?.lowercase() ?: ""
-                    val isCsv = name.endsWith(".csv") || name.endsWith(".txt")
-                    val rows = if (isCsv) {
-                        importedIsXlsx = false
-                        val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
-                        ImportTable.readCsv(text.removePrefix("﻿"))
-                    } else {
-                        importedIsXlsx = true
-                        context.contentResolver.openInputStream(uri)?.use { ImportTable.readXlsx(it) } ?: emptyList()
-                    }
-                    if (rows.isEmpty()) return@withContext null
-                    val preview = ImportTable.analyze(rows)
-                    val known = ImportProfiles.load(context, preview.signature)
-                    Triple(rows, if (known != null) preview.copy(suggested = known) else preview, preview.signature)
-                } catch (e: Exception) {
-                    null
-                }
+    fun displayName(uri: Uri): String {
+        val fromProvider = try {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        } catch (e: Exception) { null }
+        return (fromProvider ?: uri.lastPathSegment?.substringAfterLast('/') ?: "").lowercase()
+    }
+
+    var assistResult by remember { mutableStateOf<DocAssistResult?>(null) }
+    var assistLoading by remember { mutableStateOf(false) }
+
+    fun applyAssist(c: DocCandidate) {
+        when (c.target) {
+            DocTarget.SN -> sn = c.value
+            DocTarget.SIREN -> {
+                val d = c.value.filter { it.isDigit() }
+                siren = d.take(9)
+                if (d.length == 14) siret = d
+                tvaFrFromSiren(d.take(9))?.let { vat = it }
             }
-            if (parsed == null) { toast = "Import impossible : fichier illisible"; return@launch }
-            val (rows, preview, sig) = parsed
-            importedRows = rows
-            pendingSignature = sig
-            headerLabels = preview.headers
-            tableWidth = preview.headers.size
-            headerRowIndex = ImportTable.detectHeaderRow(rows)
-            mapping = preview.suggested
+            DocTarget.VAT -> vat = c.value
+            DocTarget.PHONE -> phone = c.value
+            DocTarget.ADDRESS -> address = c.value
+            DocTarget.DATE -> callDate = c.value
+            DocTarget.FREE_TEXT -> desc = c.value
+            DocTarget.TECHNICIAN -> technician = c.value
+            DocTarget.REF -> desc = if (desc.isBlank()) "Réf. ${c.value}" else "$desc\nRéf. ${c.value}"
+        }
+        toast = "Valeur appliquée"
+    }
+
+    var tableChoiceUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun launchAssist(uri: Uri) {
+        assistLoading = true
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { DocAssist.analyze(context, uri) }
+            assistResult = r
+            assistLoading = false
+            if (r == null) toast = "Document illisible"
         }
     }
 
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) importUri(uri)
+        if (uri != null) {
+            val name = displayName(uri)
+            if (name.endsWith(".xlsx") || name.endsWith(".csv") || name.endsWith(".tsv")) {
+                tableChoiceUri = uri
+            } else {
+                launchAssist(uri) // .xls/.ods/txt/docx… : l'assistant affiche un message dédié
+            }
+        }
     }
 
     val sigImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -278,59 +427,72 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
         }
     }
 
-    // ============ ÉCRAN DE MAPPING (après choix de fichier) ============
-    if (importedRows != null) {
-        val rows = importedRows!!
-        Column(Modifier.fillMaxSize().padding(12.dp)) {
-            Text("Import du tableau", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text("${rows.size} lignes · ${tableWidth} colonnes. Associe chaque colonne à un champ (ou « — Ignorer — »). L'association sera mémorisée pour ce format de fichier.",
-                style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(8.dp))
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                for (col in 0 until tableWidth) {
-                    val field = mapping[col] ?: WoField.NONE
-                    var expanded by remember { mutableStateOf(false) }
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("Colonne ${'A' + (col % 26)} — « ${headerLabels.getOrElse(col) { "" }} »",
-                                style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                            Text(rows.drop(headerRowIndex + 1).take(2).joinToString(" | ") { it.getOrElse(col) { "" } },
-                                style = MaterialTheme.typography.labelSmall, maxLines = 1,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Box {
-                            OutlinedButton(onClick = { expanded = true }) { Text(field.label, maxLines = 1) }
-                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                                WoField.entries.forEach { f ->
-                                    DropdownMenuItem(text = { Text(f.label) }, onClick = {
-                                        mapping = mapping.toMutableMap().apply { this[col] = f }
-                                        expanded = false
-                                    })
-                                }
-                            }
-                        }
-                    }
-                    Divider()
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = { importedRows = null }, modifier = Modifier.weight(1f)) { Text("Annuler") }
-                Button(onClick = {
-                    val clean = mapping.filterValues { it != WoField.NONE }
-                    val clients = ImportTable.toClients(rows, headerRowIndex, clean)
-                    val n = WoClients.upsertAll(context, clients)
-                    ImportProfiles.save(context, pendingSignature, clean)
-                    dbCount = WoClients.count(context)
-                    toast = "$n fiche(s) importée(s)"
-                    importedRows = null
-                }, modifier = Modifier.weight(1f)) { Text("Importer ${rows.size - headerRowIndex - 1} lignes") }
-            }
+    fun templateValues(): Map<String, String> = mapOf(
+        "sn" to sn, "modele" to modele, "matricule" to matricule,
+        "client_nom" to clientName, "adresse" to address, "telephone" to phone, "attention" to attention,
+        "siren" to siren, "siret" to siret, "tva" to vat, "contrat" to contract,
+        "wty_start" to wStart, "wty_end" to wEnd, "garantie_ligne" to garantieLine,
+        "appel_date" to callDate, "appel_heure" to callTime, "down" to down, "panne" to desc, "objet" to desc,
+        "technicien" to technician,
+        "prof_nom" to (selectedProfile?.name ?: technician),
+        "prof_role" to (selectedProfile?.role ?: ""),
+        "prof_email" to (selectedProfile?.email ?: ""),
+        "prof_matricule" to (selectedProfile?.matricule ?: ""),
+        "date" to SimpleDateFormat("dd/MM/yyyy", Locale.FRANCE).format(Date()),
+        "date_iso" to SimpleDateFormat("yyyy-MM-dd", Locale.FRANCE).format(Date()),
+        "wo_numero" to ("WO-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.FRANCE).format(Date())),
+    ) + clientExtra.mapKeys { MappingKeys.customKey(it.key) }
+
+    fun generateFromTemplate(t: TemplateInfo) {
+        val out = "${t.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)}_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.FRANCE).format(Date())}.docx"
+        val res = TemplateStore.generate(context, t.id, templateValues(), out)
+        if (res == null) { toast = "Erreur de génération du modèle"; return }
+        toast = if (res.missing.isNotEmpty()) "Généré — jetons non remplis : ${res.missing.joinToString(", ")}" else "Document généré : $out"
+        val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", res.file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, t.name)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        context.startActivity(Intent.createChooser(intent, "Partager ${t.name}"))
+    }
+
+    if (showImport) {
+        ImportFlow(
+            initialUris = pendingImportUris,
+            onClose = { imported ->
+                showImport = false
+                pendingImportUris = null
+                dbCount = WoClients.count(context)
+                if (imported > 0) toast = "$imported fiche(s) importée(s) au total"
+            }
+        )
+        return
+    }
+
+    if (showTemplates) {
+        TemplatesScreen(
+            onClose = { showTemplates = false },
+            onGenerate = { t -> generateFromTemplate(t) },
+        )
+        return
+    }
+
+    if (showBase) {
+        BaseScreen(
+            onClose = { showBase = false; dbCount = WoClients.count(context) },
+        )
         return
     }
 
     // ============ ÉCRAN PROFILS (technicien / ingénieur) ============
     if (showProfiles) {
+        BackHandler(enabled = editingProfile != null && !drawingSignature) {
+            editingProfile = null
+            showProfiles = true
+        }
+        BackHandler(enabled = drawingSignature) { drawingSignature = false }
         fun persistProfile(p: WoProfile) {
             val saved = WoProfiles.upsert(context, p)
             profiles = WoProfiles.all(context)
@@ -405,6 +567,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
         }
 
         // ---- Liste des profils ----
+        BackHandler { showProfiles = false }
         Column(Modifier.fillMaxSize().padding(12.dp).verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { showProfiles = false }) {
@@ -461,17 +624,30 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                 Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour")
             }
             Text("Nouveau WO", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            TextButton(onClick = { showClearDb = true }) { Text("Base : $dbCount") }
+            TextButton(onClick = { showBase = true }) { Text("Base : $dbCount") }
+            IconButton(onClick = { showTemplates = true }) { Icon(androidx.compose.material.icons.Icons.Default.Edit, contentDescription = "Modèles de documents") }
+        }
+        // ---- Sélecteur de modèle (adapte les champs affichés) ----
+        Box {
+            OutlinedButton(onClick = { templateMenuOpen = true }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
+                Text(activeTemplate?.let { "Modèle : ${it.name}" } ?: "Modèle : aucun (formulaire complet)", maxLines = 1)
+            }
+            DropdownMenu(expanded = templateMenuOpen, onDismissRequest = { templateMenuOpen = false }) {
+                DropdownMenuItem(text = { Text("Aucun (formulaire complet)") }, onClick = { selectedTemplateId = null; templateMenuOpen = false })
+                templates.forEach { t ->
+                    DropdownMenuItem(text = { Text(t.name, maxLines = 1) }, onClick = { selectedTemplateId = t.id; templateMenuOpen = false })
+                }
+            }
         }
         toast?.let {
             Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 16.dp))
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             // ---- Profil technicien / ingénieur ----
-            SectionCard("Profil") {
+            if (anyShow(listOf("prof_nom", "prof_role", "prof_email", "prof_matricule", "technicien"))) SectionCard("Profil") {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        selectedProfile?.let { p -> listOf(p.name, p.role).filter { it.isNotBlank() }.joinToString(" · ") }
+                        selectedProfile?.let { p -> listOf(p.name, p.role, p.email, p.matricule.takeIf { it.isNotBlank() }?.let { m -> "Mat. $m" }).filter { !it.isNullOrBlank() }.joinToString(" · ") }
                             ?: "Aucun profil — le WO partira sans signature",
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
@@ -480,9 +656,61 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                 }
             }
 
+            // ---- Aperçu en direct (mis à jour à chaque frappe) ----
+            SectionCard("Aperçu WO (temps réel)") {
+                val preview = buildList {
+                    add("N° WO" to ("WO-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.FRANCE).format(Date())))
+                    if (showKey("prof_nom") || showKey("technicien")) add("Technicien" to (selectedProfile?.let { listOf(it.name, it.role).filter { s -> s.isNotBlank() }.joinToString(" · ") } ?: technician))
+                    if (showKey("sn") || showKey("modele")) add("SN / Modèle" to listOf(sn, modele).filter { it.isNotBlank() }.joinToString(" · "))
+                    if (showKey("client_nom")) add("Client" to clientName)
+                    if (showKey("adresse")) add("Adresse" to address)
+                    if (showKey("telephone")) add("Téléphone" to phone)
+                    if (showKey("attention")) add("À l'attention" to attention)
+                    if (showKey("siren") || showKey("siret")) add("SIREN / SIRET" to listOf(siren, siret).filter { it.isNotBlank() }.joinToString(" / "))
+                    if (showKey("tva")) add("TVA" to vat)
+                    if (showKey("contrat")) add("Contrat" to contract)
+                    if (showKey("wty_start") || showKey("wty_end") || showKey("garantie_ligne")) add("Garantie" to garantieLine)
+                    if (showKey("panne") || showKey("objet")) add("Motif" to desc.replace("\n", " ").let { if (it.length > 90) it.take(90) + "…" else it })
+                }
+                preview.forEach { (k, v) ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+                        Text(k, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(110.dp).padding(top = 1.dp))
+                        Text(v.ifBlank { "—" }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
+                    }
+                }
+            }
+
+            if (assistLoading) {
+                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.CircularProgressIndicator(Modifier.height(18.dp).width(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Lecture du document…", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            assistResult?.let { res ->
+                SectionCard("Assistant document") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(res.fileName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1)
+                        TextButton(onClick = { assistResult = null }) { Text("Fermer") }
+                    }
+                    Text(res.preview, style = MaterialTheme.typography.bodySmall, maxLines = 3, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    if (res.candidates.isEmpty()) {
+                        Text("Aucune valeur détectée — saisissez les champs manuellement.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        res.candidates.forEach { c ->
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Text(c.label, modifier = Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = { applyAssist(c) }) { Text("Appliquer") }
+                            }
+                        }
+                    }
+                }
+            }
+
             // ---- Machine ----
-            SectionCard("Machine (cliché source)") {
-                if (snCandidates.isNotEmpty()) {
+            if (anyShow(listOf("sn", "modele", "matricule"))) SectionCard("Machine (cliché source)") {
+                if (showKey("sn") && snCandidates.isNotEmpty()) {
                     Text("Jetons détectés dans le scan :", style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -492,9 +720,9 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                Field("SN", sn, { sn = it }, placeholder = "S…")
+                if (showKey("sn")) Field("SN", sn, { sn = it }, placeholder = "S…", suggestions = sug("sn", sn), ocrChoices = snCandidates.ifEmpty { ocrTokens }, baseChoices = sug("sn", sn))
                 Spacer(Modifier.height(8.dp))
-                if (modeleCandidates.isNotEmpty()) {
+                if (showKey("modele") && modeleCandidates.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         modeleCandidates.take(4).forEach { t ->
                             androidx.compose.material3.AssistChip(onClick = { modele = t }, label = { Text(t, maxLines = 1) })
@@ -502,56 +730,57 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Field("Modèle", modele, { modele = it }, modifier = Modifier.weight(1.4f))
-                    Field("Matricule", matricule, { matricule = it }, modifier = Modifier.weight(1f))
+                if (showKey("modele") || showKey("matricule")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (showKey("modele")) Field("Modèle", modele, { modele = it }, modifier = Modifier.weight(1.4f), suggestions = sug("modele", modele), ocrChoices = modeleCandidates, baseChoices = sug("modele", modele))
+                    if (showKey("matricule")) Field("Matricule", matricule, { matricule = it }, modifier = Modifier.weight(1f), ocrChoices = ocrTokens, baseChoices = sug("matricule", matricule))
                 }
             }
 
             // ---- Client ----
-            SectionCard("Client") {
-                OutlinedTextField(
-                    value = query, onValueChange = { runSearch(it) },
-                    label = { Text("Rechercher dans la base (nom, SN, SIREN…)") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    trailingIcon = {
-                        IconButton(onClick = { pickFile.launch("*/*") }) {
-                            Icon(androidx.compose.material.icons.Icons.Default.FileUpload, contentDescription = "Importer un tableau clients/machines")
-                        }
-                    }
-                )
-                if (results.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    results.forEach { c ->
-                        TextButton(onClick = { fillFrom(c) }, modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                listOf(c.name, c.sn.takeIf { it.isNotBlank() }, c.modele.takeIf { it.isNotBlank() }).filterNotNull().joinToString(" · "),
-                                maxLines = 1, modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                    Divider()
-                }
-                Spacer(Modifier.height(8.dp))
-                Field("Nom du client", clientName, { clientName = it })
-                Spacer(Modifier.height(8.dp))
-                Field("Adresse", address, { address = it }, singleLine = false)
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Field("Téléphone", phone, { phone = it }, modifier = Modifier.weight(1f))
-                    Field("À l'attention de", attention, { attention = it }, modifier = Modifier.weight(1f))
-                }
-                Spacer(Modifier.height(8.dp))
+            if (anyShow(listOf("client_nom", "adresse", "telephone", "attention", "siren", "siret", "tva", "wty_start", "wty_end", "contrat", "garantie_ligne"))) SectionCard("Client") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Field("SIREN", siren, { siren = it.filter(Char::isDigit).take(9) }, modifier = Modifier.weight(1f))
+                    Text("Remplissage auto depuis la base via le SN (ou scan).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { pickFile.launch("*/*") }) {
+                        Icon(androidx.compose.material.icons.Icons.Default.FileUpload, contentDescription = "Charger un fichier (tableur ou document) pour assister le remplissage")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (showKey("client_nom")) Field("Nom du client", clientName, { clientName = it }, suggestions = sug("clientName", clientName), ocrChoices = ocrTokens, baseChoices = sug("clientName", clientName))
+                if (showKey("client_nom")) Spacer(Modifier.height(8.dp))
+                if (showKey("adresse")) Field("Adresse", address, { address = it }, singleLine = false, suggestions = sug("address", address), ocrChoices = ocrTokens, baseChoices = sug("address", address))
+                if (showKey("adresse")) Spacer(Modifier.height(8.dp))
+                if (showKey("telephone") || showKey("attention")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (showKey("telephone")) Field("Téléphone", phone, { phone = it }, modifier = Modifier.weight(1f), suggestions = sug("phone", phone), ocrChoices = ocrTokens, baseChoices = sug("phone", phone))
+                    if (showKey("attention")) Field("À l'attention de", attention, { attention = it }, modifier = Modifier.weight(1f), suggestions = sug("attention", attention), ocrChoices = ocrTokens, baseChoices = sug("attention", attention))
+                }
+                if (showKey("telephone") || showKey("attention")) Spacer(Modifier.height(8.dp))
+                if (showKey("siren")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Field("SIREN", siren, { siren = it.filter(Char::isDigit).take(9) }, modifier = Modifier.weight(1f), suggestions = sug("siren", siren), ocrChoices = ocrTokens.filter { t -> t.all { c -> c.isDigit() } }, baseChoices = sug("siren", siren))
                     OutlinedButton(onClick = {
-                        val t = tvaFrFromSiren(siren)
-                        if (t != null) vat = t
-                    }, enabled = siren.length == 9) { Text("TVA auto") }
+                        if (siren.length == 9) {
+                            val t = tvaFrFromSiren(siren)
+                            if (t != null) vat = t
+                        } else if (clientName.isNotBlank()) {
+                            viesState = "Recherche entreprise…"
+                            scope.launch {
+                                val m = withContext(Dispatchers.IO) { EntrepriseApi.search(clientName, address) }
+                                if (m == null) {
+                                    viesState = "Entreprise introuvable (nom/adresse)"
+                                } else {
+                                    if (vat.isBlank()) vat = m.tva ?: vat
+                                    if (siren.isBlank()) siren = m.siren
+                                    if (siret.isBlank()) siret = m.siret
+                                    viesState = "SIREN ${m.siren} · ${m.nom}"
+                                }
+                            }
+                        }
+                    }, enabled = siren.length == 9 || clientName.isNotBlank()) { Text("TVA auto") }
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Field("N° TVA", vat, { vat = it.uppercase() }, modifier = Modifier.weight(1f))
+                if (showKey("siren")) Spacer(Modifier.height(8.dp))
+                if (showKey("siret")) Field("SIRET", siret, { siret = it.filter(Char::isDigit).take(14) }, ocrChoices = ocrTokens.filter { t -> t.all { c -> c.isDigit() } }, baseChoices = sug("siret", siret))
+                if (showKey("siret")) Spacer(Modifier.height(8.dp))
+                if (showKey("tva")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Field("N° TVA", vat, { vat = it.uppercase() }, modifier = Modifier.weight(1f), ocrChoices = ocrTokens, baseChoices = sug("vat", vat))
                     OutlinedButton(onClick = {
                         val digits = vat.filter { it.isDigit() }
                         if (vat.startsWith("FR", true) && digits.length >= 11) {
@@ -563,26 +792,28 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                         } else viesState = "Format FR attendu"
                     }) { Text("Valider (VIES)") }
                 }
-                viesState?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Field("Warranty start (jj/mm/aaaa)", wStart, { wStart = it }, modifier = Modifier.weight(1f))
-                    Field("Warranty End (jj/mm/aaaa)", wEnd, { wEnd = it }, modifier = Modifier.weight(1f))
+                if (showKey("tva")) {
+                    viesState?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+                    Spacer(Modifier.height(8.dp))
                 }
-                Spacer(Modifier.height(8.dp))
-                Field("Type de contrat", contract, { contract = it })
-                Spacer(Modifier.height(8.dp))
-                Field("En-tête libre (1re ligne)", garantieLine, { garantieManual = it })
+                if (showKey("wty_start") || showKey("wty_end")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (showKey("wty_start")) Field("Warranty start (jj/mm/aaaa)", wStart, { wStart = it }, modifier = Modifier.weight(1f), suggestions = sug("wStart", wStart), ocrChoices = ocrDateChoices, baseChoices = sug("wStart", wStart))
+                    if (showKey("wty_end")) Field("Warranty End (jj/mm/aaaa)", wEnd, { wEnd = it }, modifier = Modifier.weight(1f), suggestions = sug("wEnd", wEnd), ocrChoices = ocrDateChoices, baseChoices = sug("wEnd", wEnd))
+                }
+                if (showKey("wty_start") || showKey("wty_end")) Spacer(Modifier.height(8.dp))
+                if (showKey("contrat")) Field("Type de contrat", contract, { contract = it }, suggestions = sug("contract", contract), ocrChoices = ocrTokens, baseChoices = sug("contract", contract))
+                if (showKey("contrat")) Spacer(Modifier.height(8.dp))
+                if (showKey("garantie_ligne")) Field("En-tête libre (1re ligne)", garantieLine, { garantieManual = it })
             }
 
             // ---- Intervention ----
-            SectionCard("Intervention") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Field("Date appel", callDate, { callDate = it }, modifier = Modifier.weight(1f))
-                    Field("Heure", callTime, { callTime = it }, modifier = Modifier.weight(1f))
+            if (anyShow(listOf("appel_date", "appel_heure", "down", "technicien", "panne", "objet"))) SectionCard("Intervention") {
+                if (showKey("appel_date") || showKey("appel_heure")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (showKey("appel_date")) Field("Date appel", callDate, { callDate = it }, modifier = Modifier.weight(1f))
+                    if (showKey("appel_heure")) Field("Heure", callTime, { callTime = it }, modifier = Modifier.weight(1f))
                 }
-                Spacer(Modifier.height(8.dp))
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                if (showKey("appel_date") || showKey("appel_heure")) Spacer(Modifier.height(8.dp))
+                if (showKey("down")) SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     listOf("0% down", "100% down").forEachIndexed { i, opt ->
                         SegmentedButton(
                             selected = down == opt,
@@ -591,67 +822,78 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                         ) { Text(opt) }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                Field("Technicien(s)", technician, { technician = it })
-                Spacer(Modifier.height(8.dp))
-                Field("Descriptif de la panne", desc, { desc = it }, singleLine = false)
+                if (showKey("down")) Spacer(Modifier.height(8.dp))
+                if (showKey("technicien")) Field("Technicien(s)", technician, { technician = it })
+                if (showKey("technicien")) Spacer(Modifier.height(8.dp))
+                if (showKey("panne") || showKey("objet")) Field("Descriptif de la panne", desc, { desc = it }, singleLine = false)
             }
 
             Spacer(Modifier.height(8.dp))
             // ---- Actions ----
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = {
-                    val data = WoData(
-                        technician = technician, matricule = matricule, modele = modele, sn = sn,
-                        clientName = clientName, address = address, attention = attention, phone = phone,
-                        garantieLine = garantieLine,
-                        warrantyStart = wStart, warrantyEnd = wEnd, vat = vat, contrat = contract,
-                        callDate = callDate, callTime = callTime, down = down, desc = desc,
-                    )
                     try {
-                        val safe = (sn.ifBlank { clientName }).ifBlank { "WO" }.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
-                        val name = "WO_${safe}_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.FRANCE).format(Date())}.docx"
-                        val file = buildWoDoc(context, data, name, profile = selectedProfile)
                         WoClients.upsertOne(context, WoClient(
                             name = clientName, address = address, phone = phone, attention = attention,
-                            vat = vat, siren = siren, siret = "", contract = contract,
+                            vat = vat, siren = siren, siret = siret, contract = contract,
                             modele = modele, sn = sn, wStart = wStart, wEnd = wEnd,
                         ))
                         dbCount = WoClients.count(context)
                         prefs.edit().putString("technician", technician).putString("contract", contract).apply()
-                        val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", file)
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, "WO ${clientName.ifBlank { sn }}")
-                            putExtra(Intent.EXTRA_TEXT, "Bonjour,\n\nVeuillez trouver ci-joint le WO concernant ${listOf(modele, sn).filter { it.isNotBlank() }.joinToString(" ")}.")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(Intent.createChooser(intent, "Partager le WO"))
-                        toast = "WO généré : $name"
-                    } catch (e: Exception) {
-                        toast = "Erreur génération : ${e.message}"
+                    } catch (e: Exception) { /* upsert non bloquant */ }
+                    if (activeTemplate != null) {
+                        generateFromTemplate(activeTemplate)
+                    } else {
+                        toast = "Aucun modèle importé — touchez l'icône crayon (Modèles) pour ajouter le vôtre"
+                        showTemplates = true
                     }
                 },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            ) { Text("Générer et partager le WO (.docx)") }
+                modifier = Modifier.weight(1f),
+            ) { Text(if (activeTemplate != null) "Générer « ${activeTemplate.name.take(24)} » (.docx)" else "Importer un modèle…") }
+                OutlinedButton(
+                    onClick = {
+                        val t = try {
+                            TemplateStore.list(context).firstOrNull { normLoose(it.name).contains("checklist") }
+                        } catch (e: Exception) { null }
+                        if (t == null) {
+                            toast = "Aucun modèle « checklist » trouvé dans les modèles"
+                        } else {
+                            generateFromTemplate(t)
+                        }
+                    },
+                    modifier = Modifier,
+                ) { Text("Checklist") }
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
 
-    if (showClearDb) {
+    if (tableChoiceUri != null) {
         AlertDialog(
-            onDismissRequest = { showClearDb = false },
-            title = { Text("Vider la base locale ?") },
-            text = { Text("Les $dbCount fiches clients/machines locales seront supprimées. Le fichier source (xlsx) n'est pas affecté.") },
+            onDismissRequest = { tableChoiceUri = null },
+            title = { Text("Fichier tableur détecté") },
+            text = { Text("« Assistant » : détecter les valeurs (SN, SIRET, TVA, téléphone…) dans ce document pour pré-remplir le WO.\n\n« Import tableau » : charger les lignes (liste clients/machines) avec mapping des colonnes mémorisé.") },
             confirmButton = {
                 TextButton(onClick = {
-                    WoClients.clear(context); dbCount = 0; showClearDb = false; toast = "Base locale effacée"
-                }) { Text("Effacer") }
+                    val uri = tableChoiceUri
+                    tableChoiceUri = null
+                    if (uri != null) launchAssist(uri)
+                }) { Text("Assistant") }
             },
-            dismissButton = { TextButton(onClick = { showClearDb = false }) { Text("Annuler") } }
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { tableChoiceUri = null }) { Text("Annuler") }
+                    TextButton(onClick = {
+                        val uri = tableChoiceUri
+                        tableChoiceUri = null
+                        if (uri != null) { pendingImportUris = listOf(uri); showImport = true }
+                    }) { Text("Import tableau") }
+                }
+            }
         )
     }
+
 }
 
 /** VIES (API publique gratuite) : vérifie un N° de TVA intracom FR à partir du SIREN (9 chiffres). */

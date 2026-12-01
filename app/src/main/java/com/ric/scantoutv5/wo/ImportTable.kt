@@ -33,7 +33,7 @@ enum class WoField(val label: String) {
 data class ImportPreview(
     val headers: List<String>,
     val rows: List<List<String>>,   // jusqu'aux 50 premières lignes de données
-    val suggested: Map<Int, WoField>,
+    val suggested: Map<Int, String>,
     val signature: String,
     val totalRows: Int,
 )
@@ -83,8 +83,18 @@ object ImportTable {
         }
         try {
             ZipFile(tmp).use { zip ->
-                val dbf = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = false }
-                fun parse(name: String) = zip.getInputStream(zip.getEntry(name))?.use { dbf.newDocumentBuilder().parse(it) }
+                val dbf = DocumentBuilderFactory.newInstance().apply {
+                    isNamespaceAware = false
+                    isXIncludeAware = false
+                    isExpandEntityReferences = false
+                    setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING, true)
+                    try { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) } catch (_: Exception) {}
+                    try { setFeature("http://xml.org/sax/features/external-general-entities", false) } catch (_: Exception) {}
+                    try { setFeature("http://xml.org/sax/features/external-parameter-entities", false) } catch (_: Exception) {}
+                }
+                fun parse(name: String) = zip.getEntry(name)?.let { entry ->
+                    zip.getInputStream(entry).use { dbf.newDocumentBuilder().parse(it) }
+                }
 
                 // shared strings
                 val strings = mutableListOf<String>()
@@ -137,7 +147,8 @@ object ImportTable {
                     }
                 }
 
-                val sheet = parse(sheetTarget!!)!!
+                val sheetTargetNonNull = sheetTarget ?: throw IllegalArgumentException("Feuille introuvable dans le classeur")
+                val sheet = parse(sheetTargetNonNull) ?: throw IllegalArgumentException("Impossible de lire la feuille du tableur")
                 val rows = sheet.getElementsByTagName("row")
                 val out = mutableListOf<List<String>>()
                 val epoch1900 = if (date1904) 24107L else 25569L
@@ -267,10 +278,10 @@ object ImportTable {
         }
         // assignation gloutonne sans conflit
         val usedCols = mutableSetOf<Int>(); val usedFields = mutableSetOf<WoField>()
-        val mapping = mutableMapOf<Int, WoField>()
+        val mapping = mutableMapOf<Int, String>()
         for ((col, field, _) in scores.sortedByDescending { it.third }) {
             if (col in usedCols || field in usedFields) continue
-            mapping[col] = field; usedCols.add(col); usedFields.add(field)
+            mapping[col] = field.name; usedCols.add(col); usedFields.add(field)
         }
         return ImportPreview(
             headers = headerFull,
@@ -288,20 +299,27 @@ object ImportTable {
     }
 
     /** Applique un mapping colonne→champ à toutes les lignes. */
-    fun toClients(rows: List<List<String>>, headerRowIndex: Int, mapping: Map<Int, WoField>): List<WoClient> {
+    fun toClients(rows: List<List<String>>, headerRowIndex: Int, mapping: Map<Int, String>): List<WoClient> {
         fun col(row: List<String>, f: WoField): String =
-            mapping.entries.firstOrNull { it.value == f }?.let { (idx, _) -> row.getOrElse(idx) { "" }.trim() } ?: ""
+            mapping.entries.firstOrNull { WoField.byName(it.value) == f }?.let { (idx, _) -> row.getOrElse(idx) { "" }.trim() } ?: ""
+        val customCols = mapping.entries.filter { MappingKeys.isCustom(it.value) }
         return rows.drop(headerRowIndex + 1)
             .filter { r -> r.any { it.isNotBlank() } }
             .map { r ->
                 val addr = buildString {
                     val a = col(r, WoField.ADDRESS); val cp = col(r, WoField.CP); val city = col(r, WoField.CITY)
-                    append(listOf(a, listOf(cp, city).filter { it.isNotBlank() }.joinToString(" ")).filter { it.isNotBlank() }.joinToString(", "))
-                }
+                    if (a.isNotBlank()) append(a).append(' ')
+                    if (cp.isNotBlank() || city.isNotBlank()) append(listOf(cp, city).filter { it.isNotBlank() }.joinToString(" "))
+                }.trim()
+                val extra = customCols.mapNotNull { (idx, key) ->
+                    val v = r.getOrElse(idx) { "" }.trim()
+                    if (v.isBlank()) null else MappingKeys.customId(key) to v
+                }.toMap()
                 WoClient(
                     name = col(r, WoField.NAME),
                     address = addr,
                     phone = col(r, WoField.PHONE),
+                    attention = col(r, WoField.ATTENTION),
                     vat = col(r, WoField.VAT),
                     siren = col(r, WoField.SIREN),
                     siret = col(r, WoField.SIRET),
@@ -310,34 +328,83 @@ object ImportTable {
                     sn = col(r, WoField.SN),
                     wStart = col(r, WoField.WSTART),
                     wEnd = col(r, WoField.WEND),
-                    attention = col(r, WoField.ATTENTION)
+                    extra = extra,
                 )
             }
     }
+
 }
 
 /** Profils de correspondance par signature de fichier (imports répétés en 1 tap). */
+data class ImportProfile(
+    val signature: String,
+    val savedAt: Long,
+    val headers: List<String>?,
+    val mapping: Map<Int, String>,
+)
+
+/** Mappings mémorisés (format de fichier -> colonnes->champs). Ancien format : {sig: {col: field}} ; nouveau : {sig: {map:{...}, headers:[...], savedAt:ts}}. Tous deux lisibles. */
 object ImportProfiles {
     private const val FILE = "wo_import_profiles.json"
     private fun file(ctx: Context) = File(ctx.filesDir, FILE)
     private const val MAX = 50
 
-    fun load(ctx: Context, signature: String): Map<Int, WoField>? = runCatching {
-        val root = org.json.JSONObject(file(ctx).readText())
-        val o = root.optJSONObject(signature) ?: return null
-        val m = mutableMapOf<Int, WoField>()
-        for (k in o.keys()) m[k.toInt()] = WoField.byName(o.getString(k))
-        m
+    private fun isNewFormat(o: org.json.JSONObject): Boolean = o.has("map")
+
+    private fun parseEntry(signature: String, o: org.json.JSONObject): ImportProfile {
+        return if (isNewFormat(o)) {
+            val m = o.getJSONObject("map")
+            val mapping = buildMap { for (k in m.keys()) put(k.toInt(), m.getString(k)) }
+            val headers = o.optJSONArray("headers")?.let { a -> (0 until a.length()).map { a.getString(it) } }
+            ImportProfile(signature, o.optLong("savedAt", 0L), headers, mapping)
+        } else {
+            val mapping = buildMap { for (k in o.keys()) put(k.toInt(), o.getString(k)) }
+            ImportProfile(signature, 0L, null, mapping)
+        }
+    }
+
+    private fun readRoot(ctx: Context): org.json.JSONObject =
+        runCatching { org.json.JSONObject(file(ctx).readText()) }.getOrElse { org.json.JSONObject() }
+
+    fun load(ctx: Context, signature: String): Map<Int, String>? = runCatching {
+        val o = readRoot(ctx).optJSONObject(signature) ?: return null
+        parseEntry(signature, o).mapping
     }.getOrNull()
 
-    fun save(ctx: Context, signature: String, mapping: Map<Int, WoField>) {
-        val root = runCatching { org.json.JSONObject(file(ctx).readText()) }.getOrElse { org.json.JSONObject() }
+    fun listAll(ctx: Context): List<ImportProfile> = runCatching {
+        val root = readRoot(ctx)
+        root.keys().asSequence().mapNotNull { sig ->
+            runCatching { parseEntry(sig, root.getJSONObject(sig)) }.getOrNull()
+        }.sortedByDescending { it.savedAt }.toList()
+    }.getOrElse { emptyList() }
+
+    fun save(ctx: Context, signature: String, mapping: Map<Int, String>, headers: List<String>? = null) {
+        val root = readRoot(ctx)
+        val old = root.optJSONObject(signature)
         val obj = org.json.JSONObject()
-        mapping.forEach { (k, v) -> obj.put(k.toString(), v.name) }
+        val m = org.json.JSONObject()
+        mapping.forEach { (k, v) -> m.put(k.toString(), v) }
+        obj.put("map", m)
+        val hdrs = headers ?: old?.optJSONArray("headers")
+        if (hdrs != null) obj.put("headers", hdrs)
+        obj.put("savedAt", System.currentTimeMillis())
         root.put(signature, obj)
-        // borne pour éviter une croissance indéfinie
-        val keys = root.keys().asSequence().toList()
-        if (keys.size > MAX) keys.take(keys.size - MAX).forEach { root.remove(it) }
+        trim(root)
         file(ctx).writeText(root.toString())
+    }
+
+    fun update(ctx: Context, signature: String, mapping: Map<Int, String>) = save(ctx, signature, mapping, null)
+
+    fun delete(ctx: Context, signature: String) {
+        val root = readRoot(ctx)
+        root.remove(signature)
+        file(ctx).writeText(root.toString())
+    }
+
+    private fun trim(root: org.json.JSONObject) {
+        val keys = root.keys().asSequence().toList()
+        if (keys.size <= MAX) return
+        val entries = keys.mapNotNull { k -> runCatching { k to (root.getJSONObject(k).optLong("savedAt", 0L)) }.getOrNull() }
+        entries.sortedBy { it.second }.take(entries.size - MAX).forEach { root.remove(it.first) }
     }
 }

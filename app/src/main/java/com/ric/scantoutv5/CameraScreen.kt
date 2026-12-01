@@ -10,6 +10,8 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -25,6 +27,8 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.getValue
@@ -43,7 +47,7 @@ import java.io.File
 import java.util.concurrent.Executors
 
 @Composable
-fun CameraScreen(onOpenCaptures: () -> Unit) {
+fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
     val context = LocalContext.current
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -83,10 +87,27 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     var activeGroupId by remember { mutableStateOf(GroupsStore.activeGroupId(context)) }
     var groupMenuOpen by remember { mutableStateOf(false) }
+    var editGroupId by remember { mutableStateOf<String?>(null) }
     var newGroupDialog by remember { mutableStateOf(false) }
     var newGroupName by remember { mutableStateOf("") }
     var groups by remember { mutableStateOf(GroupsStore.list(context)) }
     val activeGroup = groups.firstOrNull { it.id == activeGroupId }
+    // Arborescence pour le sélecteur : ordre DFS + profondeur (inclut les groupes vides)
+    val groupTree = remember(groups) {
+        val byParent = groups.groupBy { it.parentId }
+        val out = ArrayList<Pair<CaptureGroup, Int>>(groups.size)
+        val seen = mutableSetOf<String>()
+        fun walk(parentId: String?, depth: Int) {
+            byParent[parentId].orEmpty().forEach { g ->
+                if (!seen.add(g.id)) return@forEach // cycle éventuel : éviter la boucle infinie
+                out.add(g to depth)
+                walk(g.id, depth + 1)
+            }
+        }
+        walk(null, 0)
+        groups.filter { it.id !in seen }.forEach { out.add(it to 0) } // orphelins éventuels
+        out
+    }
     var barcodesOn by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
     var hapticsOn by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
     var showAbout by remember { mutableStateOf(false) }
@@ -167,7 +188,11 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
                 Spacer(Modifier.size(6.dp))
                 Text(activeGroup?.name ?: "Sans groupe", maxLines = 1)
             }
-            DropdownMenu(expanded = groupMenuOpen, onDismissRequest = { groupMenuOpen = false }) {
+            DropdownMenu(
+                expanded = groupMenuOpen,
+                onDismissRequest = { groupMenuOpen = false },
+                modifier = Modifier.heightIn(max = 440.dp)
+            ) {
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
                     text = { Text("Aucun groupe") },
@@ -178,17 +203,32 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
                         groupMenuOpen = false
                     }
                 )
-                groups.forEach { g ->
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                        text = { Text("${g.name}  (${g.pages.size})", maxLines = 1) },
-                        trailingIcon = { if (g.id == activeGroupId) Icon(Icons.Default.Check, contentDescription = null) },
-                        onClick = {
-                            activeGroupId = g.id
-                            GroupsStore.setActiveGroupId(context, g.id)
-                            groupMenuOpen = false
-                        }
-                    )
+                Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                    groupTree.forEach { (g, depth) ->
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                            text = {
+                                Text(
+                                    (if (depth > 0) "    ".repeat(depth) + "↳ " else "") +
+                                        "${g.name}  (${g.pages.size})" + if (g.notes.isNotBlank()) "  ✎" else "",
+                                    maxLines = 1
+                                )
+                            },
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (g.id == activeGroupId) Icon(Icons.Default.Check, contentDescription = null)
+                                    IconButton(onClick = { groupMenuOpen = false; editGroupId = g.id }, modifier = Modifier.size(36.dp)) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Fiche du groupe", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            onClick = {
+                                activeGroupId = g.id
+                                GroupsStore.setActiveGroupId(context, g.id)
+                                groupMenuOpen = false
+                            }
+                        )
+                    }
                 }
                 HorizontalDivider()
                 DropdownMenuItem(
@@ -326,6 +366,16 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
                         }
                     )
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.List, contentDescription = null) },
+                        text = { Text("Base locale…") },
+                        onClick = { menuOpen = false; onOpenBase() }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                        text = { Text("Modèles de documents…") },
+                        onClick = { menuOpen = false; onOpenTemplates() }
+                    )
+                    DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
                         text = { Text("À propos") },
                         onClick = { menuOpen = false; showAbout = true }
@@ -367,6 +417,14 @@ fun CameraScreen(onOpenCaptures: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { newGroupDialog = false }) { Text("Annuler") } }
         )
+    }
+
+    if (editGroupId != null) {
+        GroupEditScreen(groupId = editGroupId!!, onClose = {
+            editGroupId = null
+            groups = GroupsStore.list(context)
+        })
+        return
     }
 
     if (confirmClear) {

@@ -1,6 +1,10 @@
 package com.ric.scantoutv5
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -9,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.mutableStateOf as ms
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
@@ -19,11 +24,18 @@ import com.ric.scantoutv5.theme.NeonPalette
 import com.ric.scantoutv5.theme.ScantoutTheme
 import com.ric.scantoutv5.theme.HudThemeConfig
 
-private enum class Screen { Camera, Captures }
+private enum class Screen { Camera, Captures, Base, Templates }
 
 @Composable
 fun App() {
     val context = LocalContext.current
+    var crashText by remember {
+        mutableStateOf(runCatching {
+            java.io.File(context.filesDir, "last-crash.txt").let { f ->
+                if (f.exists()) f.readText().also { f.delete() } else null
+            }
+        }.getOrNull())
+    }
     val dark = Settings.darkTheme(context)
     val scheme = if (dark) darkColorScheme(
         primary = NeonPalette.Cyan,
@@ -47,11 +59,31 @@ fun App() {
         BackHandler(enabled = screen != Screen.Camera) { screen = Screen.Camera }
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
             when (screen) {
-                Screen.Camera -> CameraScreen(onOpenCaptures = { screen = Screen.Captures })
+                Screen.Camera -> CameraScreen(onOpenCaptures = { screen = Screen.Captures }, onOpenBase = { screen = Screen.Base }, onOpenTemplates = { screen = Screen.Templates })
                 Screen.Captures -> CapturesScreen(onBack = { screen = Screen.Camera })
+                Screen.Base -> com.ric.scantoutv5.wo.BaseScreen(onClose = { screen = Screen.Camera })
+                Screen.Templates -> com.ric.scantoutv5.wo.TemplatesScreen(onClose = { screen = Screen.Camera }, onGenerate = null)
             }
         }
         }
+        }
+
+        crashText?.let { trace ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { crashText = null },
+                title = { androidx.compose.material3.Text("Crash précédent") },
+                text = {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        androidx.compose.material3.Text(
+                            trace,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            modifier = Modifier.heightIn(max = 320.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                        )
+                    }
+                },
+                confirmButton = { androidx.compose.material3.TextButton(onClick = { crashText = null }) { androidx.compose.material3.Text("Fermer") } },
+            )
         }
     }
 }

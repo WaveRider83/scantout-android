@@ -13,7 +13,8 @@ data class CaptureGroup(
     val createdAt: Long,
     val pages: List<String>, // noms de fichiers dans scans/
     val cover: String? = null, // page utilisée comme vignette ; null = première page
-    val parentId: String? = null // null = racine ; sinon id du groupe parent (arborescence illimitée)
+    val parentId: String? = null, // null = racine ; sinon id du groupe parent (arborescence illimitée)
+    val notes: String = "" // notes libres (fiche groupe)
 )
 
 /**
@@ -40,7 +41,8 @@ object GroupsStore {
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                     pages = o.optJSONArray("pages")?.let { p -> (0 until p.length()).map { p.getString(it) } } ?: emptyList(),
                     cover = o.optString("cover", "").ifBlank { null },
-                    parentId = o.optString("parentId", "").ifBlank { null }
+                    parentId = o.optString("parentId", "").ifBlank { null },
+                    notes = o.optString("notes", "")
                 )
             }
         } catch (e: Exception) {
@@ -55,6 +57,7 @@ object GroupsStore {
                 put("id", g.id); put("name", g.name); put("createdAt", g.createdAt)
                 if (g.cover != null) put("cover", g.cover)
                 if (g.parentId != null) put("parentId", g.parentId)
+                if (g.notes.isNotBlank()) put("notes", g.notes)
                 put("pages", JSONArray(g.pages))
             })
         }
@@ -94,6 +97,12 @@ object GroupsStore {
         val (groups, active) = loadRaw(context)
         persist(context, groups + g, active)
         return g
+    }
+
+    @Synchronized
+    fun setNotes(context: Context, id: String, notes: String) {
+        val (groups, active) = loadRaw(context)
+        persist(context, groups.map { if (it.id == id) it.copy(notes = notes.trim()) else it }, active)
     }
 
     @Synchronized

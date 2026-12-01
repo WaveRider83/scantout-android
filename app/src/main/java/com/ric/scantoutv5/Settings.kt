@@ -15,6 +15,7 @@ object Settings {
     private const val KEY_SCROLL = "scroll_"
     private const val KEY_EXPANDED = "expanded_groups"
     private const val KEY_ORDER_MODE = "order_mode"
+    private const val KEY_ORDER_ASC_MIGRATED = "order_asc_migrated_v1"
     private const val KEY_MANUAL_ORDER = "manual_order"
     private const val KEY_HAPTICS = "haptics_enabled"
 
@@ -58,9 +59,19 @@ object Settings {
     fun setSortAscending(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SORT_ASC, value).apply()
 
-    fun orderMode(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ORDER_MODE, null)
-            ?: (if (sortAscending(context)) ORDER_DATE_ASC else ORDER_DATE_DESC)
+    fun orderMode(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Migration unique : l'ancien défaut implicite (desc / pref descendante héritée) repasse en croissant.
+        if (!prefs.getBoolean(KEY_ORDER_ASC_MIGRATED, false)) {
+            val stored = prefs.getString(KEY_ORDER_MODE, null)
+            if (stored == null || stored == ORDER_DATE_DESC) {
+                prefs.edit().putString(KEY_ORDER_MODE, ORDER_DATE_ASC).putBoolean(KEY_ORDER_ASC_MIGRATED, true).apply()
+                return ORDER_DATE_ASC
+            }
+            prefs.edit().putBoolean(KEY_ORDER_ASC_MIGRATED, true).apply()
+        }
+        return prefs.getString(KEY_ORDER_MODE, ORDER_DATE_ASC) ?: ORDER_DATE_ASC
+    }
 
     fun setOrderMode(context: Context, mode: String) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_ORDER_MODE, mode).apply()
