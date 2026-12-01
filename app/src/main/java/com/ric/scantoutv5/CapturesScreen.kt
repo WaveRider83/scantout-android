@@ -928,11 +928,7 @@ fun CapturesScreen(onBack: () -> Unit) {
         dragOverPage = null
         dragOverExit = false
     }
-    // Les pages groupées vivent dans leur groupe ; le flux fusionne captures et groupes par date (comme un explorateur de fichiers).
-    val shown = remember(captures, orderMode, groups, manualOrder.value) {
-        val grouped = groups.flatMap { it.pages }.toSet()
-        sortItems(captures.filter { it.name !in grouped }.map { CaptureEntry(it) }).map { (it as CaptureEntry).file }
-    }
+    // Les pages groupées vivent dans leur groupe ; `entries` (ci-dessous) donne l'ordre visuel complet.
     val entries = remember(captures, groups, orderMode, expandedGroups, manualOrder.value) {
         val grouped = groups.flatMap { it.pages }.toSet()
         val childrenOf = groups.groupBy { it.parentId }
@@ -945,8 +941,14 @@ fun CapturesScreen(onBack: () -> Unit) {
             for (e in sortItems(grp)) {
                 add(e)
                 if (e is GroupEntry && e.group.id in expandedGroups) {
-                    // pages du groupe (ordre manuel), puis sous-groupes (triés)
-                    e.group.pages.map { File(dir, it) }.filter { it.exists() }.forEach { f -> add(CaptureEntry(f, depth + 1)) }
+                    // pages du groupe : tri chronologique selon l'ordre choisi ; ordre manuel en mode « personnalisé »
+                    val groupPages = e.group.pages.map { File(dir, it) }.filter { it.exists() }
+                    val orderedPages = when (orderMode) {
+                        Settings.ORDER_DATE_ASC -> groupPages.sortedBy { CapturesStore.photoTime(it) }
+                        Settings.ORDER_DATE_DESC -> groupPages.sortedByDescending { CapturesStore.photoTime(it) }
+                        else -> groupPages
+                    }
+                    orderedPages.forEach { f -> add(CaptureEntry(f, depth + 1)) }
                     addAll(rec(e.group.id, depth + 1))
                 }
             }
@@ -1010,11 +1012,21 @@ fun CapturesScreen(onBack: () -> Unit) {
         checked = if (f.absolutePath in checked) checked - f.absolutePath else checked + f.absolutePath
     }
 
+    // Toutes les captures cochées (y compris celles dans des groupes), dans l'ordre visuel affiché.
+    fun selectedFiles(): List<File> {
+        if (checked.isEmpty()) return emptyList()
+        val order = entries.mapNotNull { (it as? CaptureEntry)?.file?.absolutePath }
+        return captures.filter { it.absolutePath in checked }
+            .sortedWith(compareBy({ order.indexOf(it.absolutePath).let { i -> if (i >= 0) i else Int.MAX_VALUE } }, { it.lastModified() }))
+    }
+
     var shareDialog by remember { mutableStateOf<List<File>?>(null) }
     fun shareFiles(files: List<File>) {
-        if (files.isEmpty()) return
-        val order = shown.map { it.absolutePath }
-        shareDialog = files.sortedWith(compareBy({ if (order.indexOf(it.absolutePath) >= 0) order.indexOf(it.absolutePath) else Int.MAX_VALUE }, { it.lastModified() }))
+        if (files.isEmpty()) {
+            toast(context, "Aucune capture sélectionnée")
+            return
+        }
+        shareDialog = files
     }
 
     fun groupPages(g: CaptureGroup): List<File> =
@@ -1118,9 +1130,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                     Icon(Icons.Default.SelectAll, contentDescription = if (allChecked) "Tout désélectionner" else "Tout sélectionner",
                         tint = if (allChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                 }
-                IconButton(onClick = {
-                    shareFiles(shown.filter { it.absolutePath in checked })
-                }, enabled = checked.isNotEmpty()) {
+                IconButton(onClick = { shareFiles(selectedFiles()) }, enabled = checked.isNotEmpty()) {
                     Icon(Icons.Default.Share, contentDescription = "Partager la sélection",
                         tint = if (checked.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -1462,8 +1472,7 @@ fun CapturesScreen(onBack: () -> Unit) {
 
     if (showNewGroupFromSel) {
         val selFiles = captures.filter { it.absolutePath in checked }
-        val firstChrono = selFiles.minByOrNull { runCatching { CapturesStore.photoTime(it) }.getOrDefault(Long.MAX_VALUE) }
-        val suggestions = remember(checked) { firstChrono?.let { shareSuggestions(context, listOf(it)) } ?: emptyList() }
+        val suggestions = remember(checked) { shareSuggestions(context, selFiles) }
         SuggestNameDialog(
             title = "Nouveau groupe",
             initial = "",
@@ -2096,9 +2105,12 @@ private fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> U
         )
     }
     if (renameDialog) {
+        // Suggestions = textes OCR validés de TOUTES les captures du groupe du fichier, sinon du fichier seul
+        val groupForFile = GroupsStore.groupsOf(context, file.name).firstOrNull()
+        val suggestionFiles = groupForFile?.pages?.map { File(CapturesStore.scansDir(context), it) } ?: listOf(file)
         RenameCaptureDialog(
             file = file,
-            suggestions = shareSuggestions(context, listOf(file)),
+            suggestions = shareSuggestions(context, suggestionFiles),
             onDismiss = { renameDialog = false },
             onRenamed = { newFile -> renameDialog = false; onRenamed(newFile) }
         )
