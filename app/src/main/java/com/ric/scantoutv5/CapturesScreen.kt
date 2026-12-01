@@ -828,11 +828,15 @@ fun CapturesScreen(onBack: () -> Unit) {
         val p = dragPoint.value
         dragOverExit = ((dragFile != null && dragSourceGroup != null) || dragGroupId != null) &&
             exitBounds?.let { androidx.compose.ui.geometry.Rect(it.left - 40f, it.top - 300f, it.right + 40f, it.bottom + 40f).contains(p) } == true
-        dragOverGroupId = groupBounds.entries.firstOrNull { it.value.contains(p) && it.key != dragSourceGroup && it.key != dragGroupId && it.key !in dragGroupDesc }?.key
+        dragOverGroupId = groupBounds.entries
+            .filter { it.value.contains(p) && it.key != dragSourceGroup && it.key != dragGroupId && it.key !in dragGroupDesc }
+            .minByOrNull { it.value.width * it.value.height }?.key
         val draggedPages: Set<String> = dragGroupId?.let { gid ->
             groupsLive.value.filter { it.id == gid || it.id in dragGroupDesc }.flatMap { it.pages }.toSet()
         } ?: emptySet()
-        dragOverPage = itemBounds.entries.firstOrNull { it.key != dragFile && it.value.contains(p) && it.key !in draggedPages }?.key
+        dragOverPage = itemBounds.entries
+            .filter { it.key != dragFile && it.key !in draggedPages && it.value.contains(p) }
+            .minByOrNull { it.value.width * it.value.height }?.key
     }
 
     fun dragEnded() {
@@ -1215,6 +1219,14 @@ fun CapturesScreen(onBack: () -> Unit) {
                     modifier = Modifier.weight(1f)
                 ) {
                     items(entries, key = { it.key }) { entry ->
+                        DisposableEffect(entry.key) {
+                            onDispose {
+                                when (entry) {
+                                    is GroupEntry -> groupBounds.remove(entry.group.id)
+                                    is CaptureEntry -> itemBounds.remove(entry.file.name)
+                                }
+                            }
+                        }
                         if (entry is GroupEntry) {
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
@@ -1283,6 +1295,14 @@ fun CapturesScreen(onBack: () -> Unit) {
                     modifier = Modifier.weight(1f)
                 ) {
                     items(entries, key = { it.key }) { entry ->
+                        DisposableEffect(entry.key) {
+                            onDispose {
+                                when (entry) {
+                                    is GroupEntry -> groupBounds.remove(entry.group.id)
+                                    is CaptureEntry -> itemBounds.remove(entry.file.name)
+                                }
+                            }
+                        }
                         if (entry is GroupEntry) {
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
@@ -1356,6 +1376,14 @@ fun CapturesScreen(onBack: () -> Unit) {
                     modifier = Modifier.weight(1f)
                 ) {
                     items(entries, key = { it.key }) { entry ->
+                        DisposableEffect(entry.key) {
+                            onDispose {
+                                when (entry) {
+                                    is GroupEntry -> groupBounds.remove(entry.group.id)
+                                    is CaptureEntry -> itemBounds.remove(entry.file.name)
+                                }
+                            }
+                        }
                         if (entry is GroupEntry) {
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
