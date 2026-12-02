@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,6 +49,8 @@ import androidx.core.content.ContextCompat
 import android.widget.Toast
 import java.io.File
 import java.util.concurrent.Executors
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
 
 @Composable
 fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
@@ -116,6 +119,8 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     }
     val subCounts = remember(groups) { groups.groupBy { it.parentId }.mapValues { it.value.size } }
     var barcodesOn by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
+    var autoAnalyze by remember { mutableStateOf(Settings.autoAnalyze(context)) }
+    val autoScope = rememberCoroutineScope()
     var hapticsOn by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
     var showAbout by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -293,6 +298,21 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                             override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                                 val pv = previewHolder.view
                                 if (pv != null) cropToPreviewView(out, pv.width, pv.height)
+                                if (Settings.autoAnalyze(context)) {
+                                    autoScope.launch {
+                                        kotlinx.coroutines.withContext(Dispatchers.Default) {
+                                            runCatching {
+                                                val bmp = loadRotatedBitmap(context, out, 1600) ?: return@runCatching
+                                                val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context) || Settings.snBarcodePair(context))
+                                                val text = zones.joinToString("\n") { it.text }.trim()
+                                                if (text.isNotBlank()) {
+                                                    OcrSelectionStore.save(context, out.name, zones.map { it.text })
+                                                    OcrSelectionStore.saveText(context, out.name, text)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 activeGroupId?.let { gid ->
                                     GroupsStore.addPage(context, gid, out.name)
                                     ContextCompat.getMainExecutor(context).execute {
@@ -327,6 +347,14 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                         onClick = {
                             barcodesOn = !barcodesOn
                             Settings.setBarcodesEnabled(context, barcodesOn)
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null) },
+                        text = { Text(if (autoAnalyze) "Analyse auto à la capture : ON" else "Analyse auto à la capture : OFF") },
+                        onClick = {
+                            autoAnalyze = !autoAnalyze
+                            Settings.setAutoAnalyze(context, autoAnalyze)
                         }
                     )
                     DropdownMenuItem(

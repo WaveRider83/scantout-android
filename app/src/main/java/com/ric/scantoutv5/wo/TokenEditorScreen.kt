@@ -198,7 +198,7 @@ fun TokenEditorScreen(
             onDismissRequest = { editing = null },
             title = { Text("Zone §${p.index}") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     OutlinedTextField(
                         value = editValue,
                         onValueChange = { editValue = it },

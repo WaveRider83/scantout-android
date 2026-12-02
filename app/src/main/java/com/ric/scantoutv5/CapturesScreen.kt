@@ -137,8 +137,8 @@ private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 /** Suggestions courtes type numéro de série : jetons alphanumériques 5-20 car. avec lettres ET chiffres. Triés chronologiquement (le 1er fichier porte les premières suggestions). */
 private fun shareSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList()): List<String> {
     // index persistant (groupes + OCR) ; les fichiers passés en argument boostent la fraîcheur
-    val base = SuggestIndex.suggest(context, 40)
-    val own = files.take(10).flatMap { f ->
+    val base = SuggestIndex.suggest(context, 60)
+    val own = files.take(25).flatMap { f ->
         OcrSelectionStore.loadText(context, f.name)?.let { t ->
             Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]").findAll(t).map { it.value }.toList()
         } ?: emptyList()
@@ -151,7 +151,7 @@ private fun shareSuggestions(context: android.content.Context, files: List<File>
         .map { it.trim() }
         .filter { it.isNotBlank() }
         .filter { seen.add(it.uppercase()) }
-        .take(14)
+        .take(20)
         .toList()
 }
 
@@ -349,11 +349,37 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     doc.close()
     out
 }.getOrNull()
+/** Un PDF par groupe (ou par section) quand il y a plusieurs groupes. */
+private fun buildPerGroupPdfs(context: android.content.Context, sections: List<ShareSection>): List<Pair<String, File>> =
+    sections.mapNotNull { sec ->
+        if (sec.files.isEmpty() && sec.title == null) return@mapNotNull null
+        val safe = sanitizeFileName((sec.title ?: "fiche").replace('/', '_'))
+        val pdf = buildSharePdf(context, sec.files, safe, listOf(sec))
+        if (pdf != null) safe + ".pdf" to pdf else null
+    }
+
 private fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
     val plainText = if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files)
     val safe = sanitizeFileName(baseName)
     if (asPdf) {
+        if (sections != null && sections.size > 1) {
+            val perGroup = buildPerGroupPdfs(context, sections)
+            if (perGroup.isNotEmpty()) {
+                val uris = ArrayList(perGroup.map { FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", it.second) })
+                val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "application/pdf"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
+                    clipData = android.content.ClipData.newUri(context.contentResolver, "fiches", uris.first()).apply {
+                        uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) }
+                    }
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "Partager ${uris.size} PDF (un par groupe)"))
+                return
+            }
+        }
         val pdfFile = buildSharePdf(context, files, safe, sections)
         if (pdfFile != null) {
             val pdfUri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", pdfFile)
@@ -405,19 +431,7 @@ private fun RenameCaptureDialog(file: File, suggestions: List<String>, onDismiss
             Column {
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
                     trailingIcon = { CopyIconButton(name) })
-                if (suggestions.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("Suggestions :", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        suggestions.forEach { sug ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                AssistChip(onClick = { name = sug }, label = { Text(sug, maxLines = 1) })
-                                CopySuggestionIcon(sug)
-                            }
-                        }
-                    }
-                }
+                                    SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
@@ -459,8 +473,14 @@ private fun saveToPhone(context: android.content.Context, files: List<File>, asP
         }
     }.getOrDefault(false)
     return if (asPdf) {
-        val pdf = buildSharePdf(context, files, safe, sections) ?: return false
-        putFile("$safe.pdf", "application/pdf", pdf)
+        if (sections != null && sections.size > 1) {
+            val perGroup = buildPerGroupPdfs(context, sections)
+            if (perGroup.isEmpty()) return false
+            perGroup.all { (name, pdf) -> putFile(name, "application/pdf", pdf) }
+        } else {
+            val pdf = buildSharePdf(context, files, safe, sections) ?: return false
+            putFile("$safe.pdf", "application/pdf", pdf)
+        }
     } else {
         files.indices.all { i ->
             val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
@@ -479,7 +499,7 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
     val allSuggestions = remember(files, groupIds) { shareSuggestions(context, files, groupIds) }
     var asPdf by remember { mutableStateOf<Boolean?>(null) }
     var name by remember(files) { mutableStateOf(allSuggestions.firstOrNull() ?: "captures_ocr") }
-    val suggestions = allSuggestions.filter { name.length < 3 || it.contains(name.trim(), ignoreCase = true) }.take(12)
+    val suggestions = allSuggestions.filter { name.length < 3 || it.contains(name.trim(), ignoreCase = true) }.take(20)
     val step = asPdf
     if (step == null) {
         AlertDialog(
@@ -502,19 +522,7 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
             Column {
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
                     trailingIcon = { CopyIconButton(name) })
-                if (suggestions.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("Suggestions :", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        suggestions.forEach { sug ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                AssistChip(onClick = { name = sug }, label = { Text(sug, maxLines = 1) })
-                                CopySuggestionIcon(sug)
-                            }
-                        }
-                    }
-                }
+                                    SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
@@ -904,18 +912,6 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
     }
 }
 
-@Composable
-private fun CopySuggestionIcon(text: String) {
-    val ctx = LocalContext.current
-    IconButton(onClick = {
-        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("suggestion", text))
-        Toast.makeText(ctx, "« $text » copié", Toast.LENGTH_SHORT).show()
-    }, modifier = Modifier.size(28.dp)) {
-        Icon(Icons.Default.ContentCopy, contentDescription = "Copier « $text »", modifier = Modifier.size(16.dp))
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SuggestNameDialog(
@@ -953,18 +949,7 @@ private fun SuggestNameDialog(
                         Text("Créer à la racine (sinon dans « $parentName »)", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                if (suggestions.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        suggestions.distinct().take(12).forEach { sug ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                AssistChip(onClick = { name = sug }, label = { Text(sug.take(40), maxLines = 1) })
-                                CopySuggestionIcon(sug)
-                            }
-                        }
-                    }
-                }
+                                    SuggestionChips(suggestions.distinct().take(20), onPick = { name = it }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = { TextButton(onClick = { onConfirm(name.trim().ifBlank { initial }) }) { Text(confirmLabel) } },
@@ -2874,7 +2859,7 @@ private fun GroupCoverDialog(
         onDismissRequest = onDismiss,
         title = { Text("Image de couverture") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 TextButton(onClick = { onPick(null) }) { Text("La plus ancienne (par défaut)") }
                 Text("Pages du groupe", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
                 @Composable fun grid(files: List<File>) {
