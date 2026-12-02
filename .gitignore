@@ -12,3 +12,5 @@ kanban/
 build.log
 tools/checklist-pm/template.docx
 tools/checklist-pm/out/
+tools/checklist-pm/defaults.json
+tools/checklist-pm/out/
