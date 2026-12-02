@@ -77,20 +77,22 @@ object ImportTable {
 
     private val DATE_BUILTIN = setOf(14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 32, 33, 34, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58)
 
-    fun readXlsx(input: InputStream): List<List<String>> {
+    /** Toutes les feuilles du classeur : nom → lignes. */
+    fun readXlsxSheets(input: InputStream): List<Pair<String, List<List<String>>>> {
         val tmp = File.createTempFile("wo_import", ".xlsx").apply {
             outputStream().use { out -> input.copyTo(out) }
         }
         try {
             ZipFile(tmp).use { zip ->
                 val dbf = DocumentBuilderFactory.newInstance().apply {
-                    isNamespaceAware = false
-                    isXIncludeAware = false
+                    // Android n'implémente pas toutes les features (secure-processing lève une
+                    // ParserConfigurationException) : best-effort, l'essentiel étant de ne pas
+                    // expanser les entités.
                     isExpandEntityReferences = false
-                    setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING, true)
-                    try { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) } catch (_: Exception) {}
-                    try { setFeature("http://xml.org/sax/features/external-general-entities", false) } catch (_: Exception) {}
-                    try { setFeature("http://xml.org/sax/features/external-parameter-entities", false) } catch (_: Exception) {}
+                    isNamespaceAware = false
+                    runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                    runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                    runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
                 }
                 fun parse(name: String) = zip.getEntry(name)?.let { entry ->
                     zip.getInputStream(entry).use { dbf.newDocumentBuilder().parse(it) }
@@ -105,27 +107,31 @@ object ImportTable {
                         strings.add(buildString { for (j in 0 until nodes.length) append(nodes.item(j).textContent) })
                     }
                 }
-                // workbook: date1904 + first sheet rel id
+                // workbook : date1904 + liste des feuilles (nom + rid)
                 var date1904 = false
+                val sheetDefs = mutableListOf<Pair<String, String>>() // name -> rid
                 val wb = parse("xl/workbook.xml")
                 if (wb != null) {
                     val pr = wb.getElementsByTagName("workbookPr")
                     if (pr.length > 0) date1904 = (pr.item(0) as org.w3c.dom.Element).getAttribute("date1904") == "true"
-                }
-                var sheetTarget: String? = null
-                wb?.getElementsByTagName("sheet")?.let { sheets ->
-                    if (sheets.length > 0) {
-                        val rid = (sheets.item(0) as org.w3c.dom.Element).getAttribute("r:id")
-                            .ifEmpty { (sheets.item(0) as org.w3c.dom.Element).getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id") }
-                        val rels = parse("xl/_rels/workbook.xml.rels")
-                        val relNodes = rels?.getElementsByTagName("Relationship")
-                        if (relNodes != null) for (i in 0 until relNodes.length) {
-                            val el = relNodes.item(i) as org.w3c.dom.Element
-                            if (el.getAttribute("Id") == rid) sheetTarget = "xl/" + el.getAttribute("Target").removePrefix("/")
-                        }
+                    val sheets = wb.getElementsByTagName("sheet")
+                    for (i in 0 until sheets.length) {
+                        val el = sheets.item(i) as org.w3c.dom.Element
+                        val name = el.getAttribute("name").ifBlank { "Feuille ${i + 1}" }
+                        var rid = el.getAttribute("r:id")
+                        if (rid.isBlank()) rid = el.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id")
+                        sheetDefs.add(name to rid)
                     }
                 }
-                if (sheetTarget == null) sheetTarget = "xl/worksheets/sheet1.xml"
+                val relMap = mutableMapOf<String, String>()
+                parse("xl/_rels/workbook.xml.rels")?.let { rels ->
+                    val relNodes = rels.getElementsByTagName("Relationship")
+                    for (i in 0 until relNodes.length) {
+                        val el = relNodes.item(i) as org.w3c.dom.Element
+                        relMap[el.getAttribute("Id")] = "xl/" + el.getAttribute("Target").removePrefix("/")
+                    }
+                }
+                if (sheetDefs.isEmpty()) sheetDefs.add("Feuille 1" to "xl/worksheets/sheet1.xml")
 
                 // styles : indices dont le format est une date
                 val dateStyles = mutableSetOf<Int>()
@@ -147,52 +153,59 @@ object ImportTable {
                     }
                 }
 
-                val sheetTargetNonNull = sheetTarget ?: throw IllegalArgumentException("Feuille introuvable dans le classeur")
-                val sheet = parse(sheetTargetNonNull) ?: throw IllegalArgumentException("Impossible de lire la feuille du tableur")
-                val rows = sheet.getElementsByTagName("row")
-                val out = mutableListOf<List<String>>()
                 val epoch1900 = if (date1904) 24107L else 25569L
-                for (r in 0 until rows.length) {
-                    val rowEl = rows.item(r) as org.w3c.dom.Element
-                    val cells = mutableMapOf<Int, String>()
-                    val cellNodes = rowEl.getElementsByTagName("c")
-                    for (c in 0 until cellNodes.length) {
-                        val cell = cellNodes.item(c) as org.w3c.dom.Element
-                        val idx = colIndex(cell.getAttribute("r"))
-                        val type = cell.getAttribute("t")
-                        val style = cell.getAttribute("s").toIntOrNull()
-                        fun childText(tag: String): String {
-                            val nl = cell.getElementsByTagName(tag)
-                            return if (nl.length > 0) nl.item(0).textContent else ""
-                        }
-                        val v = when (type) {
-                            "s" -> childText("v").toIntOrNull()?.let { strings.getOrNull(it) ?: "" } ?: ""
-                            "inlineStr" -> childText("t")
-                            "b" -> childText("v")
-                            "str" -> childText("v")
-                            else -> {
-                                val raw = childText("v")
-                                if (raw.isNotEmpty() && style != null && style in dateStyles) {
-                                    val serial = raw.toDoubleOrNull()
-                                    if (serial != null) {
-                                        val ms = ((serial - epoch1900) * 86400000.0).toLong()
-                                        java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE).format(java.util.Date(ms))
-                                    } else raw
-                                } else raw
+                val out = mutableListOf<Pair<String, List<List<String>>>>()
+                for ((sheetName, rid) in sheetDefs) {
+                    val target = relMap[rid] ?: rid
+                    val sheet = parse(target) ?: continue
+                    val rows = sheet.getElementsByTagName("row")
+                    val sheetRows = mutableListOf<List<String>>()
+                    for (r in 0 until rows.length) {
+                        val rowEl = rows.item(r) as org.w3c.dom.Element
+                        val cells = mutableMapOf<Int, String>()
+                        val cellNodes = rowEl.getElementsByTagName("c")
+                        for (c in 0 until cellNodes.length) {
+                            val cell = cellNodes.item(c) as org.w3c.dom.Element
+                            val idx = colIndex(cell.getAttribute("r"))
+                            val type = cell.getAttribute("t")
+                            val style = cell.getAttribute("s").toIntOrNull()
+                            fun childText(tag: String): String {
+                                val nl = cell.getElementsByTagName(tag)
+                                return if (nl.length > 0) nl.item(0).textContent else ""
                             }
+                            val v = when (type) {
+                                "s" -> childText("v").toIntOrNull()?.let { strings.getOrNull(it) ?: "" } ?: ""
+                                "inlineStr" -> childText("t")
+                                "b" -> childText("v")
+                                "str" -> childText("v")
+                                else -> {
+                                    val raw = childText("v")
+                                    if (raw.isNotEmpty() && style != null && style in dateStyles) {
+                                        val serial = raw.toDoubleOrNull()
+                                        if (serial != null) {
+                                            val ms = ((serial - epoch1900) * 86400000.0).toLong()
+                                            java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE).format(java.util.Date(ms))
+                                        } else raw
+                                    } else raw
+                                }
+                            }
+                            cells[idx] = v.orEmpty().trim()
                         }
-                        cells[idx] = v.orEmpty().trim()
+                        if (cells.isEmpty()) { sheetRows.add(emptyList()); continue }
+                        val width = (cells.keys.maxOrNull() ?: 0) + 1
+                        sheetRows.add((0 until width).map { cells[it] ?: "" })
                     }
-                    if (cells.isEmpty()) { out.add(emptyList()); continue }
-                    val width = (cells.keys.maxOrNull() ?: 0) + 1
-                    out.add((0 until width).map { cells[it] ?: "" })
+                    out.add(sheetName to sheetRows.filter { it.any { cell -> cell.isNotBlank() } })
                 }
-                return out.filter { it.any { cell -> cell.isNotBlank() } }
+                return out
             }
         } finally {
             tmp.delete()
         }
     }
+
+    fun readXlsx(input: InputStream): List<List<String>> =
+        readXlsxSheets(input).firstOrNull()?.second ?: emptyList()
 
     // ---------- Détection de colonnes ----------
     private fun normHeader(s: String): String {

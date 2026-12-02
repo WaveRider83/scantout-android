@@ -42,8 +42,12 @@ fun App() {
         secondary = NeonPalette.Magenta,
         background = NeonPalette.Background,
         surface = NeonPalette.Surface,
+        surfaceVariant = NeonPalette.SurfaceHigh,
+        onSurfaceVariant = NeonPalette.TextSecondary,
         onBackground = NeonPalette.TextPrimary,
         onSurface = NeonPalette.TextPrimary,
+        outline = androidx.compose.ui.graphics.Color(0xFF2A3550),
+        error = NeonPalette.Red,
     ) else lightColorScheme(
         primary = androidx.compose.ui.graphics.Color(0xFF00838F),
         secondary = androidx.compose.ui.graphics.Color(0xFFC000D0),

@@ -31,6 +31,53 @@ object OcrSelectionStore {
         val obj = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
         if (text == null) obj.remove(fileName + "#text") else obj.put(fileName + "#text", text)
         f.writeText(obj.toString())
+        SuggestIndex.setCaptureText(context, fileName, allTexts(context)[fileName])
+    }
+
+
+    /** Recadrage mémorisé (proportions l,t,r,b de l'image APRÈS rotation), null = aucun. */
+    fun saveCrop(context: Context, fileName: String, rect: FloatArray?) {
+        val f = store(context)
+        val obj = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
+        if (rect == null) obj.remove(fileName + "#crop")
+        else obj.put(fileName + "#crop", rect.joinToString(",") { it.toString() })
+        f.writeText(obj.toString())
+    }
+
+    fun loadCrop(context: Context, fileName: String): FloatArray? {
+        val f = store(context)
+        if (!f.exists()) return null
+        val raw = runCatching { JSONObject(f.readText()).optString(fileName + "#crop", "") }.getOrDefault("")
+        if (raw.isBlank()) return null
+        val parts = raw.split(",").mapNotNull { it.toFloatOrNull() }
+        return if (parts.size == 4) parts.toFloatArray() else null
+    }
+
+    fun loadAllCrops(context: Context): Map<String, FloatArray> {
+        val f = store(context)
+        if (!f.exists()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(f.readText())
+            obj.keys().asSequence().filter { it.endsWith("#crop") }
+                .mapNotNull { k ->
+                    k.removeSuffix("#crop") to (obj.optString(k).split(",").mapNotNull { it.toFloatOrNull() })
+                }
+                .filter { it.second.size == 4 }
+                .associate { it.first to it.second.toFloatArray() }
+        }.getOrDefault(emptyMap())
+    }
+
+    /** Fait pivoter le recadrage mémorisé après une rotation de l'image. */
+    fun rotateCrop(context: Context, fileName: String, degrees: Int) {
+        val c = loadCrop(context, fileName) ?: return
+        val (l, t, r, b) = c
+        val rotated = when (((degrees % 360) + 360) % 360) {
+            90 -> floatArrayOf(t, 1f - r, b, 1f - l)
+            180 -> floatArrayOf(1f - r, 1f - b, 1f - l, 1f - t)
+            270 -> floatArrayOf(1f - b, l, 1f - t, r)
+            else -> return
+        }
+        saveCrop(context, fileName, rotated)
     }
 
     /** En une seule lecture : toutes les rotations mémorisées (clé = nom de fichier). */
@@ -62,15 +109,35 @@ object OcrSelectionStore {
         val obj = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
         if (texts.isEmpty()) obj.remove(fileName) else obj.put(fileName, org.json.JSONArray(texts))
         f.writeText(obj.toString())
+        SuggestIndex.setCaptureText(context, fileName, allTexts(context)[fileName])
     }
 
     /** Renomme les clés associées à un fichier (sélection, texte, rotation). */
+    /** Texte OCR d'une capture : texte validé (#text) sinon zones sélectionnées. */
+    fun textOf(context: Context, fileName: String): String? =
+        loadText(context, fileName)?.takeIf { it.isNotBlank() }
+            ?: load(context, fileName).joinToString("\n").takeIf { it.isNotBlank() }
+
+    fun allTexts(context: Context): Map<String, String> {
+        val f = store(context)
+        if (!f.exists()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(f.readText())
+            val names = LinkedHashSet<String>()
+            for (k in obj.keys()) {
+                val base = k.removeSuffix("#text").removeSuffix("#rot")
+                names.add(base)
+            }
+            names.mapNotNull { n -> textOf(context, n)?.let { n to it } }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
     fun renameKeys(context: Context, oldName: String, newName: String) {
         val f = store(context)
         if (!f.exists()) return
         runCatching {
             val obj = JSONObject(f.readText())
-            for (suffix in listOf("", "#text", "#rot")) {
+            for (suffix in listOf("", "#text", "#rot", "#crop")) {
                 val oldKey = oldName + suffix
                 if (obj.has(oldKey)) {
                     obj.put(newName + suffix, obj.get(oldKey))
@@ -78,6 +145,7 @@ object OcrSelectionStore {
                 }
             }
             f.writeText(obj.toString())
+            SuggestIndex.renameCapture(context, oldName, newName)
         }
     }
 }

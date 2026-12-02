@@ -183,6 +183,23 @@ object WoClients {
         return all(ctx).firstOrNull { normKey(it.sn) == n }
     }
 
+    /**
+     * Détection dans un texte OCR brut : cherche (hors tout le reste) le premier SN de la base
+     * présent dans le texte, tolérant espaces/ponctuation et préfixes parasites (« SN », « S/N », « (21) »…).
+     * Retourne le client dont le SN normalisé est contenu dans le texte (le plus long si plusieurs).
+     */
+    fun findBySnInText(ctx: Context, rawText: String): WoClient? {
+        val hay = normKey(rawText)
+        if (hay.length < 6) return null
+        var best: WoClient? = null
+        var bestLen = 0
+        for (c in all(ctx)) {
+            val k = normKey(c.sn)
+            if (k.length >= 6 && k.length > bestLen && hay.contains(k)) { best = c; bestLen = k.length }
+        }
+        return best
+    }
+
     fun search(ctx: Context, query: String, limit: Int = 12): List<WoClient> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return all(ctx).take(limit)
