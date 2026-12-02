@@ -64,12 +64,22 @@ object ExportOneDrive {
             if (writeFile(context, dir, rel.last(), f)) copied++ else return Result.Error("Échec copie : ${f.name}")
         }
 
-        // 2) Fiche PDF (captures validées uniquement)
+        // 2) Fiche(s) PDF (captures validées uniquement) — un PDF par groupe si plusieurs groupes
         val validatedByGroup = validatedGroups(context)
-        val pdfBytes = buildFichePdf(context, validatedByGroup)
-        if (pdfBytes != null) {
-            val ok = writeBytes(context, root, PDF_NAME, "application/pdf", pdfBytes)
-            if (!ok) return Result.Error("Écriture de la fiche PDF impossible")
+        if (validatedByGroup.size > 1) {
+            root.listFiles().filter { !it.isDirectory && it.name == PDF_NAME }.forEach { it.delete() }
+            for (g in validatedByGroup) {
+                val bytes = buildFichePdf(context, listOf(g)) ?: continue
+                val name = sanitizeSegment(g.path.replace('/', '_')) + ".pdf"
+                if (!writeBytes(context, root, name, "application/pdf", bytes))
+                    return Result.Error("Écriture PDF ${g.path} impossible")
+            }
+        } else {
+            val pdfBytes = buildFichePdf(context, validatedByGroup)
+            if (pdfBytes != null) {
+                val ok = writeBytes(context, root, PDF_NAME, "application/pdf", pdfBytes)
+                if (!ok) return Result.Error("Écriture de la fiche PDF impossible")
+            }
         }
 
         return Result.Ok(

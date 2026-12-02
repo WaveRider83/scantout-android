@@ -84,6 +84,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import com.ric.scantoutv5.CopyIconButton
+import com.ric.scantoutv5.SuggestionChips
 
 private val DATE_FMT = SimpleDateFormat("dd/MM/yyyy", Locale.FRANCE)
 private val TIME_FMT = SimpleDateFormat("HH:mm", Locale.FRANCE)
@@ -134,64 +135,18 @@ private fun Field(
     ocrChoices: List<String> = emptyList(),
     baseChoices: List<String> = emptyList(),
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    var pickerOpen by remember { mutableStateOf(false) }
-    val canPick = ocrChoices.isNotEmpty() || baseChoices.isNotEmpty()
-    androidx.compose.foundation.layout.Box(modifier) {
+    val menuItems = remember(ocrChoices, baseChoices, suggestions) {
+        (ocrChoices + baseChoices + suggestions).filter { it.isNotBlank() }.distinct().take(25)
+    }
+    Column(modifier) {
         OutlinedTextField(
-            value = value, onValueChange = { onChange(it); expanded = true },
+            value = value, onValueChange = { onChange(it) },
             label = { Text(label) },
             placeholder = if (placeholder.isNotEmpty()) ({ Text(placeholder) }) else null,
             singleLine = singleLine,
-            modifier = Modifier.fillMaxWidth().onFocusEvent { if (!it.isFocused) expanded = false },
-            trailingIcon = if (canPick) ({
-                IconButton(onClick = { pickerOpen = true }) {
-                        Text("▾", color = MaterialTheme.colorScheme.primary)
-                }
-            }) else null,
+            modifier = Modifier.fillMaxWidth(),
         )
-        // Sélecteur de source : capture OCR puis base locale
-        androidx.compose.material3.DropdownMenu(
-            expanded = pickerOpen,
-            onDismissRequest = { pickerOpen = false },
-        ) {
-            if (ocrChoices.isNotEmpty()) {
-                Text("Capture OCR", style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                ocrChoices.take(10).forEach { c ->
-                    androidx.compose.material3.DropdownMenuItem(
-                        text = { Text(c, maxLines = 1) },
-                        onClick = { onChange(c); pickerOpen = false; expanded = false },
-                    )
-                }
-            }
-            if (ocrChoices.isNotEmpty() && baseChoices.isNotEmpty()) {
-                androidx.compose.material3.HorizontalDivider()
-            }
-            if (baseChoices.isNotEmpty()) {
-                Text("Base locale", style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                baseChoices.take(10).forEach { c ->
-                    androidx.compose.material3.DropdownMenuItem(
-                        text = { Text(c, maxLines = 1) },
-                        onClick = { onChange(c); pickerOpen = false; expanded = false },
-                    )
-                }
-            }
-        }
-        androidx.compose.material3.DropdownMenu(
-            expanded = expanded && !pickerOpen && suggestions.isNotEmpty(),
-            onDismissRequest = { expanded = false },
-        ) {
-            suggestions.forEach { sug ->
-                androidx.compose.material3.DropdownMenuItem(
-                    text = { Text(sug, maxLines = 1) },
-                    onClick = { onChange(sug); expanded = false },
-                )
-            }
-        }
+        SuggestionChips(menuItems, onPick = { onChange(it) }, modifier = Modifier.fillMaxWidth())
     }
 }
 
@@ -241,7 +196,7 @@ private fun fieldSuggestions(
         .sortedWith(compareByDescending<Pair<WoClient, String>> { bias(it.first) }.thenBy { it.second.length })
         .map { it.second }
         .distinct()
-        .take(6)
+        .take(15)
         .toList()
 }
 
@@ -282,13 +237,13 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     val snCandidates = remember(ocrTokens) {
         ocrTokens.filter { t -> t.any { it.isDigit() } && t.any { it.isLetter() } }
             .sortedByDescending { it.length }
-            .take(8)
+            .take(12)
     }
     val modeleCandidates = remember(ocrTokens) {
-        ocrTokens.filter { it.any { c -> c.isLetter() } }.take(8)
+        ocrTokens.filter { it.any { c -> c.isLetter() } }.take(12)
     }
     val ocrDates = remember(ocrTokens) {
-        ocrTokens.filter { it.matches(Regex("""\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}""")) }.distinct().take(8)
+        ocrTokens.filter { it.matches(Regex("""\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}""")) }.distinct().take(12)
     }
     val ocrDateChoices = if (ocrDates.isNotEmpty()) ocrDates else ocrTokens
 
@@ -730,7 +685,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
         }
         if (isBaseKeyField(src) || src == "sn") out += sug("sn", q)
         if (src.startsWith("ocr_") && q.isNotBlank()) out += ocrTokens.filter { it.contains(q, ignoreCase = true) }.take(8)
-        return out.distinct().take(8)
+        return out.distinct().take(12)
     }
 
     fun signaturePngBytes(): ByteArray? =
@@ -1459,7 +1414,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
             onDismissRequest = { pendingDoc = null },
             title = { Text("Document généré") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     val missingTxt = if (missing > 0) " — $missing jeton(s) manquant(s)" else ""
                     OutlinedButton(onClick = { openInWord(doc) }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                         Text("Aperçu dans Word / OnlyOffice…$missingTxt")
