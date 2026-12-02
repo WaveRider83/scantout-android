@@ -1,28 +1,42 @@
 package com.ric.scantoutv5.wo
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,182 +52,197 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-/** Écran « Gestion de la base locale » : liste, édition, suppression, import fichier, vidage. */
+/** Base locale : navigation entre les tables du modèle, édition des lignes, import. */
 @Composable
 fun BaseScreen(onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     val context = LocalContext.current
     var revision by remember { mutableStateOf(0) }
     var query by remember { mutableStateOf("") }
-    var editing by remember { mutableStateOf<WoClient?>(null) }
-    var deleteTarget by remember { mutableStateOf<WoClient?>(null) }
+    var editingRow by remember { mutableStateOf<BaseRow?>(null) }
+    var deleteTarget by remember { mutableStateOf<BaseRow?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
-    var showMappings by remember { mutableStateOf(false) }
+    var showSchema by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
 
-    val all = remember(revision) { WoClients.all(context) }
-    val filtered = remember(all, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) all else all.filter {
-            (listOf(it.name, it.sn, it.modele, it.siren, it.phone, it.address, it.attention, it.vat)
-                + it.extra.values.toList())
-                .any { v -> v.lowercase().contains(q) }
-        }
-    }
+    val tables = remember(revision) { BaseSchema.all(context) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    val table = tables.find { it.id == selectedId } ?: tables.firstOrNull()
+    val isAuto = table?.auto == true
 
-    if (showMappings) {
-        ImportProfilesScreen(onClose = { showMappings = false })
+    if (showSchema) {
+        BaseSchemaScreen(onClose = { showSchema = false; revision++ })
         return
     }
     if (showImport) {
-        ImportFlow(
-            onClose = { imported ->
-                showImport = false
-                revision++
-            }
-        )
+        ImportFlow(onClose = { showImport = false; revision++ })
         return
     }
 
+    val rows = remember(table?.id, revision) { table?.let { BaseTable.all(context, it.id) } ?: emptyList() }
+    val filtered = remember(rows, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) rows else rows.filter { r -> r.values.values.any { it.lowercase().contains(q) } }
+    }
+
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
             Text("Base locale", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text("${all.size} fiche(s)", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("${rows.size} ligne(s)", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        // Onglets tables
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            tables.forEach { t ->
+                FilterChip(selected = t.id == table?.id, onClick = { selectedId = t.id }, label = { Text(if (t.auto) t.label + " ⚙" else t.label) })
+            }
         }
         OutlinedTextField(
             value = query, onValueChange = { query = it },
-            label = { Text("Rechercher (nom, SN, modèle, SIREN, téléphone…)") },
-            singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            label = { Text("Rechercher dans la table…") },
+            singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         )
-        Spacer(Modifier.height(4.dp))
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            items(filtered, key = { "${it.sn}|${it.name}|${it.updatedAt}|${it.hashCode()}" }) { c ->
+            items(filtered, key = { it.id }) { row ->
+                val cols = table?.fields ?: emptyList()
+                val primaryField = cols.firstOrNull { it.key } ?: cols.firstOrNull()
+                val primary = primaryField?.let { row.values[it.id] }.orEmpty().ifBlank { table?.label ?: "(sans nom)" }
+                val secondary = cols.filter { it.id != primaryField?.id }
+                    .mapNotNull { row.values[it.id]?.replace('\n', ' ')?.trim()?.takeIf { v -> v.isNotBlank() }?.let { v -> "${it.label} : $v" } }
+                    .take(3).joinToString(" · ")
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable(enabled = !isAuto || (table?.manualRows == true)) { editingRow = row },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(c.name.ifBlank { "(sans nom)" }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        Text(
-                            listOf(c.sn.takeIf { it.isNotBlank() }, c.modele.takeIf { it.isNotBlank() },
-                                  listOf(c.address.takeIf { it.isNotBlank() }).joinToString(" ").takeIf { it.isNotBlank() })
-                                .filterNotNull().joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text(primary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        if (secondary.isNotBlank()) Text(secondary, style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    IconButton(onClick = { editing = c }) { Icon(Icons.Default.Edit, contentDescription = "Modifier") }
-                    IconButton(onClick = { deleteTarget = c }) { Icon(Icons.Default.Delete, contentDescription = "Supprimer") }
+                    if (!isAuto || table?.manualRows == true) {
+                        IconButton(onClick = { editingRow = row }) { Icon(Icons.Default.Edit, contentDescription = "Modifier") }
+                    }
+                    if (!isAuto) {
+                        IconButton(onClick = { deleteTarget = row }) { Icon(Icons.Default.Delete, contentDescription = "Supprimer", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)) }
+                    }
                 }
             }
             if (filtered.isEmpty()) {
-                item { Text("Aucune fiche.", modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium) }
+                item {
+                    Text(
+                        if (table == null) "Aucune table. Crée-en une dans « Modèle »." else if (table.auto) "Table automatique : synchronisée à chaque capture (bouton ↻)." else "Aucune ligne dans « ${table.label} ». Utilise « Importer un fichier… ».",
+                        modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Surface(
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
-            OutlinedButton(onClick = { showImport = true }, modifier = Modifier.weight(1f)) { Text("Importer un fichier…") }
-            OutlinedButton(onClick = { showMappings = true }, modifier = Modifier.weight(1f)) { Text("Mappings…", maxLines = 1) }
-            TextButton(onClick = { confirmClear = true }) { Text("Vider", color = MaterialTheme.colorScheme.error) }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledTonalButton(
+                    onClick = { showImport = true },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                ) {
+                    Icon(androidx.compose.material.icons.Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text("Importer", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(
+                    onClick = { showSchema = true },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text("Modèle", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                }
+                IconButton(onClick = {
+                    Thread {
+                        val n = OcrCapturesSync.sync(context)
+                        Handler(Looper.getMainLooper()).post {
+                            Toast.makeText(context, "$n capture(s) synchronisée(s)", Toast.LENGTH_SHORT).show()
+                            revision++
+                        }
+                    }.start()
+                }) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Synchroniser OCR", tint = MaterialTheme.colorScheme.primary)
+                }
+                if (!isAuto) {
+                    IconButton(
+                        onClick = { confirmClear = true },
+                        enabled = table != null,
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = "Vider la table", tint = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
         }
     }
 
-    // ---- Édition d'une fiche ----
-    editing?.let { c ->
-        var name by remember(c) { mutableStateOf(c.name) }
-        var address by remember(c) { mutableStateOf(c.address) }
-        var phone by remember(c) { mutableStateOf(c.phone) }
-        var attention by remember(c) { mutableStateOf(c.attention) }
-        var vat by remember(c) { mutableStateOf(c.vat) }
-        var siren by remember(c) { mutableStateOf(c.siren) }
-        var siret by remember(c) { mutableStateOf(c.siret) }
-        var contract by remember(c) { mutableStateOf(c.contract) }
-        var modele by remember(c) { mutableStateOf(c.modele) }
-        var sn by remember(c) { mutableStateOf(c.sn) }
-        var wStart by remember(c) { mutableStateOf(c.wStart) }
-        var wEnd by remember(c) { mutableStateOf(c.wEnd) }
-        val customFields = remember { CustomFields.list(context) }
-        var customValues by remember(c) { mutableStateOf(customFields.associate { it.id to (c.extra[it.id] ?: "") }) }
+    // ---- Édition d'une ligne (générée depuis le modèle) ----
+    editingRow?.let { row ->
+        val t = table ?: return@let
+        val draft = remember(row.id) { mutableMapOf<String, String>().apply { putAll(row.values) } }
+        var tick by remember { mutableStateOf(0) }
         AlertDialog(
-            onDismissRequest = { editing = null },
-            title = { Text("Modifier la fiche") },
+            onDismissRequest = { editingRow = null },
+            title = { Text("Modifier la ligne") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    OutlinedTextField(name, { name = it }, label = { Text("Nom client") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(sn, { sn = it }, label = { Text("SN / n° de série") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(modele, { modele = it }, label = { Text("Modèle") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(address, { address = it }, label = { Text("Adresse") }, singleLine = false, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(phone, { phone = it }, label = { Text("Téléphone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(attention, { attention = it }, label = { Text("À l'attention de") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(siren, { siren = it }, label = { Text("SIREN") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(siret, { siret = it }, label = { Text("SIRET") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(vat, { vat = it }, label = { Text("N° TVA") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(contract, { contract = it }, label = { Text("Type de contrat") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(wStart, { wStart = it }, label = { Text("Warranty start") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(wEnd, { wEnd = it }, label = { Text("Warranty End") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    if (customFields.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text("Champs personnalisés", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        customFields.forEach { cf ->
-                            val v = customValues[cf.id] ?: ""
-                            OutlinedTextField(v, { nv -> customValues = customValues + (cf.id to nv) },
-                                label = { Text(cf.label) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        }
+                    tick // force recomposition
+                    t.fields.forEach { f ->
+                        OutlinedTextField(
+                            value = (draft[f.id] ?: "").replace('\n', ' '),
+                            onValueChange = { draft[f.id] = it.replace('\n', ' '); tick++ },
+                            label = { Text(f.label + if (f.key) " (clé)" else "") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        )
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val knownIds = customFields.map { it.id }.toSet()
-                    val mergedExtra = c.extra.toMutableMap().also { m ->
-                        knownIds.forEach { id ->
-                            val v = customValues[id]?.trim().orEmpty()
-                            if (v.isBlank()) m.remove(id) else m[id] = v
-                        }
+                    val cleaned = draft.mapValues { it.value.replace('\n', ' ').trim() }.filterValues { it.isNotBlank() }
+                    val rows2 = BaseTable.all(context, t.id).map { r ->
+                        if (r.id == row.id) r.copy(values = cleaned, updatedAt = System.currentTimeMillis()) else r
                     }
-                    val updated = c.copy(
-                        name = name.trim(), address = address.trim(), phone = phone.trim(), attention = attention.trim(),
-                        vat = vat.trim().uppercase(), siren = siren.trim(), siret = siret.trim(), contract = contract.trim(),
-                        modele = modele.trim(), sn = sn.trim(), wStart = wStart.trim(), wEnd = wEnd.trim(),
-                        extra = mergedExtra,
-                    )
-                    WoClients.replace(context, c, updated)
-                    revision++; editing = null
+                    BaseTable.saveAll(context, t.id, rows2)
+                    revision++; editingRow = null
                 }) { Text("Enregistrer") }
             },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("Annuler") } },
+            dismissButton = { TextButton(onClick = { editingRow = null }) { Text("Annuler") } },
         )
     }
 
-    // ---- Suppression d'une fiche ----
-    deleteTarget?.let { c ->
+    deleteTarget?.let { row ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Supprimer cette fiche ?") },
-            text = { Text(listOf(c.name, c.sn).filter { it.isNotBlank() }.joinToString(" · ")) },
+            title = { Text("Supprimer cette ligne ?") },
+            text = { Text(table?.fields?.firstOrNull { it.key }?.let { row.values[it.id] } ?: "Ligne") },
             confirmButton = {
-                TextButton(onClick = { WoClients.remove(context, c); revision++; deleteTarget = null }) { Text("Supprimer") }
+                TextButton(onClick = { table?.let { BaseTable.delete(context, it.id, row.id) }; revision++; deleteTarget = null }) { Text("Supprimer") }
             },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Annuler") } },
         )
     }
 
-    // ---- Vider la base ----
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Vider la base locale ?") },
-            text = { Text("Les ${all.size} fiches seront supprimées. Le fichier source n'est pas affecté.") },
+            title = { Text("Vider « ${table?.label} » ?") },
+            text = { Text("Les ${rows.size} ligne(s) seront supprimées définitivement. Les autres tables et le schéma sont conservés.") },
             confirmButton = {
-                TextButton(onClick = { WoClients.clear(context); revision++; confirmClear = false }) { Text("Effacer") }
+                TextButton(onClick = { table?.let { BaseTable.saveAll(context, it.id, emptyList()) }; revision++; confirmClear = false }) { Text("Vider") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Annuler") } },
         )

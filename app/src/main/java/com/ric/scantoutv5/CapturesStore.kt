@@ -69,16 +69,16 @@ object CapturesStore {
     /** Date d'affichage/tri : EXIF si présent, sinon lastModified. */
     fun photoTime(file: File): Long = exifTime(file) ?: file.lastModified()
 
-    /** Date de la page la plus ancienne du groupe (EXIF si dispo) ; fallback si vide. */
-    fun oldestPageTime(context: Context, pages: List<String>, fallback: Long): Long {
+    /** Date de la page la plus récente du groupe (EXIF si dispo) ; fallback si vide. */
+    fun newestPageTime(context: Context, pages: List<String>, fallback: Long): Long {
         if (pages.isEmpty()) return fallback
         val dir = scansDir(context)
-        var min = Long.MAX_VALUE
+        var max = Long.MIN_VALUE
         for (p in pages) {
             val t = photoTime(File(dir, p))
-            if (t < min) min = t
+            if (t > max) max = t
         }
-        return if (min == Long.MAX_VALUE) fallback else min
+        return if (max == Long.MIN_VALUE) fallback else max
     }
 
     fun deleteAll(context: Context) {
