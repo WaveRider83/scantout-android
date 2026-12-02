@@ -27,6 +27,7 @@ import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.ric.scantoutv5.CopyIconButton
 
 private const val IGNORE = "__ignore__"
 
@@ -377,11 +378,13 @@ fun ImportFlow(onClose: (importedCount: Int) -> Unit, initialUris: List<Uri>? = 
             text = {
                 Column {
                     OutlinedTextField(value = newFieldName, onValueChange = { newFieldName = it },
-                        singleLine = true, label = { Text("Libellé du champ") }, modifier = Modifier.fillMaxWidth())
+                        singleLine = true, label = { Text("Libellé du champ") }, modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = { CopyIconButton(newFieldName) })
                     Spacer(Modifier.height(8.dp))
                     ExposedDropdownMenuBox(expanded = typeOpen, onExpandedChange = { typeOpen = it }) {
                         OutlinedTextField(value = newFieldType.label, onValueChange = {}, readOnly = true,
-                            label = { Text("Type") }, modifier = Modifier.menuAnchor())
+                            label = { Text("Type") }, modifier = Modifier.menuAnchor(),
+                    trailingIcon = { CopyIconButton(newFieldType.label) })
                         ExposedDropdownMenu(expanded = typeOpen, onDismissRequest = { typeOpen = false }) {
                             FieldType.entries.forEach { t ->
                                 DropdownMenuItem(text = { Text(t.label) }, onClick = { newFieldType = t; typeOpen = false })
@@ -416,7 +419,8 @@ fun ImportFlow(onClose: (importedCount: Int) -> Unit, initialUris: List<Uri>? = 
             title = { Text("Nouvelle table") },
             text = {
                 OutlinedTextField(value = newTableName, onValueChange = { newTableName = it },
-                    singleLine = true, label = { Text("Nom (ex. Machines, Contrats…)") })
+                    singleLine = true, label = { Text("Nom (ex. Machines, Contrats…)") },
+                    trailingIcon = { CopyIconButton(newTableName) })
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -458,7 +462,7 @@ private fun ColumnFieldDropdown(table: TableDef?, currentKey: String, onPick: (S
                 value = filter, onValueChange = { filter = it }, singleLine = true,
                 placeholder = { Text("Rechercher un champ…") },
                 modifier = Modifier.width(260.dp).padding(horizontal = 8.dp, vertical = 4.dp),
-            )
+                    trailingIcon = { CopyIconButton(filter) })
             DropdownMenuItem(text = { Text("— Ignorer —") }, onClick = { onPick(IGNORE); expanded = false })
             (table?.fields ?: emptyList()).filter { match(it.label) }.forEach { f ->
                 DropdownMenuItem(

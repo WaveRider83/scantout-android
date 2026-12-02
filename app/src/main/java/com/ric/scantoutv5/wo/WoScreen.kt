@@ -83,6 +83,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.ric.scantoutv5.CopyIconButton
 
 private val DATE_FMT = SimpleDateFormat("dd/MM/yyyy", Locale.FRANCE)
 private val TIME_FMT = SimpleDateFormat("HH:mm", Locale.FRANCE)
@@ -1468,7 +1469,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                         value = namePattern, onValueChange = { namePattern = it },
                         singleLine = true, placeholder = { Text("WO-{date}-{heure}") },
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                    trailingIcon = { CopyIconButton(namePattern) })
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("client", "sn", "modele", "date", "heure", "wo", "matricule", "contrat").forEach { v ->
                             AssistChip(onClick = { namePattern += "{$v}" }, label = { Text("{$v}", fontSize = 11.sp) })
