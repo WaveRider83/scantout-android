@@ -73,4 +73,46 @@ object EntrepriseApi {
             null
         }
     }
+
+    /** Recherche par SIREN/SIRET (chiffres uniquement) ou par nom — choisit automatiquement. */
+    suspend fun searchAuto(query: String): EntrepriseMatch? {
+        val q = query.trim()
+        if (q.isBlank()) return null
+        val digits = q.filter { it.isDigit() }
+        if (digits.length == q.replace(" ", "").length && digits.length in 9..14) {
+            return searchBySiren(digits)
+        }
+        return search(q)
+    }
+
+    private suspend fun searchBySiren(digits: String): EntrepriseMatch? = withContext(Dispatchers.IO) {
+        try {
+            val siren9 = digits.take(9)
+            val url = "https://recherche-entreprises.api.gouv.fr/search?q=$digits&per_page=5"
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Accept", "application/json")
+            }
+            val body = conn.inputStream.bufferedReader().readText()
+            conn.disconnect()
+            val results = JSONObject(body).optJSONArray("results") ?: return@withContext null
+            for (i in 0 until results.length()) {
+                val r = results.getJSONObject(i)
+                val siren = r.optString("siren")
+                val siret = r.optJSONObject("siege")?.optString("siret").orEmpty()
+                if (siren == siren9 || siret == digits || siren == digits) {
+                    return@withContext EntrepriseMatch(
+                        nom = r.optString("nom_raison_sociale").ifBlank { r.optString("nom_complet") },
+                        siren = siren,
+                        siret = siret,
+                        tva = tvaFrFromSiren(siren),
+                    )
+                }
+            }
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
 }

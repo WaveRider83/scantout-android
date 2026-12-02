@@ -14,7 +14,8 @@ data class CaptureGroup(
     val pages: List<String>, // noms de fichiers dans scans/
     val cover: String? = null, // page utilisée comme vignette ; null = première page
     val parentId: String? = null, // null = racine ; sinon id du groupe parent (arborescence illimitée)
-    val notes: String = "" // notes libres (fiche groupe)
+    val notes: String = "", // notes libres (fiche groupe)
+    val textPage: String? = null // page dont le texte OCR sert de texte de référence du groupe
 )
 
 /**
@@ -42,7 +43,8 @@ object GroupsStore {
                     pages = o.optJSONArray("pages")?.let { p -> (0 until p.length()).map { p.getString(it) } } ?: emptyList(),
                     cover = o.optString("cover", "").ifBlank { null },
                     parentId = o.optString("parentId", "").ifBlank { null },
-                    notes = o.optString("notes", "")
+                    notes = o.optString("notes", ""),
+                    textPage = o.optString("textPage", "").ifBlank { null }
                 )
             }
         } catch (e: Exception) {
@@ -58,6 +60,7 @@ object GroupsStore {
                 if (g.cover != null) put("cover", g.cover)
                 if (g.parentId != null) put("parentId", g.parentId)
                 if (g.notes.isNotBlank()) put("notes", g.notes)
+                if (g.textPage != null) put("textPage", g.textPage)
                 put("pages", JSONArray(g.pages))
             })
         }
@@ -82,6 +85,22 @@ object GroupsStore {
 
     fun list(context: Context): List<CaptureGroup> = load(context)
 
+    /** Descendants d'un groupe : liste de (chemin "A › B", groupe), ordre stable (DFS). */
+    fun subtree(context: Context, id: String): List<Pair<String, CaptureGroup>> {
+        val all = load(context)
+        val byParent = all.groupBy { it.parentId }
+        val out = mutableListOf<Pair<String, CaptureGroup>>()
+        fun walk(parentId: String, prefix: String) {
+            byParent[parentId].orEmpty().forEach { child ->
+                val path = if (prefix.isEmpty()) child.name else "$prefix › ${child.name}"
+                out.add(path to child)
+                walk(child.id, path)
+            }
+        }
+        walk(id, "")
+        return out
+    }
+
     fun byId(context: Context, id: String?): CaptureGroup? =
         if (id == null) null else load(context).firstOrNull { it.id == id }
 
@@ -96,19 +115,24 @@ object GroupsStore {
         val g = CaptureGroup(UUID.randomUUID().toString(), name.trim().ifBlank { "Groupe" }, System.currentTimeMillis(), emptyList(), parentId = parentId)
         val (groups, active) = loadRaw(context)
         persist(context, groups + g, active)
+        SuggestIndex.setGroup(context, g)
         return g
     }
 
     @Synchronized
     fun setNotes(context: Context, id: String, notes: String) {
         val (groups, active) = loadRaw(context)
-        persist(context, groups.map { if (it.id == id) it.copy(notes = notes.trim()) else it }, active)
+        val updated = groups.map { if (it.id == id) it.copy(notes = notes.trim()) else it }
+        persist(context, updated, active)
+        updated.firstOrNull { it.id == id }?.let { SuggestIndex.setGroup(context, it) }
     }
 
     @Synchronized
     fun rename(context: Context, id: String, name: String) {
         val (groups, active) = loadRaw(context)
-        persist(context, groups.map { if (it.id == id) it.copy(name = name.trim().ifBlank { it.name }) else it }, active)
+        val updated = groups.map { if (it.id == id) it.copy(name = name.trim().ifBlank { it.name }) else it }
+        persist(context, updated, active)
+        updated.firstOrNull { it.id == id }?.let { SuggestIndex.setGroup(context, it) }
     }
 
     @Synchronized
@@ -165,6 +189,7 @@ object GroupsStore {
         }
         next = next.filter { it.id != groupId }
         persist(context, next, if (active == groupId) null else active)
+        SuggestIndex.removeGroup(context, groupId)
     }
 
     /** Définit la page de couverture ; null = première page. */
@@ -173,13 +198,27 @@ object GroupsStore {
         val (groups, active) = loadRaw(context)
         persist(context, groups.map { g ->
             if (g.id != id) g
-            else if (page == null || page in g.pages) g.copy(cover = page) else g
+            else g.copy(cover = page)
+        }, active)
+    }
+
+    /** Définit la page dont le texte OCR sert de référence au groupe ; null = aucune. */
+    @Synchronized
+    fun setTextPage(context: Context, id: String, page: String?) {
+        val (groups, active) = loadRaw(context)
+        persist(context, groups.map { g ->
+            if (g.id != id) g
+            else if (page == null || page in g.pages) g.copy(textPage = page) else g
         }, active)
     }
 
     /** Page de couverture effective : choix utilisateur s'il est encore valide, sinon la page la plus ancienne (date EXIF si dispo). dir = dossier scans pour lire les dates. */
     fun effectiveCover(g: CaptureGroup, dir: java.io.File? = null): String? {
-        g.cover?.takeIf { it in g.pages }?.let { return it }
+        g.cover?.let { c ->
+            if (dir == null) return c
+            if (java.io.File(dir, c).exists()) return c
+            // couverture supprimée du disque → retomber sur le défaut
+        }
         if (dir != null && g.pages.size > 1) {
             g.pages.minByOrNull { p ->
                 runCatching { CapturesStore.photoTime(java.io.File(dir, p)) }.getOrDefault(Long.MAX_VALUE)
@@ -192,14 +231,14 @@ object GroupsStore {
     fun removePage(context: Context, groupId: String, fileName: String) {
         val (groups, active) = loadRaw(context)
         persist(context, groups.map { g ->
-            if (g.id == groupId) g.copy(pages = g.pages - fileName, cover = g.cover?.takeIf { it != fileName }) else g
+            if (g.id == groupId) g.copy(pages = g.pages - fileName, cover = g.cover?.takeIf { it != fileName }, textPage = g.textPage?.takeIf { it != fileName }) else g
         }, active)
     }
 
     @Synchronized
     fun removePageEverywhere(context: Context, fileName: String) {
         val (groups, active) = loadRaw(context)
-        persist(context, groups.map { g -> g.copy(pages = g.pages.filter { it != fileName }, cover = g.cover?.takeIf { it != fileName }) }, active)
+        persist(context, groups.map { g -> g.copy(pages = g.pages.filter { it != fileName }, cover = g.cover?.takeIf { it != fileName }, textPage = g.textPage?.takeIf { it != fileName }) }, active)
     }
 
     /** Réinsère fileName à l'index cible (parmi les pages du groupe). */
@@ -239,17 +278,19 @@ object GroupsStore {
         val target = groups.find { it.id == groupId } ?: return
         if (deletePages) {
             val dir = CapturesStore.scansDir(context)
-            target.pages.forEach { name -> File(dir, name).delete() }
+            target.pages.forEach { name -> File(dir, name).delete(); SuggestIndex.removeCapture(context, name) }
         }
         // les sous-groupes remontent au niveau du groupe supprimé (jamais perdus, jamais supprimés en cascade)
         val promoted = groups.map { g -> if (g.parentId == groupId) g.copy(parentId = target.parentId) else g }
             .filter { it.id != groupId }
         persist(context, promoted, if (active == groupId) null else active)
+        SuggestIndex.removeGroup(context, groupId)
     }
 
     /** Supprime tous les groupes (sans toucher aux fichiers). */
     @Synchronized
     fun deleteAll(context: Context) {
+        load(context).forEach { SuggestIndex.removeGroup(context, it.id) }
         persist(context, emptyList(), null)
     }
 

@@ -1,0 +1,261 @@
+package com.ric.scantoutv5.wo
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+/** Éditeur du modèle de base : tables, champs, clés. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BaseSchemaScreen(onClose: () -> Unit) {
+    val context = LocalContext.current
+    BackHandler(onBack = onClose)
+    var revision by remember { mutableStateOf(0) }
+    val tables = remember(revision) { BaseSchema.all(context) }
+    var editingTableId by remember { mutableStateOf<String?>(null) }
+    var showNewTable by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<TableDef?>(null) }
+    val editing = tables.find { it.id == editingTableId }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+            Text("Modèle de base", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (editing == null) {
+                TextButton(onClick = { showNewTable = true }) { Text("+ Table") }
+            }
+        }
+
+        if (editing == null) {
+            Text(
+                "Chaque table définit sa propre structure. Les fichiers importés peuvent étendre une table (nouvelles colonnes) après confirmation.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            LazyColumn(Modifier.padding(horizontal = 8.dp)) {
+                items(tables, key = { it.id }) { t ->
+                    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).then(if (t.auto) Modifier else Modifier.clickable { editingTableId = t.id })) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(if (t.auto) "⚙ ${t.label}" else t.label, fontWeight = FontWeight.SemiBold)
+                                Text(t.fields.joinToString(" · ") { it.label }.ifBlank { "Aucun champ" },
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(if (t.auto) "Table automatique — alimentée par les captures OCR" else "${BaseTable.all(context, t.id).size} ligne(s)",
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Icon(if (t.auto) Icons.Default.Lock else Icons.Default.ChevronRight, contentDescription = null)
+                        }
+                    }
+                }
+            }
+        } else {
+            TableEditor(
+                table = editing,
+                onBack = { editingTableId = null; revision++ },
+                onChanged = { revision++ },
+                onDelete = { deleteTarget = editing },
+            )
+        }
+    }
+
+    if (showNewTable) {
+        var label by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showNewTable = false },
+            title = { Text("Nouvelle table") },
+            text = { OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true, label = { Text("Nom de la table") }, placeholder = { Text("ex. Machines") }) },
+            confirmButton = { TextButton(onClick = { BaseSchema.addTable(context, label); showNewTable = false; revision++ }, enabled = label.isNotBlank()) { Text("Créer") } },
+            dismissButton = { TextButton(onClick = { showNewTable = false }) { Text("Annuler") } },
+        )
+    }
+    deleteTarget?.let { t ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Supprimer la table ?") },
+            text = { Text("« ${t.label} » et ses ${BaseTable.all(context, t.id).size} ligne(s) seront supprimées définitivement. Les jetons liés à cette table dans les modèles seront marqués « orphelins » dans le mapping (rien n'est perdu côté modèle).") },
+            confirmButton = { TextButton(onClick = { BaseSchema.deleteTable(context, t.id); deleteTarget = null; editingTableId = null; revision++ }) { Text("Supprimer") } },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Annuler") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Unit, onDelete: () -> Unit) {
+    val context = LocalContext.current
+    val locked = table.auto
+    var name by remember(table.id) { mutableStateOf(table.label) }
+    var showAddField by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+            OutlinedTextField(
+                value = name, onValueChange = { name = it; if (!locked) { BaseSchema.renameTable(context, table.id, it); onChanged() } },
+                modifier = Modifier.weight(1f), singleLine = true, label = { Text("Nom de la table") }, readOnly = locked)
+            if (!locked) IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
+        }
+        Text("Champs — clé de jointure conseillée : SN (même nom de champ clé dans les tables liées)",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+            items(table.fields, key = { it.id }) { f ->
+                if (locked) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(f.label, modifier = Modifier.weight(1f))
+                        Text(f.type.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (f.key) Icon(Icons.Default.Key, contentDescription = "Clé de jointure", tint = MaterialTheme.colorScheme.primary)
+                    }
+                } else {
+                    FieldRow(table, f, onChanged)
+                }
+            }
+            if (!locked) item {
+                TextButton(onClick = { showAddField = true }, modifier = Modifier.padding(vertical = 4.dp)) {
+                    Icon(Icons.Default.Add, contentDescription = null); Text("Ajouter un champ")
+                }
+            } else item {
+                Text("Table automatique : la structure et les lignes sont gérées par l'app (synchronisées à chaque capture).",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(12.dp))
+            }
+        }
+    }
+
+    if (showAddField) {
+        var label by remember { mutableStateOf("") }
+        var type by remember { mutableStateOf(FieldType.TEXT) }
+        var key by remember { mutableStateOf(false) }
+        var typeOpen by remember { mutableStateOf(false) }
+        var lookup by remember { mutableStateOf(false) }
+        var lookupSrc by remember { mutableStateOf<String?>(null) }
+        var lookupOpen by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showAddField = false },
+            title = { Text("Nouveau champ") },
+            text = {
+                Column {
+                    OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true, label = { Text("Libellé (ex. Puissance)") })
+                    Spacer(Modifier.height(8.dp))
+                    ExposedDropdownMenuBox(expanded = typeOpen, onExpandedChange = { typeOpen = it }) {
+                        OutlinedTextField(value = type.label, onValueChange = {}, readOnly = true, label = { Text("Type") }, modifier = Modifier.menuAnchor())
+                        ExposedDropdownMenu(expanded = typeOpen, onDismissRequest = { typeOpen = false }) {
+                            FieldType.entries.forEach { t ->
+                                DropdownMenuItem(text = { Text(t.label) }, onClick = { type = t; typeOpen = false })
+                            }
+                        }
+                    }
+                    Row(Modifier.toggleable(value = key, onValueChange = { key = it }).padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = key, onCheckedChange = { key = it })
+                        Text("Clé de jointure (ex. SN)")
+                    }
+                    if (type == FieldType.VAT) {
+                        Row(Modifier.toggleable(value = lookup, onValueChange = { lookup = it }).padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = lookup, onCheckedChange = { lookup = it })
+                            Text("Recherche auto en ligne (annuaire des entreprises)")
+                        }
+                        if (lookup) {
+                            val candidates = table.fields.filter { it.id != null }
+                            Text("Rechercher à partir de :", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 6.dp))
+                            ExposedDropdownMenuBox(expanded = lookupOpen, onExpandedChange = { lookupOpen = it }) {
+                                OutlinedTextField(
+                                    value = candidates.firstOrNull { it.id == lookupSrc }?.label ?: "Choisir le champ de recherche…",
+                                    onValueChange = {}, readOnly = true, singleLine = true,
+                                    label = { Text("Champ source") }, modifier = Modifier.menuAnchor(),
+                                )
+                                ExposedDropdownMenu(expanded = lookupOpen, onDismissRequest = { lookupOpen = false }) {
+                                    candidates.forEach { f ->
+                                        DropdownMenuItem(text = { Text(f.label + if (f.type != FieldType.TEXT) " (${f.type.label})" else "") }, onClick = { lookupSrc = f.id; lookupOpen = false })
+                                    }
+                                }
+                            }
+                            if (lookupSrc == null) Text("Choisis le champ qui servira à la recherche (nom, SIREN, SIRET…).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 2.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { BaseSchema.addField(context, table.id, label, type, key, if (type == FieldType.VAT && lookup) lookupSrc else null); showAddField = false; onChanged() }, enabled = label.isNotBlank() && (type != FieldType.VAT || !lookup || lookupSrc != null)) { Text("Ajouter") } },
+            dismissButton = { TextButton(onClick = { showAddField = false }) { Text("Annuler") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FieldRow(table: TableDef, field: FieldDef, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    var typeOpen by remember { mutableStateOf(false) }
+    Column {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = field.label,
+            onValueChange = { BaseSchema.updateField(context, table.id, field.id, label = it); onChanged() },
+            modifier = Modifier.weight(1f), singleLine = true, label = { Text(if (field.key) "Champ clé" else "Champ") },
+        )
+        Spacer(Modifier.width(6.dp))
+        Box {
+            OutlinedButton(onClick = { typeOpen = true }) { Text(field.type.label) }
+            DropdownMenu(expanded = typeOpen, onDismissRequest = { typeOpen = false }) {
+                FieldType.entries.forEach { t ->
+                    DropdownMenuItem(text = { Text(t.label) }, onClick = { BaseSchema.updateField(context, table.id, field.id, type = t); typeOpen = false; onChanged() })
+                }
+            }
+        }
+        IconButton(onClick = { BaseSchema.updateField(context, table.id, field.id, key = !field.key); onChanged() }) {
+            Icon(Icons.Default.Key, contentDescription = "Clé de jointure",
+                tint = if (field.key) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+        }
+        IconButton(onClick = { BaseSchema.deleteField(context, table.id, field.id); onChanged() }) {
+            Icon(Icons.Default.Delete, contentDescription = "Supprimer le champ", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
+        }
+    }
+    if (field.type == FieldType.VAT) {
+        val candidates = table.fields.filter { it.id != field.id && it.type != FieldType.VAT }
+        var srcOpen by remember { mutableStateOf(false) }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 2.dp)) {
+            Text("Recherche auto en ligne (nom/SIREN)", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+            Switch(
+                checked = field.lookup != null,
+                enabled = candidates.isNotEmpty(),
+                onCheckedChange = { on ->
+                    val def = if (on) (candidates.firstOrNull { it.id == "name" }?.id ?: candidates.first().id) else null
+                    BaseSchema.updateField(context, table.id, field.id, setLookup = true, lookup = def)
+                    onChanged()
+                }
+            )
+        }
+        if (field.lookup != null) {
+            val srcLabel = candidates.firstOrNull { it.id == field.lookup }?.label ?: field.lookup
+            Box(Modifier.padding(start = 4.dp, bottom = 2.dp)) {
+                OutlinedButton(onClick = { srcOpen = true }) { Text("Source de recherche : $srcLabel ⏷", style = MaterialTheme.typography.labelMedium) }
+                DropdownMenu(expanded = srcOpen, onDismissRequest = { srcOpen = false }) {
+                    candidates.forEach { c ->
+                        DropdownMenuItem(text = { Text(c.label) }, onClick = {
+                            BaseSchema.updateField(context, table.id, field.id, setLookup = true, lookup = c.id)
+                            srcOpen = false; onChanged()
+                        })
+                    }
+                }
+            }
+            Text("🌐 TVA remplie à la génération du WO via « $srcLabel »",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 8.dp, bottom = 2.dp))
+        }
+    }
+    }
+}

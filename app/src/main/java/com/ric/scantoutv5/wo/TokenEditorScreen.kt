@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,16 +17,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,26 +35,69 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Arrangement as FlowArrangement
 
-/** Clés de jetons connues (mêmes que le mapping), proposées à l'insertion rapide. */
-private val QUICK_KEYS = listOf(
-    "wo_numero", "date", "date_iso",
-    "sn", "modele", "matricule",
-    "client_nom", "adresse", "telephone", "attention",
-    "siren", "siret", "tva", "contrat", "wty_start", "wty_end", "garantie_ligne",
-    "appel_date", "appel_heure", "down", "panne", "objet",
-    "technicien", "prof_nom", "prof_role", "prof_email", "prof_matricule",
+/** Clés de jetons connues, regroupées par thème. */
+private val TOKEN_GROUPS = listOf(
+    "WO / Système" to listOf("wo_numero", "date", "date_iso", "technicien", "prof_nom", "prof_role", "prof_email", "prof_matricule", "prof_signature"),
+    "Client" to listOf("client_nom", "adresse", "telephone", "attention", "siren", "siret", "tva", "contrat"),
+    "Machine" to listOf("sn", "modele", "matricule", "wty_start", "wty_end", "garantie_ligne"),
+    "Intervention" to listOf("appel_date", "appel_heure", "down", "panne", "objet"),
 )
 
+private fun normToken(s: String): String =
+    java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}"), "")
+        .replace(Regex("[^A-Za-z0-9]+"), "_")
+        .trim('_')
+        .ifEmpty { "Champ" }
+
+/** Rendu d'un texte avec les {{jetons}} surlignés (aperçu lecture seule). */
+@Composable
+private fun RichTokenText(text: String, modifier: Modifier = Modifier, bold: Boolean = false, sizeHalfPt: Int = 0) {
+    val regex = Regex("""\{\{[^}]*\}\}""")
+    val baseSize = if (sizeHalfPt > 0) (sizeHalfPt / 2).sp else 14.sp
+    val annotated = buildAnnotatedString {
+        fun pushBase() = pushStyle(androidx.compose.ui.text.SpanStyle(
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, fontSize = baseSize))
+        pushBase()
+        var last = 0
+        for (m in regex.findAll(text)) {
+            append(text.substring(last, m.range.first))
+            pushStyle(androidx.compose.ui.text.SpanStyle(
+                background = MaterialTheme.colorScheme.primaryContainer,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                fontSize = baseSize,
+            ))
+            append(m.value)
+            pop()
+            pushBase()
+            last = m.range.last + 1
+        }
+        append(text.substring(last))
+    }
+    Text(annotated, modifier = modifier, style = MaterialTheme.typography.bodyMedium.copy(fontSize = baseSize))
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TokenEditorScreen(
     templateId: String,
@@ -61,23 +106,55 @@ fun TokenEditorScreen(
 ) {
     val context = LocalContext.current
     BackHandler(onBack = onClose)
-    var paragraphs by remember { mutableStateOf<List<DocParagraphs.Paragraph>>(emptyList()) }
+    var blocks by remember { mutableStateOf<List<DocBlock>>(emptyList()) }
     var loadState by remember { mutableStateOf("loading") }
-    var editing by remember { mutableStateOf<DocParagraphs.Paragraph?>(null) }
-    var editText by remember { mutableStateOf("") }
+    var editing by remember { mutableStateOf<DocPara?>(null) }
+    var editValue by remember { mutableStateOf(TextFieldValue("")) }
     var feedback by remember { mutableStateOf<String?>(null) }
+    var pendingBindings by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var jetonFilter by remember { mutableStateOf("") }
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         try {
-            val list = DocParagraphs.list(context, templateId)
-            paragraphs = list
+            blocks = DocBlocks.structure(context, templateId)
             loadState = "ok"
         } catch (t: Throwable) {
             loadState = "error:\n" + t.stackTraceToString()
         }
     }
 
-    val visible = paragraphs.filter { it.text.isNotBlank() }
+    val visible = blocks
+
+    fun insertToken(token: String, baseBinding: String? = null) {
+        val sel = editValue.selection
+        val insert = "{{$token}}"
+        val newText = editValue.text.substring(0, sel.start) + insert + editValue.text.substring(sel.end)
+        editValue = TextFieldValue(newText, TextRange(sel.start + insert.length))
+        if (baseBinding != null) {
+            // appliqué uniquement à l'enregistrement du paragraphe (atomique avec l'écriture docx)
+            pendingBindings = pendingBindings + (token to baseBinding)
+        }
+    }
+
+        fun openEditor(p: DocPara) { editing = p; editValue = TextFieldValue(p.text, TextRange(p.text.length)) }
+    fun saveCurrent(p: DocPara): Boolean {
+        val ok = runCatching {
+            val r = DocParagraphs.replaceText(context, templateId, p.index, editValue.text)
+            if (r && pendingBindings.isNotEmpty()) {
+                val meta = TemplateStore.readMeta(context, templateId)
+                val m = LinkedHashMap(meta.mapping)
+                m.putAll(pendingBindings)
+                TemplateStore.saveMapping(context, templateId, m)
+            }
+            r
+        }.getOrElse { false }
+        if (ok) {
+            runCatching { TemplateStore.refreshTokens(context, templateId) }
+            if (pendingBindings.isNotEmpty()) pendingBindings = emptyMap()
+            blocks = runCatching { DocBlocks.structure(context, templateId) }.getOrDefault(blocks)
+        }
+        return ok
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -88,53 +165,25 @@ fun TokenEditorScreen(
             Column(Modifier.weight(1f)) {
                 Text("Éditer les zones — $templateName", fontWeight = FontWeight.Bold, maxLines = 1)
                 Text(
-                    "Tapez une ligne → modifiez son texte, insérez des jetons {{clé}}. Enregistrer recharge le modèle.",
+                    "Touchez une ligne pour la modifier, puis insérez un jeton à la position du curseur.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
         if (loadState.startsWith("error")) {
-            androidx.compose.foundation.text.selection.SelectionContainer {
-                androidx.compose.material3.Text(
-                    loadState,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(16.dp).heightIn(max = 400.dp)
-                        .verticalScroll(androidx.compose.foundation.rememberScrollState()),
-                )
-            }
+            Text(loadState, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace, modifier = Modifier.padding(16.dp))
         }
         feedback?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
         }
         LazyColumn(Modifier.fillMaxSize()) {
-            items(visible, key = { it.index }) { p ->
-                val hasToken = DocParagraphs.hasToken(p.text)
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clickable { editing = p; editText = p.text }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    Row {
-                        Text("§ ${p.index}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(48.dp))
-                        Text(
-                            p.text,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    if (hasToken) {
-                        Text(
-                            "jeton(s) présent(s)", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(start = 48.dp, top = 2.dp),
-                        )
-                    }
+            items(visible.size, key = { it }) { i ->
+                when (val b = visible[i]) {
+                    is DocBlock.P -> ParagraphRow(b.p, ::openEditor)
+                    is DocBlock.T -> TableBlock(b, ::openEditor)
                 }
-                HorizontalDivider()
             }
             if (visible.isEmpty()) {
                 item { Text("Aucun texte éditable trouvé dans ce document.", modifier = Modifier.padding(16.dp)) }
@@ -143,29 +192,74 @@ fun TokenEditorScreen(
     }
 
     editing?.let { p ->
+        val baseTables = remember { BaseSchema.all(context) }
         AlertDialog(
             onDismissRequest = { editing = null },
             title = { Text("Zone §${p.index}") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     OutlinedTextField(
-                        value = editText,
-                        onValueChange = { editText = it },
+                        value = editValue,
+                        onValueChange = { editValue = it },
                         label = { Text("Texte de la zone") },
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         minLines = 3,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp),
                     )
                     Spacer(Modifier.height(8.dp))
-                    Text("Insérer un jeton :", style = MaterialTheme.typography.labelSmall)
-                    // clé -> grille de boutons à défilement horizontal wrap via Column of rows
-                    val rows = QUICK_KEYS.chunked(4)
-                    rows.forEach { rowKeys ->
-                        Row {
-                            rowKeys.forEach { k ->
-                                TextButton(onClick = { editText += "{{$k}}" }, modifier = Modifier.widthIn(max = 130.dp)) {
-                                    Text("{{$k}}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                }
+                    Text("Aperçu", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 8.dp),
+                    ) { RichTokenText(editValue.text, Modifier.padding(10.dp)) }
+
+                    OutlinedTextField(
+                        value = jetonFilter,
+                        onValueChange = { jetonFilter = it },
+                        label = { Text("Filtrer les jetons…") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    )
+                    val q = jetonFilter.trim().lowercase()
+                    fun match(t: String) = q.isBlank() || t.lowercase().contains(q)
+                    TOKEN_GROUPS.forEach { (group, keys) ->
+                        val shown = keys.filter { match(it) }
+                        if (shown.isEmpty()) return@forEach
+                        Text("$group · ${shown.size}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
+                        FlowRow(horizontalArrangement = FlowArrangement.spacedBy(2.dp)) {
+                            shown.forEach { k ->
+                                AssistChip(
+                                    onClick = {
+                                        insertToken(k)
+                                        if (saveCurrent(p)) { feedback = "Jeton {{$k}} inséré."; editing = null }
+                                        else feedback = "Échec de l'écriture du document."
+                                    },
+                                    label = { Text("{{$k}}", style = MaterialTheme.typography.labelSmall) },
+                                )
+                            }
+                        }
+                    }
+                    baseTables.forEach { t ->
+                        val shownFields = t.fields.filter { match(it.label) }
+                        if (shownFields.isEmpty()) return@forEach
+                        Text("Base : ${t.label} · ${shownFields.size}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
+                        FlowRow(horizontalArrangement = FlowArrangement.spacedBy(2.dp)) {
+                            shownFields.forEach { f ->
+                                AssistChip(
+                                    onClick = {
+                                        val token = normToken("${t.label}_${f.label}")
+                                        insertToken(token, "base:${t.id}:${f.id}")
+                                        if (saveCurrent(p)) { feedback = "Jeton lié à ${t.label} · ${f.label}"; editing = null }
+                                        else feedback = "Échec de l'écriture du document."
+                                    },
+                                    label = { Text((if (f.key) "🔑 " else "") + f.label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = AssistChipDefaults.assistChipColors(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                                    ),
+                                )
                             }
                         }
                     }
@@ -173,18 +267,73 @@ fun TokenEditorScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val ok = runCatching { DocParagraphs.replaceText(context, templateId, p.index, editText) }.getOrElse { false }
-                    if (ok) runCatching { TemplateStore.refreshTokens(context, templateId) }
-                    if (ok) {
-                        paragraphs = runCatching { DocParagraphs.list(context, templateId) }.getOrDefault(paragraphs)
-                        feedback = "Enregistré."
-                    } else {
-                        feedback = "Échec de l'écriture du document."
-                    }
+                    feedback = if (saveCurrent(p)) "Enregistré." else "Échec de l'écriture du document."
                     editing = null
                 }) { Text("Enregistrer") }
             },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("Annuler") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { editValue = TextFieldValue("", TextRange(0)) }) { Text("Effacer") }
+                    TextButton(onClick = { editing = null }) { Text("Annuler") }
+                }
+            },
         )
     }
+}
+
+
+@Composable
+private fun ParagraphRow(p: DocPara, onOpen: (DocPara) -> Unit) {
+    val hasToken = DocParagraphs.hasToken(p.text)
+    Column(
+        Modifier.fillMaxWidth()
+            .clickable { onOpen(p) }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.Top) {
+            Text("§ ${p.index}", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(48.dp).padding(top = 2.dp))
+            Surface(
+                color = if (hasToken) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                RichTokenText(p.text, Modifier.padding(horizontal = 10.dp, vertical = 6.dp), bold = p.bold, sizeHalfPt = p.sizeHalfPt)
+            }
+        }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+private fun TableBlock(t: DocBlock.T, onOpen: (DocPara) -> Unit) {
+    val outline = MaterialTheme.colorScheme.outlineVariant
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).horizontalScroll(rememberScrollState())) {
+        t.rows.forEachIndexed { ri, row ->
+            Row {
+                row.forEachIndexed { ci, cell ->
+                    val hasToken = cell.any { DocParagraphs.hasToken(it.text) }
+                    Column(
+                        Modifier
+                            .width(150.dp)
+                            .heightIn(min = 44.dp)
+                            .border(0.5.dp, outline)
+                            .background(if (hasToken) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface)
+                            .padding(6.dp),
+                    ) {
+                        if (cell.isEmpty()) {
+                            Text("—", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            cell.forEach { p ->
+                                RichTokenText(p.text, Modifier.clickable { onOpen(p) }.fillMaxWidth(), bold = p.bold, sizeHalfPt = p.sizeHalfPt)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalDivider()
 }

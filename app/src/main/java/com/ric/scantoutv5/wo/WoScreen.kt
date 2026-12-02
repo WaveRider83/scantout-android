@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -33,15 +34,25 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.AssistChip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.ui.graphics.asImageBitmap
@@ -51,6 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,6 +71,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +101,17 @@ private fun ocrTokensOf(context: android.content.Context, path: String?): List<S
     val f = File(path)
     val text = OcrSelectionStore.loadText(context, f.name)?.takeIf { it.isNotBlank() }
         ?: OcrSelectionStore.load(context, f.name).joinToString("\n")
+    return ocrTokensOfText(text)
+}
+
+private fun ocrRawTextOf(context: android.content.Context, path: String?): String {
+    if (path == null) return ""
+    val f = File(path)
+    return OcrSelectionStore.loadText(context, f.name)?.takeIf { it.isNotBlank() }
+        ?: OcrSelectionStore.load(context, f.name).joinToString("\n")
+}
+
+private fun ocrTokensOfText(text: String): List<String> {
     if (text.isBlank()) return emptyList()
     val rx = Regex("[A-Za-z0-9][A-Za-z0-9/._-]{3,23}[A-Za-z0-9]")
     return rx.findAll(text).map { it.value.trim('-', '_', '.', '/') }
@@ -219,17 +244,40 @@ private fun fieldSuggestions(
         .toList()
 }
 
+private fun baseRowCount(context: android.content.Context): Int = BaseSchema.all(context).sumOf { BaseTable.all(context, it.id).size }
+
+/** Synchronise la ligne système « Scantout » (identité technicien) depuis un profil. */
+private fun syncScantoutRow(ctx: android.content.Context, p: WoProfile) {
+    runCatching {
+        val rows = BaseTable.all(ctx, BaseSchema.SCINTOUT_ID)
+        if (rows.isEmpty()) return
+        val cur = rows.first()
+        val merged = cur.values + mapOf(
+            "technicien" to p.name,
+            "matricule" to p.matricule,
+            "email" to p.email,
+        )
+        if (cur.values == merged) return
+        BaseTable.saveAll(ctx, BaseSchema.SCINTOUT_ID, listOf(cur.copy(values = merged, updatedAt = System.currentTimeMillis())))
+    }
+}
+
 @Composable
 fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     val context = LocalContext.current
     var baseClients by remember { mutableStateOf<List<WoClient>>(emptyList()) }
     LaunchedEffect(Unit) {
         baseClients = withContext(Dispatchers.IO) { WoClients.all(context) }
+        withContext(Dispatchers.IO) {
+            val pid = context.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE).getString("wo_profile", null)
+            WoProfiles.all(context).firstOrNull { it.id == pid }?.let { syncScantoutRow(context, it) }
+        }
     }
     val prefs = remember { context.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     val ocrTokens = remember { ocrTokensOf(context, sourcePath) }
+    val ocrRawText = remember { ocrRawTextOf(context, sourcePath) }
     val snCandidates = remember(ocrTokens) {
         ocrTokens.filter { t -> t.any { it.isDigit() } && t.any { it.isLetter() } }
             .sortedByDescending { it.length }
@@ -244,6 +292,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     val ocrDateChoices = if (ocrDates.isNotEmpty()) ocrDates else ocrTokens
 
     var sn by remember { mutableStateOf(snCandidates.firstOrNull() ?: "") }
+    var snTouched by remember { mutableStateOf(false) }
     var modele by remember { mutableStateOf("") }
     var matricule by remember { mutableStateOf("") }
     var clientName by remember { mutableStateOf("") }
@@ -274,7 +323,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     val garantieLine = garantieManual ?: garantieAuto
 
     // Auto-remplissage depuis la base locale (recherche silencieuse dès que le SN détecté correspond)
-    var dbCount by remember { mutableStateOf(WoClients.count(context)) }
+    var dbCount by remember { mutableStateOf(baseRowCount(context)) }
     var clientExtra by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var lastAutoFill by remember { mutableStateOf<Map<String, String>?>(null) }
     fun formSnapshot() = mapOf(
@@ -295,6 +344,14 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     }
 
     fun sug(field: String, query: String) = fieldSuggestions(baseClients, field, query, sn, clientName)
+
+    // Auto-détection du SN depuis le texte OCR brut (tolère « SN XXX », préfixes, espaces) :
+    // si un SN existant en base apparaît dans la capture, on le sélectionne automatiquement.
+    LaunchedEffect(baseClients, ocrRawText) {
+        if (snTouched || baseClients.isEmpty() || ocrRawText.isBlank()) return@LaunchedEffect
+        val det = withContext(Dispatchers.IO) { WoClients.findBySnInText(context, ocrRawText) }
+        if (det != null && det.sn != sn) sn = det.sn
+    }
 
     // Auto-remplissage : dès que le SN correspond à une fiche locale, pré-remplir les champs.
     // Si la TVA est absente de la fiche, recherche automatique via l'API publique
@@ -333,16 +390,40 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     var showImport by remember { mutableStateOf(false) }
     var pendingImportUris by remember { mutableStateOf<List<Uri>?>(null) }
     var showTemplates by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showSchema by remember { mutableStateOf(false) }
+    var editingTemplateId by remember { mutableStateOf<String?>(null) }
+    var ocrSyncTick by remember { mutableStateOf(0) }
     var templateMenuOpen by remember { mutableStateOf(false) }
-    var selectedTemplateId by remember { mutableStateOf<String?>(null) }
-    val templates = remember { try { TemplateStore.list(context) } catch (e: Exception) { emptyList() } }
+    var selectedTemplateId by remember { mutableStateOf<String?>(prefs.getString("default_template_id", null)) }
+    var defaultTemplateId by remember { mutableStateOf(prefs.getString("default_template_id", null)) }
+    var templates by remember { mutableStateOf(try { TemplateStore.list(context) } catch (e: Exception) { emptyList() }) }
+    fun refreshTemplates() {
+        templates = try { TemplateStore.list(context) } catch (e: Exception) { templates }
+        val cur = selectedTemplateId
+        if (cur != null && templates.none { it.id == cur }) selectedTemplateId = null
+    }
+    var pendingDoc by remember { mutableStateOf<Pair<java.io.File, TemplateInfo>?>(null) }
+    var outDirUri by remember { mutableStateOf(prefs.getString("out_dir_uri", null)) }
+    val outDirPicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+            prefs.edit().putString("out_dir_uri", uri.toString()).apply()
+            outDirUri = uri.toString()
+        }
+    }
+    var namePattern by remember(pendingDoc) { mutableStateOf((prefs.getString("out_name_pattern", "WO-{date}-{heure}") ?: "WO-{date}-{heure}").replace("{${'$'}", "{")) }
+    var keepModelPrefix by remember(pendingDoc) { mutableStateOf(prefs.getBoolean("out_keep_model_prefix", false)) }
     val activeTemplate = templates.firstOrNull { it.id == selectedTemplateId }
+    var tokenOverrides by remember { mutableStateOf(mapOf<String, String>()) }
     // Clés utilisées par le modèle actif (sources du mapping) — null = tout afficher
-    val usedKeys: Set<String>? = activeTemplate?.mapping?.values?.filter { it.isNotBlank() }?.toSet()
-    fun showKey(k: String): Boolean = usedKeys == null || k in usedKeys
-    fun anyShow(keys: List<String>) = keys.any { showKey(it) }
+    // Le formulaire est toujours complet : le modèle pilote uniquement les valeurs générées,
+    // pas l'affichage (sinon un modèle peu mappé rend l'écran quasi vide).
+    fun showKey(@Suppress("UNUSED_PARAMETER") k: String): Boolean = true
+    fun anyShow(@Suppress("UNUSED_PARAMETER") keys: List<String>) = true
     var showBase by remember { mutableStateOf(false) }
-    var viesState by remember { mutableStateOf<String?>(null) } // null, "…", "OK", "Invalide", "Erreur"
+    /** Statut TVA client : (kind, message) — kind 0=info, 1=ok, 2=erreur, 3=chargement. */
+    var vatStatus by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(toast) {
@@ -427,7 +508,116 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
         }
     }
 
-    fun templateValues(): Map<String, String> = mapOf(
+    /** Valeurs des champs du modèle de base pour la ligne correspondant au SN courant (toutes les tables). */
+    fun baseFieldValues(): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        val key = sn.trim()
+        if (key.isEmpty()) return out
+        for (t in BaseSchema.all(context)) {
+            val keyField = t.fields.firstOrNull { it.key } ?: continue
+            val row = BaseTable.all(context, t.id).firstOrNull { it.values[keyField.id].equals(key, ignoreCase = true) } ?: continue
+            for (f in t.fields) row.values[f.id]?.takeIf { it.isNotBlank() }?.let { out["base:${t.id}:${f.id}"] = it }
+        }
+        return out
+    }
+
+    var baseBump by remember { mutableStateOf(0) }
+
+    /**
+     * « Recâble » la table système « Scantout » sur le profil technicien actif :
+     * technicien / matricule / email sont synchronisés depuis le profil (la TVA intracom et le téléphone restent manuels).
+     * Appelée à la sélection d'un profil, à l'enregistrement d'un profil et avant chaque génération.
+     */
+    fun syncScantoutFromProfile(p: WoProfile?) {
+        p ?: return
+        syncScantoutRow(context, p)
+        baseBump++
+    }
+
+    /**
+     * Recherche en ligne (annuaire des entreprises, sans clé) des champs TVA dont l'option
+     * "recherche auto" est cochée : source = champ configuré de la ligne (nom ou SIREN/SIRET).
+     * Écrit la TVA trouvée dans la base (mémorisée) et retourne les valeurs override.
+     * À appeler HORS thread principal.
+     */
+    fun resolveVatLookups(): Pair<Map<String, String>, List<String>> {
+        val overrides = mutableMapOf<String, String>()
+        val logs = mutableListOf<String>()
+        val key = sn.trim()
+        if (key.isEmpty()) return overrides to logs
+        for (t in BaseSchema.all(context)) {
+            val vatFields = t.fields.filter { it.type == FieldType.VAT && it.lookup != null }
+            if (vatFields.isEmpty()) continue
+            val keyField = t.fields.firstOrNull { it.key } ?: continue
+            var rows = BaseTable.all(context, t.id).toMutableList()
+            val idx = rows.indexOfFirst { it.values[keyField.id].equals(key, ignoreCase = true) }
+            if (idx < 0) continue
+            var row = rows[idx]
+            var dirty = false
+            for (f in vatFields) {
+                if (f.lookup.isNullOrBlank()) continue
+                if (row.values[f.id]?.isNotBlank() == true) continue
+                val src = row.values[f.lookup]?.trim().orEmpty()
+                if (src.isBlank()) continue
+                val match = kotlinx.coroutines.runBlocking { EntrepriseApi.searchAuto(src) }
+                val tva = match?.tva
+                if (tva.isNullOrBlank()) {
+                    logs += "TVA introuvable pour « $src » (${f.label})"
+                } else {
+                    row = row.copy(values = row.values + (f.id to tva), updatedAt = System.currentTimeMillis())
+                    rows[idx] = row
+                    dirty = true
+                    overrides["base:${t.id}:${f.id}"] = tva
+                    logs += "TVA $tva remplie via « $src »"
+                }
+            }
+            if (dirty) runCatching { BaseTable.saveAll(context, t.id, rows) }
+        }
+        return overrides to logs
+    }
+
+    /** Valeurs OCR issues de la capture source et de son groupe (et sous-groupes). */
+    fun ocrGroupValues(): Map<String, String> {
+        val path = sourcePath
+        if (path == null) return mapOf("ocr_source" to "", "ocr_group" to "", "ocr_group_path" to "", "ocr_group_count" to "0")
+        val fileName = java.io.File(path).name
+        val srcText = OcrSelectionStore.textOf(context, fileName)?.trim().orEmpty()
+        val groups = com.ric.scantoutv5.GroupsStore.list(context)
+        val byParent = groups.groupBy { it.parentId }
+        var ownerChain: List<com.ric.scantoutv5.CaptureGroup>? = null
+        fun find(g: com.ric.scantoutv5.CaptureGroup, chain: List<com.ric.scantoutv5.CaptureGroup>): Boolean {
+            val c = chain + g
+            if (fileName in g.pages) { ownerChain = c; return true }
+            for (child in byParent[g.id].orEmpty()) if (find(child, c)) return true
+            return false
+        }
+        groups.filter { it.parentId == null }.forEach { find(it, emptyList()) }
+        val owner = ownerChain?.lastOrNull()
+        val texts = mutableListOf<String>()
+        var pages = 0
+        if (owner != null) {
+            fun walk(g: com.ric.scantoutv5.CaptureGroup) {
+                pages += g.pages.size
+                g.pages.forEach { p ->
+                    OcrSelectionStore.textOf(context, p)?.trim()?.takeIf { it.isNotBlank() }?.let { texts += it }
+                }
+                byParent[g.id].orEmpty().forEach(::walk)
+            }
+            walk(owner)
+        }
+        return mapOf(
+            "ocr_source" to srcText,
+            "ocr_group" to texts.joinToString("\n\n"),
+            "ocr_group_path" to (ownerChain?.joinToString(" / ") { it.name } ?: ""),
+            "ocr_group_count" to pages.toString(),
+        )
+    }
+
+    /** Mémos : évite de relire la base/OCR depuis le disque à chaque recomposition. */
+    val baseValsMemo = remember(sn, baseBump) { baseFieldValues() }
+    val ocrValsMemo = remember(sourcePath) { ocrGroupValues() }
+
+    fun templateValues(baseOverride: Map<String, String> = emptyMap()): Map<String, String> = mapOf(
         "sn" to sn, "modele" to modele, "matricule" to matricule,
         "client_nom" to clientName, "adresse" to address, "telephone" to phone, "attention" to attention,
         "siren" to siren, "siret" to siret, "tva" to vat, "contrat" to contract,
@@ -438,24 +628,217 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
         "prof_role" to (selectedProfile?.role ?: ""),
         "prof_email" to (selectedProfile?.email ?: ""),
         "prof_matricule" to (selectedProfile?.matricule ?: ""),
+        "prof_signature" to (selectedProfile?.name ?: technician),
         "date" to SimpleDateFormat("dd/MM/yyyy", Locale.FRANCE).format(Date()),
         "date_iso" to SimpleDateFormat("yyyy-MM-dd", Locale.FRANCE).format(Date()),
         "wo_numero" to ("WO-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.FRANCE).format(Date())),
-    ) + clientExtra.mapKeys { MappingKeys.customKey(it.key) }
+    ) + clientExtra.mapKeys { MappingKeys.customKey(it.key) } + (baseValsMemo + baseOverride) + ocrValsMemo
+
+    /** Recherche en ligne de la TVA du CLIENT. nameOnly = uniquement par nom (bouton ligne TVA) ; sinon SIREN d'abord si dispo. */
+    /** Recherche en ligne de la TVA du CLIENT. nameOnly = uniquement par nom (bouton ligne TVA) ; sinon SIREN d'abord si dispo. */
+    fun lookupVatOnline(nameOnly: Boolean = false) {
+        if (!nameOnly && siren.length != 9 && clientName.isBlank()) {
+            vatStatus = 2 to "Renseignez le nom du client ou son SIREN"
+            return
+        }
+        if (nameOnly && clientName.isBlank()) {
+            vatStatus = 2 to "Renseignez d'abord le nom du client"
+            return
+        }
+        vatStatus = 3 to if (nameOnly) "Recherche de « ${clientName.trim()} »…" else "Vérification en ligne…"
+        scope.launch {
+            if (!nameOnly && siren.length == 9) {
+                val t = tvaFrFromSiren(siren)
+                if (t != null) vat = t
+                val ok = t?.let { withContext(Dispatchers.IO) { viesCheck(siren) } }
+                vatStatus = when {
+                    t == null -> 2 to "SIREN invalide — TVA indéterminée"
+                    ok == true -> 1 to "TVA $t — validée VIES ✓"
+                    ok == false -> 2 to "TVA $t — absente de VIES"
+                    else -> 0 to "TVA $t (VIES injoignable, non vérifiée)"
+                }
+            } else {
+                val m = withContext(Dispatchers.IO) { EntrepriseApi.search(clientName, if (nameOnly) null else address) }
+                if (m == null) {
+                    vatStatus = 2 to "Entreprise introuvable pour « ${clientName.trim()} »"
+                } else {
+                    if (siren.isBlank()) siren = m.siren
+                    if (siret.isBlank() || siret.take(9) != m.siren) siret = m.siret.ifBlank { siret }
+                    m.tva?.let { vat = it }
+                    val t = m.tva
+                    val ok = t?.let { withContext(Dispatchers.IO) { viesCheck(it.filter { c -> c.isDigit() }.takeLast(9)) } }
+                    vatStatus = when {
+                        t == null -> 0 to "✔ ${m.nom} — SIRET ${m.siret} (TVA introuvable)"
+                        ok == true -> 1 to "✔ ${m.nom} — TVA $t (VIES ✓)"
+                        ok == false -> 2 to "✔ ${m.nom} — TVA $t (absente de VIES)"
+                        else -> 0 to "✔ ${m.nom} — TVA $t"
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Formulaire piloté par les jetons du modèle ---
+    fun tokenSrc(t: TemplateInfo, token: String) = t.mapping[token].orEmpty()
+    fun tokenAutoValue(t: TemplateInfo, token: String): String {
+        val src = tokenSrc(t, token)
+        if (src.isNotEmpty()) return templateValues()[src] ?: ""
+        return templateValues()[token] ?: ""
+    }
+    fun effectiveValues(t: TemplateInfo, baseOverride: Map<String, String> = emptyMap()): Map<String, String> {
+        val out = templateValues(baseOverride).toMutableMap()
+        for ((tok, v) in tokenOverrides) {
+            val src = t.mapping[tok].orEmpty()
+            out[if (src.isNotEmpty()) src else tok] = v
+        }
+        return out
+    }
+    fun isBaseKeyField(src: String): Boolean {
+        val p = src.removePrefix("base:").split(":")
+        if (!src.startsWith("base:") || p.size != 2) return false
+        return BaseSchema.table(context, p[0])?.fields?.find { it.id == p[1] }?.key == true
+    }
+    fun tokenHasAuto(t: TemplateInfo, token: String) = tokenAutoValue(t, token).isNotBlank()
+
+    fun isLongTypeLabel(labelLower: String): Boolean =
+        listOf("adresse", "desc", "note", "objet", "activit", "remarque", "comment").any { labelLower.contains(it) }
+
+    fun baseFieldLabelOf(src: String): String {
+        val p = src.removePrefix("base:").split(":")
+        if (!src.startsWith("base:") || p.size != 2) return ""
+        val t = BaseSchema.table(context, p[0]) ?: return ""
+        return (t.fields.find { it.id == p[1] }?.label ?: "").lowercase()
+    }
+    fun completions(src: String, query: String): List<String> {
+        val q = query.trim()
+        val canonical: String? = when (src) {
+            "sn", "modele", "matricule", "clientName", "address", "phone", "attention",
+            "siren", "siret", "vat", "wStart", "wEnd", "contract" -> src
+            else -> null
+        }
+        val out = mutableListOf<String>()
+        if (canonical != null && q.length >= 2) out += sug(canonical, q)
+        val fromBase: List<String> = if (src.startsWith("base:")) {
+            val p = src.removePrefix("base:").split(":")
+            val t = p.getOrNull(0)?.let { BaseSchema.table(context, it) }
+            val fid = p.getOrNull(1)
+            if (t != null && fid != null) BaseTable.all(context, t.id).mapNotNull { it.values[fid]?.trim() }.filter { it.isNotBlank() }.distinct() else emptyList()
+        } else emptyList()
+        if (fromBase.isNotEmpty()) {
+            out += fromBase.filter { q.length < 2 || it.contains(q, ignoreCase = true) }.sorted().take(8)
+        }
+        if (isBaseKeyField(src) || src == "sn") out += sug("sn", q)
+        if (src.startsWith("ocr_") && q.isNotBlank()) out += ocrTokens.filter { it.contains(q, ignoreCase = true) }.take(8)
+        return out.distinct().take(8)
+    }
+
+    fun signaturePngBytes(): ByteArray? =
+        selectedProfile?.let { p ->
+            if (p.signatureFile.isBlank()) null
+            else File(context.filesDir, "signatures/${p.signatureFile}").takeIf { it.exists() }?.readBytes()
+        }
 
     fun generateFromTemplate(t: TemplateInfo) {
-        val out = "${t.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)}_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.FRANCE).format(Date())}.docx"
-        val res = TemplateStore.generate(context, t.id, templateValues(), out)
-        if (res == null) { toast = "Erreur de génération du modèle"; return }
-        toast = if (res.missing.isNotEmpty()) "Généré — jetons non remplis : ${res.missing.joinToString(", ")}" else "Document généré : $out"
-        val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", res.file)
+        // Recherche en ligne (TVA auto) hors thread UI, puis génération
+        scope.launch {
+            val needsLookup = withContext(Dispatchers.IO) {
+                BaseSchema.all(context).any { t2 -> t2.fields.any { it.type == FieldType.VAT && it.lookup != null } }
+            }
+            if (needsLookup) toast = "Recherche TVA en ligne…"
+            withContext(Dispatchers.IO) { syncScantoutFromProfile(selectedProfile) }
+            val (overrides, logs) = withContext(Dispatchers.IO) { resolveVatLookups() }
+            if (overrides.isNotEmpty()) baseBump++
+            val out = "${t.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)}_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.FRANCE).format(Date())}.docx"
+            val res = withContext(Dispatchers.IO) { TemplateStore.generate(context, t.id, effectiveValues(t, overrides), out, signaturePngBytes()) }
+            if (res == null) { toast = "Erreur de génération du modèle"; return@launch }
+            val vatNote = logs.filter { it.startsWith("TVA ") }.takeIf { it.isNotEmpty() }?.joinToString(" ; ")
+            pendingDoc = res.file to t
+            toast = listOfNotNull(
+                vatNote,
+                if (res.missing.isNotEmpty()) "Jetons non remplis : ${res.missing.joinToString(", ")}" else null,
+            ).joinToString(" — ").ifBlank { "Document généré : $out" }
+        }
+    }
+
+    fun sanitizeName(raw: String): String =
+        raw.trim().replace(Regex("[\\/:*?\"<>|]"), "_").trim().ifBlank { "document" }
+
+    fun saveDocToDefault(file: java.io.File, displayName: String): Boolean = runCatching {
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/Scantout")
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val uri = context.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+            context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } != null
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "Scantout").apply { mkdirs() }
+            file.copyTo(java.io.File(dir, displayName), overwrite = true); true
+        }
+    }.getOrDefault(false)
+
+    fun saveDocToFolder(treeUri: String, file: java.io.File, displayName: String): Boolean = runCatching {
+        val tree = android.net.Uri.parse(treeUri)
+        val docId = android.provider.DocumentsContract.getTreeDocumentId(tree)
+        val parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+        val target = android.provider.DocumentsContract.createDocument(
+            context.contentResolver, parent,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document", displayName) ?: return@runCatching false
+        context.contentResolver.openOutputStream(target)?.use { out -> file.inputStream().use { it.copyTo(out) } } != null
+    }.getOrDefault(false)
+
+    fun resolveNamePattern(pattern: String, t: TemplateInfo): String {
+        val now = Date()
+        val vars = mapOf(
+            "client" to clientName, "adresse" to address, "sn" to sn, "modele" to modele,
+            "matricule" to matricule, "technicien" to technician,
+            "contrat" to contract, "siren" to siren, "siret" to siret, "tva" to vat,
+            "date" to SimpleDateFormat("yyyyMMdd", Locale.FRANCE).format(now),
+            "heure" to SimpleDateFormat("HHmm", Locale.FRANCE).format(now),
+            "wo" to ("WO-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.FRANCE).format(now)),
+        )
+        var out = pattern
+        for ((k, v) in vars) out = out.replace("{" + k + "}", v)
+        if (keepModelPrefix) out = sanitizeName(t.name) + "-" + out
+        return sanitizeName(out)
+    }
+
+    fun openInWord(file: java.io.File): Boolean {
+        val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching { context.startActivity(intent); true }.getOrElse {
+            toast = "Aucune appli de traitement de texte installée (Word, OnlyOffice, Docs…)"
+            false
+        }
+    }
+
+    fun sendDocToOneDrive(file: java.io.File): Boolean {
+        if (context.packageManager.getLaunchIntentForPackage("com.microsoft.skydrive") == null) return false
+        val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, t.name)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            setPackage("com.microsoft.skydrive")
+        }
+        context.startActivity(intent)
+        return true
+    }
+
+    fun shareDoc(file: java.io.File, title: String) {
+        val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, title)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Partager ${t.name}"))
+        context.startActivity(Intent.createChooser(intent, "Partager $title"))
     }
 
     if (showImport) {
@@ -464,16 +847,97 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
             onClose = { imported ->
                 showImport = false
                 pendingImportUris = null
-                dbCount = WoClients.count(context)
+                dbCount = baseRowCount(context)
                 if (imported > 0) toast = "$imported fiche(s) importée(s) au total"
             }
         )
         return
     }
 
+    if (showSchema) {
+        BaseSchemaScreen(onClose = { showSchema = false })
+        return
+    }
+
+    editingTemplateId?.let { tid ->
+        TokenEditorScreen(
+            templateId = tid,
+            templateName = templates.firstOrNull { it.id == tid }?.name ?: "",
+            onClose = { editingTemplateId = null; refreshTemplates() },
+        )
+        return
+    }
+
+    if (showSettings) {
+        val baseTables = BaseSchema.all(context)
+        val ocrRows = remember(ocrSyncTick) {
+            baseTables.firstOrNull { it.auto }?.let { BaseTable.all(context, it.id).size } ?: 0
+        }
+        val importTarget = remember(ocrSyncTick) { prefs.getString("import_default_table_id", null) }
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { showSettings = false }) { Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour") }
+                Text("Réglages", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            }
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                Text("Base", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                SectionCard("Base de données ($dbCount lignes)") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Consulter et modifier les fiches, importer un fichier.", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = { showSettings = false; showBase = true }) { Text("Ouvrir") }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Modèle de données (tables et champs)", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = { showSettings = false; showSchema = true }) { Text("Gérer") }
+                    }
+                }
+                Text("Modèle", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                SectionCard("Modèle par défaut") {
+                    Text(templates.firstOrNull { it.id == defaultTemplateId }?.name ?: "Aucun (choisir via ⚙ dans la liste des modèles)",
+                        style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { showSettings = false; showTemplates = true }, modifier = Modifier.fillMaxWidth()) { Text("Gérer / Nouveau modèle…", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        templates.firstOrNull { it.id == selectedTemplateId }?.let { t ->
+                            OutlinedButton(onClick = { showSettings = false; editingTemplateId = t.id }, modifier = Modifier.fillMaxWidth()) { Text("Éditer « ${t.name.take(28)} »", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        }
+                    }
+                }
+                Text("OCR", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                SectionCard("Captures OCR") {
+                    Text("$ocrRows capture(s) synchronisée(s) dans la base.", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = {
+                        Thread {
+                            val n = OcrCapturesSync.sync(context)
+                            Handler(Looper.getMainLooper()).post {
+                                Toast.makeText(context, "$n capture(s) synchronisée(s)", Toast.LENGTH_SHORT).show()
+                                ocrSyncTick++
+                            }
+                        }.start()
+                    }) { Text("Synchroniser maintenant") }
+                }
+                Text("Import", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                SectionCard("Table cible par défaut") {
+                    Text("Table présélectionnée à l'ouverture de l'import.", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(6.dp))
+                    baseTables.forEach { t ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            RadioButton(selected = importTarget == t.id || (importTarget == null && t.id == baseTables.firstOrNull()?.id),
+                                onClick = { prefs.edit().putString("import_default_table_id", t.id).apply(); ocrSyncTick++ })
+                            Text(t.label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     if (showTemplates) {
         TemplatesScreen(
-            onClose = { showTemplates = false },
+            onClose = { showTemplates = false; refreshTemplates() },
             onGenerate = { t -> generateFromTemplate(t) },
         )
         return
@@ -481,7 +945,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
 
     if (showBase) {
         BaseScreen(
-            onClose = { showBase = false; dbCount = WoClients.count(context) },
+            onClose = { showBase = false; dbCount = baseRowCount(context) },
         )
         return
     }
@@ -498,6 +962,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
             profiles = WoProfiles.all(context)
             editingProfile = null
             selectedProfileId = selectedProfileId ?: saved.id
+            if (selectedProfileId == saved.id) syncScantoutFromProfile(saved)
         }
 
         // ---- Éditeur de profil ----
@@ -596,6 +1061,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                                 selectedProfileId = p.id
                                 prefs.edit().putString("wo_profile", p.id).apply()
                                 technician = p.name; matricule = p.matricule
+                                syncScantoutFromProfile(p)
                             }) { Text("Utiliser") }
                         }
                         IconButton(onClick = { editingProfile = p }) { Icon(androidx.compose.material.icons.Icons.Default.Edit, contentDescription = "Modifier") }
@@ -624,18 +1090,30 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                 Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour")
             }
             Text("Nouveau WO", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            TextButton(onClick = { showBase = true }) { Text("Base : $dbCount") }
-            IconButton(onClick = { showTemplates = true }) { Icon(androidx.compose.material.icons.Icons.Default.Edit, contentDescription = "Modèles de documents") }
+            IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Réglages") }
         }
         // ---- Sélecteur de modèle (adapte les champs affichés) ----
         Box {
-            OutlinedButton(onClick = { templateMenuOpen = true }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
+            OutlinedButton(onClick = { refreshTemplates(); templateMenuOpen = true }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
                 Text(activeTemplate?.let { "Modèle : ${it.name}" } ?: "Modèle : aucun (formulaire complet)", maxLines = 1)
             }
             DropdownMenu(expanded = templateMenuOpen, onDismissRequest = { templateMenuOpen = false }) {
                 DropdownMenuItem(text = { Text("Aucun (formulaire complet)") }, onClick = { selectedTemplateId = null; templateMenuOpen = false })
                 templates.forEach { t ->
-                    DropdownMenuItem(text = { Text(t.name, maxLines = 1) }, onClick = { selectedTemplateId = t.id; templateMenuOpen = false })
+                    val isDefault = t.id == defaultTemplateId
+                    DropdownMenuItem(
+                        text = { Text((if (isDefault) "★ " else "") + t.name, maxLines = 1) },
+                        onClick = { selectedTemplateId = t.id; templateMenuOpen = false },
+                        trailingIcon = {
+                            IconButton(onClick = {
+                                defaultTemplateId = if (isDefault) null else t.id
+                                if (defaultTemplateId == null) prefs.edit().remove("default_template_id").apply()
+                                else prefs.edit().putString("default_template_id", t.id).apply()
+                            }) {
+                                Icon(if (isDefault) androidx.compose.material.icons.Icons.Filled.Star else androidx.compose.material.icons.Icons.Default.StarBorder, contentDescription = "Modèle par défaut", tint = if (isDefault) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -644,7 +1122,8 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             // ---- Profil technicien / ingénieur ----
-            if (anyShow(listOf("prof_nom", "prof_role", "prof_email", "prof_matricule", "technicien"))) SectionCard("Profil") {
+            run { // Profil toujours affiché : le technicien est requis quel que soit le modèle
+            SectionCard("Profil") {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         selectedProfile?.let { p -> listOf(p.name, p.role, p.email, p.matricule.takeIf { it.isNotBlank() }?.let { m -> "Mat. $m" }).filter { !it.isNullOrBlank() }.joinToString(" · ") }
@@ -656,27 +1135,16 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                 }
             }
 
-            // ---- Aperçu en direct (mis à jour à chaque frappe) ----
-            SectionCard("Aperçu WO (temps réel)") {
-                val preview = buildList {
-                    add("N° WO" to ("WO-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.FRANCE).format(Date())))
-                    if (showKey("prof_nom") || showKey("technicien")) add("Technicien" to (selectedProfile?.let { listOf(it.name, it.role).filter { s -> s.isNotBlank() }.joinToString(" · ") } ?: technician))
-                    if (showKey("sn") || showKey("modele")) add("SN / Modèle" to listOf(sn, modele).filter { it.isNotBlank() }.joinToString(" · "))
-                    if (showKey("client_nom")) add("Client" to clientName)
-                    if (showKey("adresse")) add("Adresse" to address)
-                    if (showKey("telephone")) add("Téléphone" to phone)
-                    if (showKey("attention")) add("À l'attention" to attention)
-                    if (showKey("siren") || showKey("siret")) add("SIREN / SIRET" to listOf(siren, siret).filter { it.isNotBlank() }.joinToString(" / "))
-                    if (showKey("tva")) add("TVA" to vat)
-                    if (showKey("contrat")) add("Contrat" to contract)
-                    if (showKey("wty_start") || showKey("wty_end") || showKey("garantie_ligne")) add("Garantie" to garantieLine)
-                    if (showKey("panne") || showKey("objet")) add("Motif" to desc.replace("\n", " ").let { if (it.length > 90) it.take(90) + "…" else it })
-                }
-                preview.forEach { (k, v) ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
-                        Text(k, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(110.dp).padding(top = 1.dp))
-                        Text(v.ifBlank { "—" }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
-                    }
+            // ---- Aperçu fidèle du modèle (jetons résolus via le mapping) ----
+            SectionCard("Aperçu du modèle") {
+                val at = templates.firstOrNull { it.id == selectedTemplateId }
+                if (at == null) {
+                    Text("Sélectionnez un modèle ci-dessus pour voir son rendu ici.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    val ev = effectiveValues(at)
+                    DocPreview(context, at.id, at.mapping, ev, modifier = Modifier.fillMaxWidth())
+                    val missingCount = at.tokens.count { t -> val src = at.mapping[t]; if (src.isNullOrBlank()) ev[t].isNullOrBlank() else ev[src].isNullOrBlank() }
+                    if (missingCount > 0) Text("$missingCount jeton(s) non rempli(s) — affichés en orange.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                 }
             }
 
@@ -708,19 +1176,146 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                 }
             }
 
-            // ---- Machine ----
+            // ---- Machine — remplacée par le formulaire du modèle si un modèle est chargé ----
+            }
+            val modelTok = activeTemplate
+            if (modelTok != null) {
+                SectionCard("Formulaire — ${modelTok.name}") {
+                    Text(
+                        "Un champ par jeton du modèle. La valeur auto (base / capture / profil) est utilisée tant qu'elle n'est pas modifiée ; ↺ réinitialise.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val snTok = modelTok.tokens.firstOrNull { tokenSrc -> tokenSrc == "sn" || isBaseKeyField(modelTok.mapping[tokenSrc].orEmpty()) }
+                    if (snTok != null && snCandidates.isNotEmpty()) {
+                        Text("Jetons détectés dans le scan :", style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            snCandidates.take(4).forEach { t ->
+                                androidx.compose.material3.AssistChip(onClick = {
+                                    tokenOverrides = tokenOverrides.toMutableMap().apply { put(snTok, t) }
+                                    sn = t
+                                }, label = { Text(t, maxLines = 1) })
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    modelTok.tokens.forEach { token ->
+                        key(token) {
+                            val src = tokenSrc(modelTok, token)
+                            val overridden = tokenOverrides.containsKey(token)
+                            val auto = tokenAutoValue(modelTok, token)
+                            val value = tokenOverrides[token] ?: auto
+                            val fullLabel = if (src.isBlank()) "$token (non lié)" else TemplateSources.label(context, src)
+                            val label = fullLabel.substringAfterLast(" · ").ifBlank { fullLabel }
+                            val srcLower = src.lowercase()
+                            val baseField = baseFieldLabelOf(src)
+                            val isLong = token.contains("panne", true) || token.contains("objet", true) || token.contains("desc", true) ||
+                                srcLower.contains("adresse") || srcLower.contains("address") || isLongTypeLabel(baseField)
+                            val isVat = src == "vat" || baseField.contains("tva") || baseField.contains("vat")
+                            val isSiren = src == "siren" || src == "siret" || baseField.contains("siren") || baseField.contains("siret")
+                            var menuOpen by remember { mutableStateOf(false) }
+                            val choices = if (menuOpen) completions(src, value) else emptyList()
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                                Column(Modifier.width(104.dp)) {
+                                    Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
+                                    Text("{{$token}}" + if (overridden) " · modifié" else if (auto.isNotBlank()) " · auto" else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Box(Modifier.weight(1f)) {
+                                    OutlinedTextField(
+                                        value = value,
+                                        onValueChange = { v ->
+                                            tokenOverrides = tokenOverrides.toMutableMap().apply { put(token, v) }
+                                            if (src == "sn" || isBaseKeyField(src)) sn = v
+                                        },
+                                        singleLine = !isLong,
+                                        maxLines = if (isLong) 3 else 1,
+                                        textStyle = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        trailingIcon = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                TextButton(onClick = { menuOpen = !menuOpen }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("▾") }
+                                                if (overridden) {
+                                                    IconButton(onClick = {
+                                                        tokenOverrides = tokenOverrides - token
+                                                        if (src == "sn" || isBaseKeyField(src)) sn = tokenAutoValue(modelTok, token)
+                                                    }, modifier = Modifier.size(36.dp)) { Text("↺", style = MaterialTheme.typography.titleMedium) }
+                                                }
+                                            }
+                                        },
+                                    )
+                                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                        choices.forEach { c ->
+                                            DropdownMenuItem(text = { Text(c, maxLines = 1, overflow = TextOverflow.Ellipsis) }, onClick = {
+                                                tokenOverrides = tokenOverrides.toMutableMap().apply { put(token, c) }
+                                                if (src == "sn" || isBaseKeyField(src)) sn = c
+                                                menuOpen = false
+                                            })
+                                        }
+                                    }
+                                }
+                                if (isVat) {
+                                    TextButton(onClick = {
+                                        val digits = value.filter(Char::isDigit)
+                                        val typed = value.uppercase()
+                                        scope.launch {
+                                            val ok = when {
+                                                typed.startsWith("FR") && digits.length >= 11 -> withContext(Dispatchers.IO) { viesCheck(digits.takeLast(9)) }
+                                                digits.length == 9 -> withContext(Dispatchers.IO) { viesCheck(digits) }
+                                                else -> null
+                                            }
+                                            val msg = when (ok) { true -> "TVA valide ✓"; false -> "TVA invalide (VIES)"; null -> "Format FR attendu (FR + 11 car.)" }
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    }) { Text("VIES") }
+                                } else if (isSiren) {
+                                    TextButton(onClick = {
+                                        val q = clientName.ifBlank { value }
+                                        if (q.isBlank()) { Toast.makeText(context, "Renseignez d'abord le client", Toast.LENGTH_SHORT).show() } else
+                                        scope.launch {
+                                            val m = withContext(Dispatchers.IO) { EntrepriseApi.search(q, address.ifBlank { null }) }
+                                            if (m == null) {
+                                                Toast.makeText(context, "Entreprise introuvable", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                val patch = tokenOverrides.toMutableMap()
+                                                modelTok.tokens.forEach { t2 ->
+                                                    when (modelTok.mapping[t2].orEmpty()) {
+                                                        "siren" -> patch[t2] = m.siren
+                                                        "siret" -> if (m.siret.isNotBlank()) patch[t2] = m.siret
+                                                        "vat" -> m.tva?.let { v -> patch[t2] = v }
+                                                        "clientName" -> patch[t2] = m.nom
+                                                    }
+                                                }
+                                                tokenOverrides = patch
+                                                siren = m.siren
+                                                if (m.siret.isNotBlank()) siret = m.siret
+                                                m.tva?.let { vat = it }
+                                                clientName = m.nom
+                                                Toast.makeText(context, "✔ " + m.nom, Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }) { Text("Chercher") }
+                                }
+                            }
+                        }
+                    }
+                    if (modelTok.tokens.isEmpty()) Text("Ce modèle ne contient aucun jeton.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (modelTok == null) {
             if (anyShow(listOf("sn", "modele", "matricule"))) SectionCard("Machine (cliché source)") {
                 if (showKey("sn") && snCandidates.isNotEmpty()) {
                     Text("Jetons détectés dans le scan :", style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         snCandidates.take(4).forEach { t ->
-                            androidx.compose.material3.AssistChip(onClick = { sn = t }, label = { Text(t, maxLines = 1) })
+                            androidx.compose.material3.AssistChip(onClick = { sn = t; snTouched = true }, label = { Text(t, maxLines = 1) })
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                if (showKey("sn")) Field("SN", sn, { sn = it }, placeholder = "S…", suggestions = sug("sn", sn), ocrChoices = snCandidates.ifEmpty { ocrTokens }, baseChoices = sug("sn", sn))
+                if (showKey("sn")) Field("SN", sn, { sn = it; snTouched = true }, placeholder = "S…", suggestions = sug("sn", sn), ocrChoices = snCandidates.ifEmpty { ocrTokens }, baseChoices = sug("sn", sn))
                 Spacer(Modifier.height(8.dp))
                 if (showKey("modele") && modeleCandidates.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -756,44 +1351,42 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                 if (showKey("telephone") || showKey("attention")) Spacer(Modifier.height(8.dp))
                 if (showKey("siren")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Field("SIREN", siren, { siren = it.filter(Char::isDigit).take(9) }, modifier = Modifier.weight(1f), suggestions = sug("siren", siren), ocrChoices = ocrTokens.filter { t -> t.all { c -> c.isDigit() } }, baseChoices = sug("siren", siren))
-                    OutlinedButton(onClick = {
-                        if (siren.length == 9) {
-                            val t = tvaFrFromSiren(siren)
-                            if (t != null) vat = t
-                        } else if (clientName.isNotBlank()) {
-                            viesState = "Recherche entreprise…"
-                            scope.launch {
-                                val m = withContext(Dispatchers.IO) { EntrepriseApi.search(clientName, address) }
-                                if (m == null) {
-                                    viesState = "Entreprise introuvable (nom/adresse)"
-                                } else {
-                                    if (vat.isBlank()) vat = m.tva ?: vat
-                                    if (siren.isBlank()) siren = m.siren
-                                    if (siret.isBlank()) siret = m.siret
-                                    viesState = "SIREN ${m.siren} · ${m.nom}"
-                                }
-                            }
-                        }
-                    }, enabled = siren.length == 9 || clientName.isNotBlank()) { Text("TVA auto") }
+                    OutlinedButton(onClick = { lookupVatOnline() }, enabled = siren.length == 9 || clientName.isNotBlank()) { Text("Vérifier en ligne") }
                 }
                 if (showKey("siren")) Spacer(Modifier.height(8.dp))
                 if (showKey("siret")) Field("SIRET", siret, { siret = it.filter(Char::isDigit).take(14) }, ocrChoices = ocrTokens.filter { t -> t.all { c -> c.isDigit() } }, baseChoices = sug("siret", siret))
                 if (showKey("siret")) Spacer(Modifier.height(8.dp))
+                val vatNorm = vat.uppercase().filter { it.isLetterOrDigit() }
+                val vatPattern = Regex("^FR[0-9A-Z]{2}[0-9]{9}$")
+                val vatFormatOk = vatPattern.matches(vatNorm)
                 if (showKey("tva")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Field("N° TVA", vat, { vat = it.uppercase() }, modifier = Modifier.weight(1f), ocrChoices = ocrTokens, baseChoices = sug("vat", vat))
+                    Field("N° TVA intracom", vat, { vat = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(13) }, modifier = Modifier.weight(1f), ocrChoices = ocrTokens, baseChoices = sug("vat", vat))
+                    OutlinedButton(onClick = { lookupVatOnline(nameOnly = true) }, enabled = clientName.isNotBlank()) { Text("Chercher TVA") }
                     OutlinedButton(onClick = {
-                        val digits = vat.filter { it.isDigit() }
-                        if (vat.startsWith("FR", true) && digits.length >= 11) {
-                            viesState = "…"
-                            scope.launch {
-                                val ok = withContext(Dispatchers.IO) { viesCheck(digits.takeLast(9)) }
-                                viesState = if (ok == null) "Erreur réseau" else if (ok) "Valide ✓" else "Invalide ✗"
+                        vatStatus = 3 to "Vérification VIES…"
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { viesCheck(vatNorm.takeLast(9)) }
+                            vatStatus = when (ok) {
+                                true -> 1 to "TVA $vatNorm — validée VIES ✓"
+                                false -> 2 to "TVA $vatNorm — absente de VIES"
+                                null -> 0 to "VIES injoignable — réessayez"
                             }
-                        } else viesState = "Format FR attendu"
-                    }) { Text("Valider (VIES)") }
+                        }
+                    }, enabled = vatFormatOk) { Text("Vérifier VIES") }
                 }
                 if (showKey("tva")) {
-                    viesState?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+                    val st = vatStatus
+                    val (msg, col) = when {
+                        st != null -> st.second to when (st.first) {
+                            1 -> androidx.compose.ui.graphics.Color(0xFF2E7D32)
+                            2 -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        vat.isBlank() -> "Format : FR + 2 caractères + 9 chiffres, ex. FR40123456789 — ou touchez « Chercher TVA » (nom du client)" to MaterialTheme.colorScheme.onSurfaceVariant
+                        !vatFormatOk -> "Format attendu : FR + 2 caractères + 9 chiffres (ex. FR40123456789)" to MaterialTheme.colorScheme.error
+                        else -> "Format correct — « Vérifier VIES » pour confirmer" to MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Text(msg, style = MaterialTheme.typography.labelSmall, color = col)
                     Spacer(Modifier.height(8.dp))
                 }
                 if (showKey("wty_start") || showKey("wty_end")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -828,6 +1421,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                 if (showKey("panne") || showKey("objet")) Field("Descriptif de la panne", desc, { desc = it }, singleLine = false)
             }
 
+            }
             Spacer(Modifier.height(8.dp))
             // ---- Actions ----
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -839,7 +1433,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                             vat = vat, siren = siren, siret = siret, contract = contract,
                             modele = modele, sn = sn, wStart = wStart, wEnd = wEnd,
                         ))
-                        dbCount = WoClients.count(context)
+                        dbCount = baseRowCount(context)
                         prefs.edit().putString("technician", technician).putString("contract", contract).apply()
                     } catch (e: Exception) { /* upsert non bloquant */ }
                     if (activeTemplate != null) {
@@ -851,22 +1445,66 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
                 },
                 modifier = Modifier.weight(1f),
             ) { Text(if (activeTemplate != null) "Générer « ${activeTemplate.name.take(24)} » (.docx)" else "Importer un modèle…") }
-                OutlinedButton(
-                    onClick = {
-                        val t = try {
-                            TemplateStore.list(context).firstOrNull { normLoose(it.name).contains("checklist") }
-                        } catch (e: Exception) { null }
-                        if (t == null) {
-                            toast = "Aucun modèle « checklist » trouvé dans les modèles"
-                        } else {
-                            generateFromTemplate(t)
-                        }
-                    },
-                    modifier = Modifier,
-                ) { Text("Checklist") }
+
             }
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    pendingDoc?.let { (doc, tpl) ->
+        val values = effectiveValues(tpl)
+        val missing = tpl.tokens.count { t -> (tpl.mapping[t]?.let { src -> values[src] }).isNullOrBlank() }
+        AlertDialog(
+            onDismissRequest = { pendingDoc = null },
+            title = { Text("Document généré") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    val missingTxt = if (missing > 0) " — $missing jeton(s) manquant(s)" else ""
+                    OutlinedButton(onClick = { openInWord(doc) }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                        Text("Aperçu dans Word / OnlyOffice…$missingTxt")
+                    }
+                    Text("Nom du fichier", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    OutlinedTextField(
+                        value = namePattern, onValueChange = { namePattern = it },
+                        singleLine = true, placeholder = { Text("WO-{date}-{heure}") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("client", "sn", "modele", "date", "heure", "wo", "matricule", "contrat").forEach { v ->
+                            AssistChip(onClick = { namePattern += "{$v}" }, label = { Text("{$v}", fontSize = 11.sp) })
+                        }
+                        AssistChip(
+                            onClick = { keepModelPrefix = !keepModelPrefix },
+                            label = { Text(if (keepModelPrefix) "✓ Préfixe du modèle" else "Préfixe du modèle", fontSize = 11.sp) },
+                        )
+                    }
+                    Text("→ " + resolveNamePattern(namePattern, tpl) + ".docx",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (outDirUri == null) "Dossier : Téléchargements/Scantout (défaut)"
+                             else "Dossier : " + runCatching { android.net.Uri.decode(android.net.Uri.parse(outDirUri).lastPathSegment ?: "choisi") }.getOrDefault("choisi"),
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
+                        TextButton(onClick = { outDirPicker.launch(null) }) { Text("Changer…") }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = {
+                        prefs.edit().putString("out_name_pattern", namePattern).putBoolean("out_keep_model_prefix", keepModelPrefix).apply()
+                        val name = resolveNamePattern(namePattern, tpl) + ".docx"
+                        val ok = outDirUri?.let { saveDocToFolder(it, doc, name) } ?: saveDocToDefault(doc, name)
+                        toast = if (ok) "Enregistré : $name" else "Échec de l'enregistrement"
+                        if (ok) pendingDoc = null
+                    }, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) { Text("Enregistrer") }
+                    OutlinedButton(onClick = {
+                        if (sendDocToOneDrive(doc)) pendingDoc = null else toast = "OneDrive n'est pas installé (com.microsoft.skydrive)"
+                    }, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) { Text("OneDrive") }
+                    OutlinedButton(onClick = { shareDoc(doc, tpl.name); pendingDoc = null }, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) { Text("Partager…") }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pendingDoc = null }) { Text("Fermer") } },
+        )
     }
 
     if (tableChoiceUri != null) {
