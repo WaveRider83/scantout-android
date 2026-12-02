@@ -24,6 +24,7 @@ from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
 OUT = BASE / "out"
+TEMPLATE = BASE / "template.docx"
 DEFAULTS_FILE = BASE / "defaults.json"
 PORT = 8777
 
@@ -293,7 +294,7 @@ button:hover { background:#1d4a7a; }
 <section><h2>VII — Inspection Checklist for Probes</h2><div id="probes"></div></section>
 </form>
 </div>
-<div class="stickybar"><button id="go">Générer le PDF</button> <span class="small" id="msg"></span></div>
+<div class="stickybar"><button id="go">Générer le .docx (format officiel)</button> <button id="goPdf" style="background:#3c5a7a">PDF (aperçu)</button> <span class="small" id="msg"></span></div>
 <script>
 const DEFAULTS = __DEFAULTS__;
 const $ = (s, p=document) => p.querySelector(s);
@@ -301,7 +302,8 @@ const el = (h) => { const t=document.createElement('template'); t.innerHTML=h.tr
 const val = (n, v) => (DEFAULTS[n] ?? v ?? '');
 // header
 const hdr = [["site","Site / Établissement"],["dept","Service / Département"],["brand","Marque"],["doc_date","Date"],["wo","N° WO"]];
-for (const [n,l] of hdr) $('#hdr').appendChild(el(`<div><label class="f">${l}</label><input type="text" name="${n}" value="${String(val(n)).replace(/"/g,'&quot;')}"></div>`));
+const todayFr = new Date().toLocaleDateString('fr-FR');
+for (const [n,l] of hdr) { const dv = (n==='doc_date' && !val(n)) ? todayFr : val(n); $('#hdr').appendChild(el(`<div><label class="f">${l}</label><input type="text" name="${n}" value="${String(dv).replace(/"/g,'&quot;')}"></div>`)); }
 // scalar fields
 document.querySelectorAll('[name=maint_type],[name=ms_date],[name=engineer],[name=obs]').forEach(e => e.value = val(e.name, e.type==='textarea'?'':''));
 document.querySelector('[name=proc_ok]').value = DEFAULTS.proc_ok || 'OUI';
@@ -340,20 +342,22 @@ PROBES.forEach(([id,no,cat,crit]) => {
   probes.appendChild(d);
 });
 // submit
-document.getElementById('go').addEventListener('click', async () => {
+async function submitForm(fmt) {
   const fd = new FormData(document.getElementById('f'));
   const data = {};
   for (const [k,v] of fd.entries()) data[k] = v;
   document.getElementById('msg').textContent = 'Génération…';
-  const res = await fetch('/api/generate', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(data)});
+  const res = await fetch('/api/generate?format=' + fmt, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(data)});
   if (!res.ok) { document.getElementById('msg').textContent = 'Erreur : ' + await res.text(); return; }
   const blob = await res.blob();
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = res.headers.get('X-Filename') || 'checklist.pdf';
   a.click();
-  document.getElementById('msg').textContent = 'PDF généré ✓';
-});
+  document.getElementById('msg').textContent = (fmt === 'pdf' ? 'PDF' : '.docx') + ' généré ✓';
+}
+document.getElementById('go').addEventListener('click', () => submitForm('docx'));
+document.getElementById('goPdf').addEventListener('click', () => submitForm('pdf'));
 </script>
 </body></html>"""
 
@@ -392,13 +396,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, '{"error":"not found"}')
 
     def do_POST(self):
-        if self.path != "/api/generate":
+        from urllib.parse import urlparse, parse_qs
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/generate":
             self._send(404, "not found"); return
+        fmt = (parse_qs(parsed.query).get("format") or ["docx"])[0]
         try:
             length = int(self.headers.get("Content-Length", "0"))
             values = json.loads(self.rfile.read(length) or b"{}")
-            pdf, filename = generate_pdf(values)
-            self._send(200, pdf, "application/pdf",
+            if fmt == "pdf":
+                payload, filename = generate_pdf(values)
+                ctype = "application/pdf"
+            else:
+                payload, filename = generate_docx(values)
+                ctype = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            self._send(200, payload, ctype,
                        {"Content-Disposition": f'attachment; filename="{filename}"',
                         "X-Filename": filename})
         except Exception as e:
@@ -411,6 +423,21 @@ def _load_defaults():
         except Exception:
             return {}
     return {}
+
+def generate_docx(values):
+    try:
+        import docx_fill
+    except ImportError as e:
+        raise RuntimeError("python-docx manquant : pip install python-docx (" + str(e) + ")")
+    if not TEMPLATE.exists():
+        raise RuntimeError(f"Modèle introuvable : {TEMPLATE} (déposer le .docx modèle à cet emplacement — non versionné)")
+    OUT.mkdir(exist_ok=True)
+    wo = safe_filename(values.get("wo") or "WO")
+    stamp = date.today().strftime("%Y%m%d")
+    filename = f"CHECKLIST_PM_{wo}_{stamp}.docx"
+    tmp = OUT / filename
+    docx_fill.fill_docx(values, TEMPLATE, tmp)
+    return tmp.read_bytes(), filename
 
 def generate_pdf(values):
     OUT.mkdir(exist_ok=True)
