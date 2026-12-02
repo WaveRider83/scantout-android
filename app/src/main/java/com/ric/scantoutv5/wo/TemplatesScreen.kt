@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,14 +14,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ArrowBack
@@ -31,6 +40,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,6 +62,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.graphics.Color
 
 private fun displayName(ctx: Context, uri: Uri): String {
     val fallback = uri.lastPathSegment?.substringAfterLast('/') ?: "modele.docx"
@@ -151,7 +167,7 @@ fun TemplatesScreen(
                 }
                 IconButton(onClick = { tokenEditing = t }) { Icon(Icons.Default.Edit, contentDescription = "Éditer les zones et jetons") }
                 IconButton(onClick = { editing = t }) { Icon(Icons.Default.Settings, contentDescription = "Régler le mapping") }
-                IconButton(onClick = { deleteTarget = t }) { Icon(Icons.Default.Delete, contentDescription = "Supprimer le modèle") }
+                IconButton(onClick = { deleteTarget = t }) { Icon(Icons.Default.Delete, contentDescription = "Supprimer le modèle", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)) }
                 if (onGenerate != null) Button(onClick = { onGenerate(t) }) { Text("Générer") }
             }
         }
@@ -187,12 +203,27 @@ private fun TokenMappingEditor(
     var newFieldToken by remember { mutableStateOf<String?>(null) }
     var newFieldName by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("") }
-    var unboundOnly by remember { mutableStateOf(false) }
+    var stateFilter by remember { mutableStateOf("all") }   // all | todo | ok | orphan
+    var viewMode by remember { mutableStateOf("cards") }    // cards | list
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
 
     val total = template.tokens.size
-    val bound = draft.count { (_, v) -> v.isNotEmpty() }
+    // mémoïse les tests de viabilité (évite N lectures JSON disque par recomposition)
+    val aliveMap = remember(draft) {
+        draft.values.filter { it.isNotBlank() }.distinct().associateWith { TemplateSources.isAlive(context, it) }
+    }
+    fun stateOf(tok: String): String {
+        val v = draft[tok] ?: ""
+        return when {
+            v.isEmpty() -> "todo"
+            aliveMap[v] == false -> "orphan"
+            else -> "ok"
+        }
+    }
+    val bound = template.tokens.count { stateOf(it) == "ok" }
+    val orphans = template.tokens.filter { stateOf(it) == "orphan" }
     val visible = template.tokens.filter { tok ->
-        (!unboundOnly || (draft[tok] ?: "").isEmpty()) &&
+        (stateFilter == "all" || stateOf(tok) == stateFilter) &&
             (filter.isBlank() || tok.contains(filter.trim(), ignoreCase = true))
     }
 
@@ -204,8 +235,29 @@ private fun TokenMappingEditor(
                 Text("$bound/$total jetons liés", style = MaterialTheme.typography.bodySmall,
                     color = if (bound == total) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
             }
+            FilterChip(selected = viewMode == "cards", onClick = { viewMode = "cards" }, label = { Text("Cartes", fontSize = 11.sp) })
+            Spacer(Modifier.width(4.dp))
+            FilterChip(selected = viewMode == "list", onClick = { viewMode = "list" }, label = { Text("Liste", fontSize = 11.sp) })
         }
         LinearProgressIndicator(progress = { if (total == 0) 1f else bound / total.toFloat() }, modifier = Modifier.fillMaxWidth())
+        if (orphans.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("${orphans.size} liaison(s) vers une table supprimée", fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                        Text("Ces jetons recevront une valeur vide. Reliez-les à nouveau ou déliez-les.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                    TextButton(onClick = { draft = draft.toMutableMap().apply { orphans.forEach { this[it] = "" } } }) {
+                        Text("Délier", color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -214,11 +266,17 @@ private fun TokenMappingEditor(
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.padding(start = 8.dp))
-            androidx.compose.material3.FilterChip(
-                selected = unboundOnly,
-                onClick = { unboundOnly = !unboundOnly },
-                label = { Text("Non liés (${total - bound})") },
-            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+            listOf(
+                "all" to "Tous ($total)",
+                "todo" to "À lier (${total - bound - orphans.size})",
+                "ok" to "Liés ($bound)",
+                "orphan" to "Orphelins (${orphans.size})",
+            ).forEach { (key, label) ->
+                FilterChip(selected = stateFilter == key, onClick = { stateFilter = key },
+                    label = { Text(label, fontSize = 11.sp) })
+            }
         }
         Spacer(Modifier.height(6.dp))
         Row {
@@ -232,78 +290,190 @@ private fun TokenMappingEditor(
         )
         Spacer(Modifier.height(4.dp))
 
+        if (viewMode == "list") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("$total jeton(s) — affectation actuelle", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    val sb = StringBuilder()
+                    template.tokens.forEach { tok ->
+                        val v = draft[tok] ?: ""
+                        val lbl = if (v.isEmpty()) "(non lié)" else TemplateSources.label(context, v)
+                        sb.append("{{").append(tok).append("}} → ").append(lbl).append('\n')
+                    }
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(sb.toString()))
+                }) { Text("Copier la liste") }
+            }
+            LazyColumn(Modifier.weight(1f)) {
+                items(visible, key = { it }) { token ->
+                    val v = draft[token] ?: ""
+                    val st = stateOf(token)
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val dotColor = when (st) {
+                            "ok" -> MaterialTheme.colorScheme.primary
+                            "orphan" -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.outline
+                        }
+                        Box(Modifier.size(8.dp).background(dotColor, shape = androidx.compose.foundation.shape.CircleShape))
+                        Spacer(Modifier.width(8.dp))
+                        Text("{{$token}}", fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                            modifier = Modifier.weight(0.42f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("→", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+                        Text(
+                            when (st) {
+                                "ok" -> TemplateSources.label(context, v)
+                                "orphan" -> "⚠ " + TemplateSources.label(context, v)
+                                else -> "non lié"
+                            },
+                            fontSize = 12.sp, maxLines = 2,
+                            color = if (st == "ok") MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(0.58f),
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp)
+                }
+            }
+        }
+        if (viewMode == "cards") {
         LazyColumn(Modifier.weight(1f)) {
             items(visible, key = { it }) { token ->
                 val current = draft[token] ?: ""
-                val isBound = current.isNotEmpty()
+                val st = stateOf(token)
+                val isBound = st == "ok"
+                val isOrphan = st == "orphan"
                 var expanded by remember(token) { mutableStateOf(false) }
-                Row(
+                var srcFilter by remember(token) { mutableStateOf("") }
+                var newBaseFieldToken by remember(token) { mutableStateOf(false) }
+                Card(
                     Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(
-                        color = if (isBound) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                        shape = androidx.compose.foundation.shape.CircleShape,
-                        modifier = Modifier.padding(end = 8.dp).size(10.dp),
-                    ) {}
-                    Text(
-                        "{{$token}}",
-                        modifier = Modifier.weight(1f),
-                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                    )
-                    androidx.compose.foundation.layout.Box {
-                        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.widthIn(max = 210.dp)) {
-                            Text(
-                                if (current.isEmpty()) "— non lié —" else TemplateSources.label(context, current),
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                color = if (isBound) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
-                            )
+                    colors = CardDefaults.cardColors(
+                        containerColor = when (st) {
+                            "ok" -> MaterialTheme.colorScheme.surface
+                            "orphan" -> MaterialTheme.colorScheme.errorContainer
+                            else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
                         }
-                        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                            DropdownMenuItem(text = { Text("— non lié —") }, onClick = {
-                                draft = draft.toMutableMap().apply { this[token] = "" }; expanded = false
-                            })
-                            TemplateSources.groups.forEach { g ->
-                                Text(g, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                                TemplateSources.ALL.filter { it.group == g }.forEach { src ->
-                                    DropdownMenuItem(text = { Text(src.label) }, onClick = {
-                                        draft = draft.toMutableMap().apply { this[token] = src.id }; expanded = false
-                                    })
-                                }
+                    ),
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "{{$token}}",
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                            )
+                            when (st) {
+                                "ok" -> Icon(Icons.Default.Check, contentDescription = "Lié", tint = MaterialTheme.colorScheme.primary)
+                                "orphan" -> Icon(Icons.Default.Warning, contentDescription = "Liaison orpheline", tint = MaterialTheme.colorScheme.error)
                             }
-                            val customs = CustomFields.list(context)
-                            if (customs.isNotEmpty()) {
-                                androidx.compose.material3.HorizontalDivider()
-                                Text("Champs personnalisés", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                                customs.forEach { cf ->
-                                    DropdownMenuItem(text = { Text("✚ " + cf.label) }, onClick = {
-                                        draft = draft.toMutableMap().apply { this[token] = MappingKeys.customKey(cf.id) }; expanded = false
-                                    })
-                                }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Box {
+                            OutlinedButton(
+                                onClick = { srcFilter = ""; expanded = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    when (st) {
+                                        "ok" -> TemplateSources.label(context, current)
+                                        "orphan" -> "⚠ " + TemplateSources.label(context, current)
+                                        else -> "— choisir la source —"
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (st == "ok") MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                                )
                             }
-                            androidx.compose.material3.HorizontalDivider()
-                            DropdownMenuItem(text = { Text("＋ Nouveau champ…", color = MaterialTheme.colorScheme.primary) }, onClick = {
-                                newFieldToken = token; newFieldName = ""; expanded = false
-                            })
+                            DropdownMenu(
+                                expanded = expanded,
+                                onDismissRequest = { expanded = false },
+                                modifier = Modifier.heightIn(max = 480.dp).width(320.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = srcFilter, onValueChange = { srcFilter = it },
+                                    singleLine = true, placeholder = { Text("Rechercher une source…") },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth(),
+                                )
+                                fun match(label: String) = srcFilter.isBlank() || label.contains(srcFilter.trim(), ignoreCase = true)
+                                DropdownMenuItem(text = { Text("— non lié —") }, onClick = {
+                                    draft = draft.toMutableMap().apply { this[token] = "" }; expanded = false
+                                })
+                                // Sources du modèle de base (tables utilisateur)
+                                BaseSchema.all(context).forEach { t ->
+                                    val fields = t.fields.filter { match(it.label) || match(t.label) }
+                                    if (fields.isNotEmpty()) {
+                                        HorizontalDivider()
+                                        Text("Base : ${t.label}", style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                                        fields.forEach { f ->
+                                            DropdownMenuItem(text = { Text((if (f.key) "🔑 " else "") + f.label) }, onClick = {
+                                                draft = draft.toMutableMap().apply { this[token] = "base:${t.id}:${f.id}" }; expanded = false
+                                            })
+                                        }
+                                    }
+                                }
+                                // Sources WO / système / profil
+                                TemplateSources.groups.forEach { g ->
+                                    val srcs = TemplateSources.ALL.filter { it.group == g && match(it.label) }
+                                    if (srcs.isNotEmpty()) {
+                                        HorizontalDivider()
+                                        Text(g, style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                                        srcs.forEach { src ->
+                                            DropdownMenuItem(text = { Text(src.label) }, onClick = {
+                                                draft = draft.toMutableMap().apply { this[token] = src.id }; expanded = false
+                                            })
+                                        }
+                                    }
+                                }
+                                val customs = CustomFields.list(context).filter { match(it.label) }
+                                if (customs.isNotEmpty()) {
+                                    HorizontalDivider()
+                                    Text("Champs personnalisés (legacy)", style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                                    customs.forEach { cf ->
+                                        DropdownMenuItem(text = { Text("✚ " + cf.label) }, onClick = {
+                                            draft = draft.toMutableMap().apply { this[token] = MappingKeys.customKey(cf.id) }; expanded = false
+                                        })
+                                    }
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text("＋ Champ dans une table de base…", color = MaterialTheme.colorScheme.primary) }, onClick = {
+                                    newBaseFieldToken = true; expanded = false
+                                })
+                            }
+                        }
+                        // Création guidée d'un champ dans une table de base, puis liaison immédiate
+                        if (newBaseFieldToken) {
+                            NewBaseFieldDialog(
+                                onDismiss = { newBaseFieldToken = false },
+                                onCreated = { tableId, fieldId ->
+                                    draft = draft.toMutableMap().apply { this[token] = "base:$tableId:$fieldId" }
+                                    newBaseFieldToken = false
+                                },
+                            )
                         }
                     }
                 }
-                androidx.compose.material3.HorizontalDivider()
             }
             if (visible.isEmpty()) {
                 item { Text("Aucun jeton ne correspond.", modifier = Modifier.padding(16.dp)) }
             }
         }
+        }
 
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onClose, modifier = Modifier.weight(1f)) { Text("Annuler") }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
+            OutlinedButton(onClick = onClose, modifier = Modifier.widthIn(min = 130.dp)) { Text("Annuler") }
             Button(onClick = {
                 TemplateStore.saveMapping(context, template.id, draft.filterValues { it.isNotEmpty() })
                 onSaved()
-            }, modifier = Modifier.weight(1f)) { Text("Enregistrer") }
+            }, modifier = Modifier.widthIn(min = 130.dp)) { Text("Enregistrer") }
         }
     }
 
@@ -331,4 +501,52 @@ private fun TokenMappingEditor(
             dismissButton = { TextButton(onClick = { newFieldToken = null }) { Text("Annuler") } },
         )
     }
+}
+
+
+/** Création guidée d'un champ dans une table du modèle de base, depuis l'éditeur de mapping. */
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun NewBaseFieldDialog(onDismiss: () -> Unit, onCreated: (tableId: String, fieldId: String) -> Unit) {
+    val context = LocalContext.current
+    val tables = BaseSchema.all(context)
+    var tableId by remember { mutableStateOf(tables.firstOrNull()?.id) }
+    var label by remember { mutableStateOf("") }
+    var type by remember { mutableStateOf(FieldType.TEXT) }
+    var typeOpen by remember { mutableStateOf(false) }
+    var tableOpen by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Nouveau champ de la base") },
+        text = {
+            Column {
+                ExposedDropdownMenuBox(expanded = tableOpen, onExpandedChange = { tableOpen = it }) {
+                    OutlinedTextField(value = tables.find { it.id == tableId }?.label ?: "", onValueChange = {}, readOnly = true,
+                        label = { Text("Table") }, modifier = Modifier.menuAnchor().fillMaxWidth())
+                    ExposedDropdownMenu(expanded = tableOpen, onDismissRequest = { tableOpen = false }) {
+                        tables.forEach { t -> DropdownMenuItem(text = { Text(t.label) }, onClick = { tableId = t.id; tableOpen = false }) }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true,
+                    label = { Text("Libellé du champ") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                ExposedDropdownMenuBox(expanded = typeOpen, onExpandedChange = { typeOpen = it }) {
+                    OutlinedTextField(value = type.label, onValueChange = {}, readOnly = true,
+                        label = { Text("Type") }, modifier = Modifier.menuAnchor().fillMaxWidth())
+                    ExposedDropdownMenu(expanded = typeOpen, onDismissRequest = { typeOpen = false }) {
+                        FieldType.entries.forEach { t -> DropdownMenuItem(text = { Text(t.label) }, onClick = { type = t; typeOpen = false }) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val t = tableId ?: return@TextButton
+                val f = BaseSchema.addField(context, t, label.trim(), type)
+                if (f != null) onCreated(t, f.id)
+            }, enabled = tableId != null && label.isNotBlank()) { Text("Créer et lier") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },
+    )
 }

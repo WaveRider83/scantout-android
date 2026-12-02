@@ -19,6 +19,12 @@ private fun normToken(s: String): String =
         .replace(Regex("\\p{Mn}+"), "")
         .replace(Regex("[^a-z0-9]+"), "")
 
+/** Normalisation pour la recherche (minuscule, sans accents ni ponctuation). */
+internal fun normLoose(s: String): String =
+    java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}+"), "")
+        .replace(Regex("[^a-z0-9]+"), "")
+
 object TemplateSources {
     val ALL: List<FieldSource> = listOf(
         FieldSource("sn", "SN / N° de série", "Appareil"),
@@ -45,22 +51,92 @@ object TemplateSources {
         FieldSource("prof_role", "Profil : rôle", "Technicien"),
         FieldSource("prof_email", "Profil : email", "Technicien"),
         FieldSource("prof_matricule", "Profil : matricule", "Technicien"),
+        FieldSource("prof_signature", "Profil : signature (image)", "Technicien"),
         FieldSource("date", "Date du jour (jj/MM/aaaa)", "Système"),
         FieldSource("date_iso", "Date du jour (AAAA-MM-JJ)", "Système"),
         FieldSource("wo_numero", "Référence WO (générée)", "Système"),
     )
     private val byId = ALL.associateBy { it.id }
     fun label(ctx: Context, id: String): String =
-        if (MappingKeys.isCustom(id)) "✚ " + MappingKeys.labelOf(ctx, id) else byId[id]?.label ?: "(non lié) $id"
+        when {
+            id.startsWith("base:") -> if (isAlive(ctx, id)) baseLabel(ctx, id) else "⚠ table/champ supprimé" 
+            MappingKeys.isCustom(id) -> "✚ " + MappingKeys.labelOf(ctx, id)
+            else -> byId[id]?.label ?: "(non lié) $id"
+        }
 
-    fun isKnown(id: String): Boolean = byId.containsKey(id) || MappingKeys.isCustom(id)
+    /** Vrai si la source existe encore (table/champ/champ perso). */
+    fun isAlive(ctx: Context, id: String): Boolean = when {
+        id.startsWith("base:") -> {
+            val p = id.removePrefix("base:").split(":")
+            p.size == 2 && BaseSchema.table(ctx, p[0])?.fields?.any { it.id == p[1] } == true
+        }
+        MappingKeys.isCustom(id) -> CustomFields.list(ctx).any { MappingKeys.customKey(it.id) == id }
+        else -> true
+    }
 
-    /** Auto-mapping : id connu, sinon champ personnalisé dont le libellé correspond au jeton. */
+    /** Résolution d'une source base:<tableId>:<fieldId> en libellé. */
+    private fun baseLabel(ctx: Context, id: String): String {
+        val parts = id.removePrefix("base:").split(":")
+        if (parts.size != 2) return id
+        val t = BaseSchema.table(ctx, parts[0]) ?: return id
+        val f = t.fields.find { it.id == parts[1] } ?: return id
+        return "${t.label} · ${f.label}"
+    }
+
+    /**
+     * Synonymes EN/FR (normalisés, sans espaces) pour les jetons des .docx :
+     * « Customer », « CustomerName », « Nom du client » → client_nom, etc.
+     * Correspondance sur le jeton normalisé entier (aucune correspondance partielle).
+     */
+    private val ALIASES: Map<String, String> = buildMap {
+        fun putAll(src: String, vararg keys: String) = keys.forEach { put(it, src) }
+        putAll("client_nom", "customer", "customername", "client", "clientname", "customerfullname", "nomclient", "nomduclient", "customernom", "buyer", "customercompany")
+        putAll("adresse", "address", "clientaddress", "customeraddress", "addr", "adresseclient", "streetaddress", "rue", "addressline")
+        putAll("telephone", "phone", "phonenumber", "telephone1", "tel", "mobile", "mobilephone", "telephoneclient", "customerphone", "phonenum", "telnumber")
+        putAll("attention", "attention", "attn", "att", "attnof", "contact", "contactperson", "contactname", "attentionto", "attnname", "attentionde", "careof", "careofname")
+        putAll("siren", "sirennumber", "sirennumberfr", "sirenno")
+        putAll("siret", "siretnumber", "siretnumberfr", "siretno")
+        putAll("tva", "vat", "vatnumber", "vatno", "vatnumberfr", "vatno_fr", "tvanumber", "tvaintracom", "intracommunityvat", "vatid", "taxid", "taxnumber", "tvaintra", "intracommunityvatnumber", "vatidentification")
+        putAll("contrat", "contract", "contracttype", "contracttypefr", "typecontract", "typedecontrat", "contractname")
+        putAll("sn", "sn", "serial", "serialnumber", "serialno", "serialnum", "serialn", "serialno_", "serialnbr", "serialnr", "serienr", "snnumber", "serialno1", "serialcode")
+        putAll("modele", "model", "modelname", "modelenumber", "modelno", "modeltype", "modelref", "modele", "machine", "machinemodel", "machinetype", "devicetype", "device", "equipment", "equipmenttype", "productmodel")
+        putAll("matricule", "matricule", "matriculemachine", "assetnumber", "assetno", "assetid", "assettag", "asset", "unitnumber", "unitno", "assettagnumber")
+        putAll("wty_start", "warrantystart", "warrantystartdate", "warrantystartdatefr", "warrantybegin", "warrantyfrom", "warrantystartdate1", "warrantydatefrom", "startwarranty")
+        putAll("wty_end", "warrantyend", "warrantyenddate", "warrantyenddatefr", "warrantyuntil", "warrantyto", "warrantyenddate1", "warrantydateto", "endwarranty")
+        putAll("technicien", "technicien", "technician", "technicianname", "techniciannamefr", "servicedby", "repairedby", "installer", "installername", "servicingtech", "servicedbyname", "techname")
+        putAll("prof_nom", "technameprofile", "technicianprofilename", "profilnom", "profilname", "profiletech")
+        putAll("prof_email", "profileemail", "profitemail", "techprofileemail", "techniciemail")
+        putAll("prof_matricule", "profilematricule", "profilematricule", "technicianmatricule", "techmatricule", "profilebadge", "badge")
+        putAll("date", "date", "today", "docdate", "documentdate", "currentdate", "datetoday", "datejour")
+        putAll("wo_numero", "wo", "wonumber", "workorder", "workordernumber", "workorderno", "wonum", "wondumber", "workordernumberfr", "refwo", "workorderref", "woref")
+        putAll("appel_date", "calldate", "appel", "requestdate", "dateofcall", "reportdate")
+        putAll("appel_heure", "calltime", "heureappel", "timeofcall", "callhour")
+        putAll("panne", "fault", "faultdescription", "faultdesc", "problem", "problemdescription", "issue", "issuedescription", "defect", "symptom", "description", "defectdescription", "reportedproblem")
+        putAll("objet", "subject", "object", "subjectofintervention", "jobtitle", "worktitle", "intervention", "jobsubject")
+    }
+
+    /** Auto-mapping : id connu, sinon alias FR/EN, sinon champ perso ou base par libellé normalisé. */
     fun autoMap(ctx: Context, token: String): String {
         if (byId.containsKey(token)) return token
         val n = normToken(token)
-        return CustomFields.list(ctx).firstOrNull { normToken(it.label) == n }
-            ?.let { MappingKeys.customKey(it.id) } ?: ""
+        // Correspondance exacte avec un id source (insensible casse/accents)
+        ALL.firstOrNull { normToken(it.id) == n }?.let { return it.id }
+        // Synonymes FR/EN (Customer → client_nom, VATNumber → tva…)
+        ALIASES[n]?.let { return it }
+        CustomFields.list(ctx).firstOrNull { normToken(it.label) == n }
+            ?.let { return MappingKeys.customKey(it.id) }
+        // Lien exact avec un champ du modèle de base (libellé normalisé identique)
+        BaseSchema.all(ctx).forEach { t ->
+            t.fields.firstOrNull { normToken(it.label) == n }?.let { return "base:${t.id}:${it.id}" }
+        }
+        // Dernier recours : un champ de base dont le libellé CONTIENT le jeton (min. 4 caractères)
+        if (n.length >= 4) {
+            BaseSchema.all(ctx).forEach { t ->
+                t.fields.firstOrNull { normToken(it.label).let { l -> l.length >= 4 && (l.contains(n) || n.contains(l)) } }
+                    ?.let { return "base:${t.id}:${it.id}" }
+            }
+        }
+        return ""
     }
     val groups: List<String> = ALL.map { it.group }.distinct()
 }
@@ -160,8 +236,10 @@ object TemplateStore {
         docx(ctx, id).delete(); meta(ctx, id).delete()
     }
 
-    /** Génère le document. Les tokens non liés ou sans valeur sont laissés tels quels et retournés dans missing. */
-    fun generate(ctx: Context, id: String, values: Map<String, String>, outName: String): TemplateResult? {
+    /** Génère le document. Les tokens non liés ou sans valeur sont laissés tels quels et retournés dans missing.
+     *  Si [signatureImage] (PNG) est fournie et qu'un jeton mappé sur « prof_signature » est présent,
+     *  le jeton est remplacé par l'image de la signature ; sinon repli texte (nom du profil). */
+    fun generate(ctx: Context, id: String, values: Map<String, String>, outName: String, signatureImage: ByteArray? = null): TemplateResult? {
         val info = runCatching { readMeta(ctx, id) }.getOrNull() ?: return null
         val bytes = docx(ctx, id).takeIf { it.exists() }?.readBytes() ?: return null
 
@@ -173,6 +251,10 @@ object TemplateStore {
             val v = if (src.isNotEmpty()) values[src] else null
             if (v.isNullOrEmpty()) missing.add(token) else resolved[token] = v
         }
+        // Jetons « prof_signature » : image du profil si fournie (remplacement par run <w:drawing>),
+        // sinon repli texte via resolved (nom du profil).
+        val sigTokens: Set<String> = if (signatureImage != null)
+            info.tokens.filter { info.mapping[it] == "prof_signature" }.toSet() else emptySet()
         val xmlEscape = { s: String ->
             s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         }
@@ -188,13 +270,36 @@ object TemplateStore {
             }
         } catch (e: IOException) { return null }
 
+        // Signature : injection image dans document.xml (avant le remplacement texte)
+        var sigInjected: Set<String> = emptySet()
+        if (sigTokens.isNotEmpty()) {
+            val docXml = entries["word/document.xml"]?.toString(Charsets.UTF_8)
+            if (docXml != null && sigTokens.any { t -> Regex("\\{\\{\\s*" + Regex.escape(t) + "\\s*\\}\\}").containsMatchIn(docXml) }) {
+                val (wPx, hPx) = pngSize(signatureImage!!)
+                var cx = wPx.toLong() * 9525
+                var cy = hPx.toLong() * 9525
+                val maxW = 1620000L // 4.5 cm
+                if (cx > maxW) { cy = (cy * (maxW.toDouble() / cx)).toLong(); cx = maxW }
+                val mediaName = uniqueMediaName(entries)
+                val relsKey = "word/_rels/document.xml.rels"
+                val (newRels, rid) = addImageRel(entries[relsKey]?.toString(Charsets.UTF_8), mediaName)
+                entries[relsKey] = newRels.toByteArray(Charsets.UTF_8)
+                entries["[Content_Types].xml"] = patchContentTypes(entries.getValue("[Content_Types].xml").toString(Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
+                entries["word/$mediaName"] = signatureImage
+                val r = injectSignatureXml(entries.getValue("word/document.xml").toString(Charsets.UTF_8), sigTokens.toList(), cx, cy, rid)
+                entries["word/document.xml"] = r.first.toByteArray(Charsets.UTF_8)
+                sigInjected = r.second
+                missing.removeAll(sigInjected)
+            }
+        }
+
         val targetRegex = Regex("word/(document|header\\d+|footer\\d+)\\.xml")
         for (key in entries.keys) {
             if (!targetRegex.matches(key)) continue
             var text = entries.getValue(key).toString(Charsets.UTF_8)
             for ((token, value) in resolved) {
-                text = text.replace("{{$token}}", xmlEscape(value))
-                    .replace("{{ $token }}", xmlEscape(value))
+                if (key == "word/document.xml" && token in sigInjected) continue
+                text = Regex("\\{\\{\\s*" + Regex.escape(token) + "\\s*\\}\\}").replace(text) { xmlEscape(value) }
             }
             entries[key] = text.toByteArray(Charsets.UTF_8)
         }
@@ -211,6 +316,65 @@ object TemplateStore {
         return TemplateResult(out, missing)
     }
 }
+
+    private fun pngSize(png: ByteArray): Pair<Int, Int> {
+        if (png.size > 24 && png[1] == 'P'.code.toByte() && png[2] == 'N'.code.toByte() && png[3] == 'G'.code.toByte()) {
+            fun u32(o: Int) = ((png[o].toInt() and 0xFF) shl 24) or ((png[o + 1].toInt() and 0xFF) shl 16) or ((png[o + 2].toInt() and 0xFF) shl 8) or (png[o + 3].toInt() and 0xFF)
+            return u32(16) to u32(20)
+        }
+        return 600 to 200
+    }
+
+    private fun drawingRun(cx: Long, cy: Long, rid: String, docPrId: Int): String {
+        return "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">" +
+            "<wp:extent cx=\"" + cx + "\" cy=\"" + cy + "\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>" +
+            "<wp:docPr id=\"" + docPrId + "\" name=\"Signature\" descr=\"Signature\"/><wp:cNvGraphicFramePr/>" +
+            "<a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">" +
+            "<a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">" +
+            "<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">" +
+            "<pic:nvPicPr><pic:cNvPr id=\"0\" name=\"signature.png\" descr=\"Signature\"/><pic:cNvPicPr/></pic:nvPicPr>" +
+            "<pic:blipFill><a:blip r:embed=\"" + rid + "\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>" +
+            "<pic:spPr bwMode=\"auto\"><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"" + cx + "\" cy=\"" + cy + "\"/></a:xfrm>" +
+            "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>" +
+            "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
+    }
+
+    /** Remplace chaque run contenant {{token}} par l'image de signature. */
+    private fun injectSignatureXml(xml: String, tokens: List<String>, cx: Long, cy: Long, rid: String): Pair<String, Set<String>> {
+        var cur = xml
+        val injected = mutableSetOf<String>()
+        var docPrId = 1001
+        for (t in tokens) {
+            val tokenRe = "\\{\\{\\s*" + Regex.escape(t) + "\\s*\\}\\}"
+            val runRe = Regex("<w:r\\b[^>]*>(?:(?!</w:r>).)*?$tokenRe(?:(?!</w:r>).)*?</w:r>", RegexOption.DOT_MATCHES_ALL)
+            if (!runRe.containsMatchIn(cur)) continue
+            docPrId += 1
+            cur = runRe.replace(cur, drawingRun(cx, cy, rid, docPrId))
+            injected += t
+        }
+        return cur to injected
+    }
+
+    private fun uniqueMediaName(entries: Map<String, ByteArray>): String {
+        var i = 1
+        while (true) {
+            val n = "media/signature_profile" + (if (i == 1) "" else "_$i") + ".png"
+            if (!entries.containsKey("word/$n")) return n
+            i++
+        }
+    }
+
+    private fun patchContentTypes(xml: String): String =
+        if (xml.contains("Extension=\"png\"")) xml
+        else xml.replace("</Types>", "<Default Extension=\"png\" ContentType=\"image/png\"/></Types>")
+
+    private fun addImageRel(rels: String?, target: String): Pair<String, String> {
+        val base = rels ?: "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>"
+        val ids = Regex("Id=\"rId(\\d+)\"").findAll(base).map { it.groupValues[1].toInt() }.toList()
+        val rid = "rId" + ((ids.maxOrNull() ?: 0) + 1)
+        val rel = "<Relationship Id=\"" + rid + "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"" + target + "\"/>"
+        return base.replace("</Relationships>", rel + "</Relationships>") to rid
+    }
 
 /** Lecture/édition des paragraphes d'un .docx (pour l'éditeur de jetons in-app). Sans regex : scan indexOf (Android-safe). */
 object DocParagraphs {
