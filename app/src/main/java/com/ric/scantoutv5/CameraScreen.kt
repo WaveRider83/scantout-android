@@ -386,8 +386,8 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                         onValueChange = { newGroupName = it },
                         singleLine = true,
                         label = { Text("Nom du groupe") },
-                        placeholder = { Text("ex. Devis Dupont") }
-                    )
+                        placeholder = { Text("ex. Devis Dupont") },
+                    trailingIcon = { CopyIconButton(newGroupName) })
                     if (parentGroup != null) {
                         Spacer(Modifier.height(8.dp))
                         Row(

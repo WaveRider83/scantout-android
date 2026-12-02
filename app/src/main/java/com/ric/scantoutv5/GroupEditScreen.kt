@@ -5,7 +5,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.*
@@ -26,6 +30,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import android.widget.Toast
+import kotlinx.coroutines.launch
+import android.content.ClipData
+import android.content.Context
+import androidx.compose.runtime.mutableIntStateOf
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -43,7 +51,19 @@ private fun snOf(text: String): String =
 fun GroupEditScreen(groupId: String, onClose: () -> Unit) {
     val context = LocalContext.current
     BackHandler(onBack = onClose)
-    val group = GroupsStore.byId(context, groupId)
+    var reload by remember { mutableIntStateOf(0) }
+    var openCapture by remember { mutableStateOf<java.io.File?>(null) }
+    val group = remember(reload) { GroupsStore.byId(context, groupId) }
+    openCapture?.let { cap ->
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            CaptureDetail(file = cap, onBack = { openCapture = null; reload++ }, onRenamed = { nf ->
+                GroupsStore.renamePageEverywhere(context, cap.name, nf.name)
+                openCapture = nf
+                reload++
+            })
+        }
+        return
+    }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         if (group == null) {
             Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -56,15 +76,27 @@ fun GroupEditScreen(groupId: String, onClose: () -> Unit) {
         var name by remember { mutableStateOf(group.name) }
         var notes by remember { mutableStateOf(group.notes) }
         val scansDir = remember { CapturesStore.scansDir(context) }
-        val captures = remember(group.id, group.pages) {
+        val captures = remember(group.id, group.pages, reload) {
             group.pages.map { File(scansDir, it) }.filter { it.exists() }
                 .sortedBy { runCatching { CapturesStore.photoTime(it) }.getOrDefault(Long.MAX_VALUE) }
         }
-        val validated = remember(group.id, group.pages, captures.size) {
+        val validated = remember(group.id, group.pages, captures.size, reload) {
             captures.mapNotNull { f ->
                 OcrSelectionStore.loadText(context, f.name)?.takeIf { it.isNotBlank() }?.let { f to it }
             }
         }
+        val nameSuggestions = remember(reload, validated.size) {
+            val toks = validated.flatMap { (_, t) ->
+                Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]").findAll(t)
+                    .map { it.value.trim('-', '_', '.', '/') }.toList()
+            }
+            toks.filter { it.length in 5..20 && it.any { c -> c.isLetter() } && it.any { c -> c.isDigit() } }
+                .groupingBy { it.uppercase() }.eachCount().entries
+                .sortedByDescending { it.value }.map { it.key }.take(8)
+        }
+        var batchRunning by remember { mutableStateOf(false) }
+        var batchProgress by remember { mutableStateOf("") }
+        val batchScope = androidx.compose.runtime.rememberCoroutineScope()
         var coverSel by remember { mutableStateOf(group.cover) }
         var textSel by remember { mutableStateOf(group.textPage) }
         var showCoverPicker by remember { mutableStateOf(false) }
@@ -86,14 +118,23 @@ fun GroupEditScreen(groupId: String, onClose: () -> Unit) {
                 OutlinedTextField(
                     value = name, onValueChange = { name = it },
                     label = { Text("Nom du groupe") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = { CopyIconButton(name) })
+                SuggestionChips(nameSuggestions, onPick = { name = it })
                 OutlinedTextField(
                     value = notes, onValueChange = { notes = it },
                     label = { Text("Notes") },
                     placeholder = { Text("Ex. machine, client, consignes…") },
-                    modifier = Modifier.fillMaxWidth(), minLines = 5, maxLines = 12
-                )
+                    modifier = Modifier.fillMaxWidth(), minLines = 5, maxLines = 12,
+                    trailingIcon = { CopyIconButton(notes) })
+                if (nameSuggestions.isNotEmpty()) {
+                    Text("Suggestions pour les notes (tap = ajouter) :", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SuggestionChips(nameSuggestions, onPick = { tok ->
+                        val line = "SN : $tok"
+                        notes = if (notes.isBlank()) line else if (notes.contains(tok)) notes else notes.trimEnd() + "\n" + line
+                    })
+                }
                 Text(
                     "Personnalisation",
                     style = MaterialTheme.typography.titleSmall,
@@ -214,11 +255,45 @@ fun GroupEditScreen(groupId: String, onClose: () -> Unit) {
                     )
                 }
 
-                Text(
-                    "Captures du groupe (${captures.size}) — ${validated.size} avec texte OCR validé",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Text(
+                        "Captures du groupe (${captures.size}) — ${validated.size} validé(s)",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(enabled = !batchRunning && captures.isNotEmpty(), onClick = {
+                        batchRunning = true
+                        batchScope.launch {
+                            var done = 0
+                            val todo = captures.filter { OcrSelectionStore.loadText(context, it.name) == null }
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                for (f in todo) {
+                                    batchProgress = "OCR ${done + 1}/${todo.size}…"
+                                    runCatching {
+                                        val rot = OcrSelectionStore.loadRotation(context, f.name)
+                                        val bmp = loadRotatedBitmap(context, f, 1600, rot) ?: return@runCatching
+                                        val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context))
+                                        val text = zones.joinToString("\n") { it.text }.trim()
+                                        if (text.isNotBlank()) {
+                                            OcrSelectionStore.save(context, f.name, zones.map { it.text })
+                                            OcrSelectionStore.saveText(context, f.name, text)
+                                        }
+                                    }
+                                    done++
+                                }
+                            }
+                            batchProgress = ""
+                            batchRunning = false
+                            reload++
+                            Toast.makeText(context, "OCR auto : $done capture(s) traitée(s)", Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (batchRunning) (batchProgress.ifBlank { "OCR…" }) else "Tout valider auto", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (batchRunning) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (captures.isEmpty()) {
                     Text(
                         "Aucune capture dans ce groupe.",
@@ -232,7 +307,7 @@ fun GroupEditScreen(groupId: String, onClose: () -> Unit) {
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().clickable { openCapture = f }
                     ) {
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
@@ -307,5 +382,27 @@ private fun CoverPickCell(f: File, effCover: String?, onPick: () -> Unit) {
             .clickable(onClick = onPick)
     ) {
         if (bmp != null) Image(bmp, contentDescription = f.name, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SuggestionChips(suggestions: List<String>, onPick: (String) -> Unit) {
+    if (suggestions.isEmpty()) return
+    val context = LocalContext.current
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+        suggestions.forEach { sug ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AssistChip(onClick = { onPick(sug) }, label = { Text(sug, maxLines = 1) })
+                IconButton(onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("suggestion", sug))
+                    Toast.makeText(context, "« $sug » copié", Toast.LENGTH_SHORT).show()
+                }, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = "Copier", modifier = Modifier.size(16.dp))
+                }
+            }
+        }
     }
 }

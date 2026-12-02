@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.ric.scantoutv5.CopyIconButton
 
 /** Éditeur du modèle de base : tables, champs, clés. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -77,7 +78,8 @@ fun BaseSchemaScreen(onClose: () -> Unit) {
         AlertDialog(
             onDismissRequest = { showNewTable = false },
             title = { Text("Nouvelle table") },
-            text = { OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true, label = { Text("Nom de la table") }, placeholder = { Text("ex. Machines") }) },
+            text = { OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true, label = { Text("Nom de la table") }, placeholder = { Text("ex. Machines") },
+                    trailingIcon = { CopyIconButton(label) }) },
             confirmButton = { TextButton(onClick = { BaseSchema.addTable(context, label); showNewTable = false; revision++ }, enabled = label.isNotBlank()) { Text("Créer") } },
             dismissButton = { TextButton(onClick = { showNewTable = false }) { Text("Annuler") } },
         )
@@ -106,7 +108,8 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
             OutlinedTextField(
                 value = name, onValueChange = { name = it; if (!locked) { BaseSchema.renameTable(context, table.id, it); onChanged() } },
-                modifier = Modifier.weight(1f), singleLine = true, label = { Text("Nom de la table") }, readOnly = locked)
+                modifier = Modifier.weight(1f), singleLine = true, label = { Text("Nom de la table") }, readOnly = locked,
+                    trailingIcon = { CopyIconButton(name) })
             if (!locked) IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
         }
         Text("Champs — clé de jointure conseillée : SN (même nom de champ clé dans les tables liées)",
@@ -149,10 +152,12 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
             title = { Text("Nouveau champ") },
             text = {
                 Column {
-                    OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true, label = { Text("Libellé (ex. Puissance)") })
+                    OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true, label = { Text("Libellé (ex. Puissance)") },
+                    trailingIcon = { CopyIconButton(label) })
                     Spacer(Modifier.height(8.dp))
                     ExposedDropdownMenuBox(expanded = typeOpen, onExpandedChange = { typeOpen = it }) {
-                        OutlinedTextField(value = type.label, onValueChange = {}, readOnly = true, label = { Text("Type") }, modifier = Modifier.menuAnchor())
+                        OutlinedTextField(value = type.label, onValueChange = {}, readOnly = true, label = { Text("Type") }, modifier = Modifier.menuAnchor(),
+                    trailingIcon = { CopyIconButton(type.label) })
                         ExposedDropdownMenu(expanded = typeOpen, onDismissRequest = { typeOpen = false }) {
                             FieldType.entries.forEach { t ->
                                 DropdownMenuItem(text = { Text(t.label) }, onClick = { type = t; typeOpen = false })
@@ -176,7 +181,7 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                                     value = candidates.firstOrNull { it.id == lookupSrc }?.label ?: "Choisir le champ de recherche…",
                                     onValueChange = {}, readOnly = true, singleLine = true,
                                     label = { Text("Champ source") }, modifier = Modifier.menuAnchor(),
-                                )
+                    trailingIcon = { CopyIconButton(candidates.firstOrNull { it.id == lookupSrc }?.label ?: "Choisir le champ de recherche…") })
                                 ExposedDropdownMenu(expanded = lookupOpen, onDismissRequest = { lookupOpen = false }) {
                                     candidates.forEach { f ->
                                         DropdownMenuItem(text = { Text(f.label + if (f.type != FieldType.TEXT) " (${f.type.label})" else "") }, onClick = { lookupSrc = f.id; lookupOpen = false })
@@ -205,7 +210,7 @@ private fun FieldRow(table: TableDef, field: FieldDef, onChanged: () -> Unit) {
             value = field.label,
             onValueChange = { BaseSchema.updateField(context, table.id, field.id, label = it); onChanged() },
             modifier = Modifier.weight(1f), singleLine = true, label = { Text(if (field.key) "Champ clé" else "Champ") },
-        )
+                    trailingIcon = { CopyIconButton(field.label) })
         Spacer(Modifier.width(6.dp))
         Box {
             OutlinedButton(onClick = { typeOpen = true }) { Text(field.type.label) }

@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.ric.scantoutv5.CopyIconButton
 
 /** Base locale : navigation entre les tables du modèle, édition des lignes, import. */
 @Composable
@@ -102,7 +103,7 @@ fun BaseScreen(onClose: () -> Unit) {
             value = query, onValueChange = { query = it },
             label = { Text("Rechercher dans la table…") },
             singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        )
+                    trailingIcon = { CopyIconButton(query) })
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             items(filtered, key = { it.id }) { row ->
                 val cols = table?.fields ?: emptyList()
@@ -206,7 +207,7 @@ fun BaseScreen(onClose: () -> Unit) {
                             label = { Text(f.label + if (f.key) " (clé)" else "") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        )
+                    trailingIcon = { CopyIconButton((draft[f.id] ?: "").replace('\n', ' ')) })
                     }
                 }
             },
