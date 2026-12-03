@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.clip
@@ -32,6 +33,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.List
@@ -1683,6 +1685,10 @@ fun CapturesScreen(onBack: () -> Unit) {
                     Icon(Icons.Default.Folder, contentDescription = "Actions sur la sélection",
                         tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                IconButton(onClick = { confirmDelete = true }) {
+                    Icon(Icons.Default.Delete, contentDescription = "Supprimer la sélection",
+                        tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 IconButton(onClick = { selectionMode = false; clearSelection() }) {
                     Icon(Icons.Default.Close, contentDescription = "Quitter la sélection")
                 }
@@ -2127,7 +2133,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                 TextButton(onClick = {
                     captures.filter { it.absolutePath in checked }.forEach {
                         GroupsStore.removePageEverywhere(context, it.name)
-                        SuggestIndex.removeCapture(context, it.name)
+                        OcrSelectionStore.remove(context, it.name)
                         it.delete()
                     }
                     topSelectedGroups().forEach { g -> groupAllPageNames(g).forEach { n -> SuggestIndex.removeCapture(context, n) } }
@@ -2262,25 +2268,18 @@ fun CapturesScreen(onBack: () -> Unit) {
     }
 
     if (!importNewGroup) importPending?.let { imported ->
-        AlertDialog(
-            onDismissRequest = { importPending = null },
-            title = { Text("Ajouter à un groupe ?") },
-            text = {
-                Column {
-                    TextButton(onClick = { importPending = null }) { Text("Aucun groupe") }
-                    groups.forEach { g ->
-                        TextButton(onClick = {
-                            GroupsStore.addPage(context, g.id, imported.name)
-                            refreshGroups()
-                            importPending = null
-                        }) { Text("📁 ${g.name}") }
-                    }
+        ImportTargetDialog(
+            groups = groups,
+            activeId = activeGroupId,
+            onPick = { targetId ->
+                if (targetId != null) {
+                    GroupsStore.addPage(context, targetId, imported.name)
+                    refreshGroups()
                 }
+                importPending = null
             },
-            confirmButton = {
-                TextButton(onClick = { createAtRoot = false; importNewGroup = true }) { Text("Nouveau groupe…") }
-            },
-            dismissButton = { TextButton(onClick = { importPending = null }) { Text("Fermer") } }
+            onDismiss = { importPending = null },
+            onNewGroup = { createAtRoot = false; importNewGroup = true },
         )
     }
 
@@ -2370,6 +2369,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     var shareDetailDialog by remember { mutableStateOf(false) }
     var renameDialog by remember { mutableStateOf(false) }
     var reanalyzeConfirm by remember { mutableStateOf(false) }
+    var deleteConfirm by remember { mutableStateOf(false) }
 
     fun normPp(s: String) = s.filter { !it.isWhitespace() }.uppercase()
     // Réinjecte les caractères PP-OCR dans la trame ML Kit (espaces/séparateurs conservés).
@@ -2605,6 +2605,9 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             IconButton(onClick = { renameDialog = true }) {
                 Icon(Icons.Default.Edit, contentDescription = "Renommer")
             }
+            IconButton(onClick = { deleteConfirm = true }) {
+                Icon(Icons.Default.Delete, contentDescription = "Supprimer la capture", tint = MaterialTheme.colorScheme.error)
+            }
         }
 
         val curBitmap = bitmap
@@ -2825,6 +2828,23 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             dismissButton = { TextButton(onClick = { reanalyzeConfirm = false }) { Text("Annuler") } }
         )
     }
+    if (deleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { deleteConfirm = false },
+            title = { Text("Supprimer cette capture ?") },
+            text = { Text(file.name, maxLines = 1) },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteConfirm = false
+                    GroupsStore.removePageEverywhere(context, file.name)
+                    OcrSelectionStore.remove(context, file.name)
+                    file.delete()
+                    onBack()
+                }) { Text("Supprimer", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("Annuler") } }
+        )
+    }
     if (renameDialog) {
         // Suggestions = textes OCR validés de TOUTES les captures du groupe du fichier, sinon du fichier seul
         val groupForFile = GroupsStore.groupsOf(context, file.name).firstOrNull()
@@ -2889,5 +2909,105 @@ private fun GroupCoverDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } }
+    )
+}
+
+/** Sélecteur de groupe pour l'import d'une capture : navigation par fil d'Ariane,
+ *  recherche plate, groupe actif proposé par défaut. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ImportTargetDialog(
+    groups: List<CaptureGroup>,
+    activeId: String?,
+    onPick: (String?) -> Unit,
+    onDismiss: () -> Unit,
+    onNewGroup: () -> Unit,
+) {
+    fun pathTo(id: String?): List<CaptureGroup> {
+        val byId = groups.associateBy { it.id }
+        val path = mutableListOf<CaptureGroup>()
+        var cur = id?.let { byId[it] }
+        var guard = 0
+        while (cur != null && guard++ < 100) { path.add(0, cur); cur = cur.parentId?.let { byId[it] } }
+        return path
+    }
+    var path by remember { mutableStateOf(pathTo(activeId)) }
+    var query by remember { mutableStateOf("") }
+    val currentId = path.lastOrNull()?.id
+    val children = remember(groups, currentId) { groups.filter { it.parentId == currentId }.sortedBy { it.name.lowercase() } }
+    val results = if (query.isBlank()) null else
+        groups.filter { it.name.contains(query.trim(), ignoreCase = true) }.sortedBy { it.name.lowercase() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ajouter à un groupe ?") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                // Fil d'Ariane : Racine › … segments cliquables
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = { path = emptyList() }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                        Text("Racine", maxLines = 1)
+                    }
+                    path.forEachIndexed { i, g ->
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                        TextButton(onClick = { path = path.take(i + 1) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                            Text(g.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    placeholder = { Text("Rechercher un groupe…") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val list = results ?: children
+                LazyColumn(Modifier.fillMaxWidth().height(280.dp)) {
+                    items(list, key = { it.id }) { g ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                if (results != null) onPick(g.id) else path = path + g
+                            }.padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Text(g.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (results == null) {
+                                Icon(Icons.Default.ChevronRight, contentDescription = "Ouvrir")
+                            } else {
+                                TextButton(onClick = { onPick(g.id) }) { Text("Choisir") }
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                    if (list.isEmpty()) {
+                        item {
+                            Text(
+                                if (results != null) "Aucun groupe ne correspond" else "Aucun sous-groupe ici",
+                                modifier = Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                TextButton(onClick = onNewGroup) { Text("Nouveau groupe…") }
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = { onPick(null) }, enabled = true) { Text("Aucun groupe") }
+                TextButton(onClick = { onPick(currentId) }, enabled = currentId != null) {
+                    Text(if (currentId == null) "Choisir ici" else "Ajouter ici")
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Fermer") } }
     )
 }
