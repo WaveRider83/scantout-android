@@ -99,8 +99,11 @@ fun GroupEditScreen(groupId: String, onClose: () -> Unit) {
         val descendantTexts = remember(subtree) {
             subtree.mapNotNull { p -> OcrSelectionStore.loadText(context, p)?.takeIf { it.isNotBlank() } }
         }
+        val generic = Regex("""(?i)^(scan|img|pxl|photo|screenshot|capture|image|dsc)[-_ ]?\d+.*""")
         val captureNames = remember(subtree) {
-            (captures.map { it.nameWithoutExtension } + subtree.map { it.substringBeforeLast('.') }).distinct()
+            (captures.map { it.nameWithoutExtension } + subtree.map { it.substringBeforeLast('.') })
+                .map { it.trim() }.filter { it.length >= 4 && !generic.matches(it) }
+                .distinct()
         }
         val nameSuggestionsInner = remember(reload, validated.size, descendantTexts.size) {
             val toks = (validated.map { it.second } + descendantTexts).flatMap { t ->
@@ -109,9 +112,12 @@ fun GroupEditScreen(groupId: String, onClose: () -> Unit) {
             }
             toks.filter { it.length in 5..20 && it.any { c -> c.isLetter() } && it.any { c -> c.isDigit() } }
                 .groupingBy { it.uppercase() }.eachCount().entries
-                .sortedByDescending { it.value }.map { it.key }.take(15)
+                .sortedByDescending { it.value }.map { it.key }
         }
-        val allSuggestions = (nameSuggestionsInner + captureNames).distinct().take(30)
+        // essentiel d'abord : jetons type SN (lettres+chiffres) triés par fréquence, puis le reste
+        val snLike = { t: String -> t.any { it.isLetter() } && t.any { it.isDigit() } }
+        val allSuggestions = ((nameSuggestionsInner.filter(snLike)) + (nameSuggestionsInner.filterNot(snLike)) + captureNames)
+            .distinct()
         var batchRunning by remember { mutableStateOf(false) }
         var batchMode by remember { mutableStateOf("all") }
         var bannerDismissed by remember(reload) { mutableStateOf(false) }

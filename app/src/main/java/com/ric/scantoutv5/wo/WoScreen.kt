@@ -119,7 +119,7 @@ private fun ocrTokensOfText(text: String): List<String> {
     return rx.findAll(text).map { it.value.trim('-', '_', '.', '/') }
         .filter { it.length in 5..25 }
         .distinctBy { it.uppercase() }
-        .take(30)
+
         .toList()
 }
 
@@ -136,7 +136,7 @@ private fun Field(
     baseChoices: List<String> = emptyList(),
 ) {
     val menuItems = remember(ocrChoices, baseChoices, suggestions) {
-        (ocrChoices + baseChoices + suggestions).filter { it.isNotBlank() }.distinct().take(25)
+        (ocrChoices + baseChoices + suggestions).filter { it.isNotBlank() }.distinct()
     }
     Column(modifier) {
         OutlinedTextField(
@@ -196,7 +196,7 @@ private fun fieldSuggestions(
         .sortedWith(compareByDescending<Pair<WoClient, String>> { bias(it.first) }.thenBy { it.second.length })
         .map { it.second }
         .distinct()
-        .take(15)
+
         .toList()
 }
 
@@ -237,13 +237,12 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     val snCandidates = remember(ocrTokens) {
         ocrTokens.filter { t -> t.any { it.isDigit() } && t.any { it.isLetter() } }
             .sortedByDescending { it.length }
-            .take(12)
     }
     val modeleCandidates = remember(ocrTokens) {
-        ocrTokens.filter { it.any { c -> c.isLetter() } }.take(12)
+        ocrTokens.filter { it.any { c -> c.isLetter() } }
     }
     val ocrDates = remember(ocrTokens) {
-        ocrTokens.filter { it.matches(Regex("""\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}""")) }.distinct().take(12)
+        ocrTokens.filter { it.matches(Regex("""\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}""")) }.distinct()
     }
     val ocrDateChoices = if (ocrDates.isNotEmpty()) ocrDates else ocrTokens
 
@@ -681,11 +680,11 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
             if (t != null && fid != null) BaseTable.all(context, t.id).mapNotNull { it.values[fid]?.trim() }.filter { it.isNotBlank() }.distinct() else emptyList()
         } else emptyList()
         if (fromBase.isNotEmpty()) {
-            out += fromBase.filter { q.length < 2 || it.contains(q, ignoreCase = true) }.sorted().take(8)
+            out += fromBase.filter { q.length < 2 || it.contains(q, ignoreCase = true) }.sorted()
         }
         if (isBaseKeyField(src) || src == "sn") out += sug("sn", q)
-        if (src.startsWith("ocr_") && q.isNotBlank()) out += ocrTokens.filter { it.contains(q, ignoreCase = true) }.take(8)
-        return out.distinct().take(12)
+        if (src.startsWith("ocr_") && q.isNotBlank()) out += ocrTokens.filter { it.contains(q, ignoreCase = true) }
+        return out.distinct()
     }
 
     fun signaturePngBytes(): ByteArray? =
