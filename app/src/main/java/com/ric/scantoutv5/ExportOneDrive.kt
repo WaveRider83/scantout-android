@@ -90,7 +90,7 @@ object ExportOneDrive {
     }
 
     /** Arbre des groupes (DFS depuis la racine) avec captures validées par groupe. */
-    private data class GroupExport(val path: String, val captures: List<File>)
+    private data class GroupExport(val path: String, val captures: List<File>, val notes: String? = null)
 
     private fun validatedGroups(context: Context): List<GroupExport> {
         val groups = GroupsStore.list(context)
@@ -104,7 +104,8 @@ object ExportOneDrive {
                     .filter { file -> OcrSelectionStore.loadText(context, file) != null }
                     .map { File(scans, it) }
                     .filter { it.isFile }
-                if (caps.isNotEmpty()) out += GroupExport(path, caps)
+                val notes = g.notes.trim().takeIf { it.isNotBlank() }
+                if (caps.isNotEmpty()) out += GroupExport(path, caps, notes)
                 walk(g.id, path)
             }
         }
@@ -224,6 +225,35 @@ object ExportOneDrive {
             canvas!!.drawRect(margin, y, margin + 160f, y + 1.6f, rulePaint); y += 14f
             val count = "${g.captures.size} capture(s) validée(s)"
             canvas!!.drawText(count, margin, y, subPaint); y += 10f
+            g.notes?.let { notes ->
+                // encadré notes du groupe (même esprit que la fiche de partage)
+                val notesPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9.5f; color = Color.rgb(70, 76, 92) }
+                fun wrapNotes(text: String, maxWidth: Float): List<String> {
+                    val out = mutableListOf<String>()
+                    for (raw in text.lines()) {
+                        var line = raw.trim()
+                        if (line.isEmpty()) { out.add(""); continue }
+                        while (line.isNotEmpty()) {
+                            var count = notesPaint.breakText(line, true, maxWidth, null)
+                            if (count <= 0) count = line.length
+                            if (count < line.length) { val sp = line.lastIndexOf(' ', count); if (sp > 0) count = sp }
+                            out.add(line.substring(0, count).trim())
+                            line = line.substring(count).trimStart()
+                        }
+                    }
+                    return out
+                }
+                val lines = wrapNotes(notes, pageW - 2 * margin - 20f)
+                val boxH = lines.size * 13f + 14f
+                ensure(boxH + 4f)
+                val boxTop = y
+                canvas!!.drawRoundRect(android.graphics.RectF(margin, boxTop, pageW - margin, boxTop + boxH), 6f, 6f,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(242, 244, 248) })
+                canvas!!.drawRect(margin, boxTop + 4f, margin + 3f, boxTop + boxH - 4f, rulePaint)
+                var ny = boxTop + 15f
+                for (line in lines) { canvas!!.drawText(line, margin + 10f, ny, notesPaint); ny += 13f }
+                y = boxTop + boxH + 8f
+            }
 
             var col = 0; var rowTop = y
             for (file in g.captures) {
