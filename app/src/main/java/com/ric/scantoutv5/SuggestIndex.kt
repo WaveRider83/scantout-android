@@ -117,7 +117,7 @@ object SuggestIndex {
     // ---------- lecture ----------
 
     /** Suggestions classées par fréquence d'apparition (noms de groupes cités d'abord). */
-    fun suggest(context: Context, limit: Int = 14): List<String> {
+    fun suggest(context: Context, limit: Int = Int.MAX_VALUE): List<String> {
         var (groups, captures, valid) = load(context)
         if (!valid) {
             rebuildAll(context)

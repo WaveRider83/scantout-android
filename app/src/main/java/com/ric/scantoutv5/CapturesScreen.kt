@@ -134,24 +134,18 @@ private fun sanitizeFileName(raw: String): String {
 
 private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 
-/** Suggestions courtes type numéro de série : jetons alphanumériques 5-20 car. avec lettres ET chiffres. Triés chronologiquement (le 1er fichier porte les premières suggestions). */
-private fun shareSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList()): List<String> {
-    // index persistant (groupes + OCR) ; les fichiers passés en argument boostent la fraîcheur
-    val base = SuggestIndex.suggest(context, 60)
-    val own = files.take(25).flatMap { f ->
-        OcrSelectionStore.loadText(context, f.name)?.let { t ->
-            Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]").findAll(t).map { it.value }.toList()
-        } ?: emptyList()
-    }
+/** Suggestions classées par pertinence (fréquence d'apparition, groupes pondérés ×3). */
+private fun shareSuggestions(context: android.content.Context, @Suppress("UNUSED_PARAMETER") files: List<File>, groupIds: List<String> = emptyList()): List<String> {
+    // index persistant (groupes + OCR) : tout est déjà agrégé, pas de relecture des fichiers
+    val base = SuggestIndex.suggest(context)
     val direct = GroupsStore.list(context).filter { it.id in groupIds }.flatMap { g ->
         listOf(g.name.trim()) + g.notes.lines().map { it.trim() }.filter { it.isNotBlank() }.map { it.take(60) }
     }
     val seen = LinkedHashSet<String>()
-    return (direct + own + base)
+    return (direct + base)
         .map { it.trim() }
         .filter { it.isNotBlank() }
         .filter { seen.add(it.uppercase()) }
-        .take(20)
         .toList()
 }
 
@@ -499,7 +493,7 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
     val allSuggestions = remember(files, groupIds) { shareSuggestions(context, files, groupIds) }
     var asPdf by remember { mutableStateOf<Boolean?>(null) }
     var name by remember(files) { mutableStateOf(allSuggestions.firstOrNull() ?: "captures_ocr") }
-    val suggestions = allSuggestions.filter { name.length < 3 || it.contains(name.trim(), ignoreCase = true) }.take(20)
+    val suggestions = allSuggestions
     val step = asPdf
     if (step == null) {
         AlertDialog(
@@ -949,7 +943,7 @@ private fun SuggestNameDialog(
                         Text("Créer à la racine (sinon dans « $parentName »)", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                                    SuggestionChips(suggestions.distinct().take(20), onPick = { name = it }, modifier = Modifier.fillMaxWidth())
+                                    SuggestionChips(suggestions.distinct(), onPick = { name = it }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = { TextButton(onClick = { onConfirm(name.trim().ifBlank { initial }) }) { Text(confirmLabel) } },
@@ -2568,7 +2562,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     val ambiguousTokens = remember(editedText) {
         Regex("[A-Za-z0-9]{4,}").findAll(editedText).map { it.value }
             .filter { t -> t.any { it.isDigit() } && (t.contains('O') || t.contains('0') || t.contains('o')) }
-            .distinct().take(8).toList()
+            .distinct().toList()
     }
 
 
