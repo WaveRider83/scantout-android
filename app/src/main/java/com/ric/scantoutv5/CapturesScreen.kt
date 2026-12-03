@@ -1,6 +1,9 @@
 package com.ric.scantoutv5
 
 import android.graphics.BitmapFactory
+import android.content.ClipData
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -29,6 +32,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Description
@@ -59,6 +63,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.ClearAll
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Highlight
@@ -129,24 +134,18 @@ private fun sanitizeFileName(raw: String): String {
 
 private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 
-/** Suggestions courtes type numéro de série : jetons alphanumériques 5-20 car. avec lettres ET chiffres. Triés chronologiquement (le 1er fichier porte les premières suggestions). */
-private fun shareSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList()): List<String> {
-    // index persistant (groupes + OCR) ; les fichiers passés en argument boostent la fraîcheur
-    val base = SuggestIndex.suggest(context, 40)
-    val own = files.take(10).flatMap { f ->
-        OcrSelectionStore.loadText(context, f.name)?.let { t ->
-            Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]").findAll(t).map { it.value }.toList()
-        } ?: emptyList()
-    }
+/** Suggestions classées par pertinence (fréquence d'apparition, groupes pondérés ×3). */
+private fun shareSuggestions(context: android.content.Context, @Suppress("UNUSED_PARAMETER") files: List<File>, groupIds: List<String> = emptyList()): List<String> {
+    // index persistant (groupes + OCR) : tout est déjà agrégé, pas de relecture des fichiers
+    val base = SuggestIndex.suggest(context)
     val direct = GroupsStore.list(context).filter { it.id in groupIds }.flatMap { g ->
         listOf(g.name.trim()) + g.notes.lines().map { it.trim() }.filter { it.isNotBlank() }.map { it.take(60) }
     }
     val seen = LinkedHashSet<String>()
-    return (direct + own + base)
+    return (direct + base)
         .map { it.trim() }
         .filter { it.isNotBlank() }
         .filter { seen.add(it.uppercase()) }
-        .take(14)
         .toList()
 }
 
@@ -344,11 +343,37 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     doc.close()
     out
 }.getOrNull()
+/** Un PDF par groupe (ou par section) quand il y a plusieurs groupes. */
+private fun buildPerGroupPdfs(context: android.content.Context, sections: List<ShareSection>): List<Pair<String, File>> =
+    sections.mapNotNull { sec ->
+        if (sec.files.isEmpty() && sec.title == null) return@mapNotNull null
+        val safe = sanitizeFileName((sec.title ?: "fiche").replace('/', '_'))
+        val pdf = buildSharePdf(context, sec.files, safe, listOf(sec))
+        if (pdf != null) safe + ".pdf" to pdf else null
+    }
+
 private fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
     val plainText = if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files)
     val safe = sanitizeFileName(baseName)
     if (asPdf) {
+        if (sections != null && sections.size > 1) {
+            val perGroup = buildPerGroupPdfs(context, sections)
+            if (perGroup.isNotEmpty()) {
+                val uris = ArrayList(perGroup.map { FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", it.second) })
+                val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "application/pdf"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
+                    clipData = android.content.ClipData.newUri(context.contentResolver, "fiches", uris.first()).apply {
+                        uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) }
+                    }
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "Partager ${uris.size} PDF (un par groupe)"))
+                return
+            }
+        }
         val pdfFile = buildSharePdf(context, files, safe, sections)
         if (pdfFile != null) {
             val pdfUri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", pdfFile)
@@ -398,14 +423,9 @@ private fun RenameCaptureDialog(file: File, suggestions: List<String>, onDismiss
         title = { Text("Renommer la capture") },
         text = {
             Column {
-                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") })
-                if (suggestions.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("Suggestions :", style = MaterialTheme.typography.labelMedium)
-                    suggestions.forEach { s ->
-                        TextButton(onClick = { name = s }) { Text(s, maxLines = 1) }
-                    }
-                }
+                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
+                    trailingIcon = { CopyIconButton(name) })
+                                    SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
@@ -447,8 +467,14 @@ private fun saveToPhone(context: android.content.Context, files: List<File>, asP
         }
     }.getOrDefault(false)
     return if (asPdf) {
-        val pdf = buildSharePdf(context, files, safe, sections) ?: return false
-        putFile("$safe.pdf", "application/pdf", pdf)
+        if (sections != null && sections.size > 1) {
+            val perGroup = buildPerGroupPdfs(context, sections)
+            if (perGroup.isEmpty()) return false
+            perGroup.all { (name, pdf) -> putFile(name, "application/pdf", pdf) }
+        } else {
+            val pdf = buildSharePdf(context, files, safe, sections) ?: return false
+            putFile("$safe.pdf", "application/pdf", pdf)
+        }
     } else {
         files.indices.all { i ->
             val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
@@ -467,7 +493,7 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
     val allSuggestions = remember(files, groupIds) { shareSuggestions(context, files, groupIds) }
     var asPdf by remember { mutableStateOf<Boolean?>(null) }
     var name by remember(files) { mutableStateOf(allSuggestions.firstOrNull() ?: "captures_ocr") }
-    val suggestions = allSuggestions.filter { name.length < 3 || it.contains(name.trim(), ignoreCase = true) }.take(12)
+    val suggestions = allSuggestions
     val step = asPdf
     if (step == null) {
         AlertDialog(
@@ -488,14 +514,9 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
         title = { Text("Nom du fichier") },
         text = {
             Column {
-                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") })
-                if (suggestions.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("Suggestions :", style = MaterialTheme.typography.labelMedium)
-                    suggestions.forEach { s ->
-                        TextButton(onClick = { name = s }) { Text(s, maxLines = 1) }
-                    }
-                }
+                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
+                    trailingIcon = { CopyIconButton(name) })
+                                    SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
@@ -658,8 +679,8 @@ private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, round
     }
 }
 
-private fun Modifier.tapOrLongPress(onTap: () -> Unit, onLongPress: () -> Unit): Modifier =
-    this.pointerInput(Unit) { detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress() }) }
+private fun Modifier.tapOrLongPress(onTap: () -> Unit, onLongPress: () -> Unit, onDoubleTap: (() -> Unit)? = null): Modifier =
+    this.pointerInput(Unit) { detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress() }, onDoubleTap = { onDoubleTap?.invoke() }) }
 
 // onDrag reçoit la position LOCALE du doigt (le parent convertit en coordonnées racine)
 private fun Modifier.dragHandleGesture(onHold: () -> Unit): Modifier =
@@ -734,11 +755,12 @@ private fun ExpandChevron(expanded: Boolean, onClick: (() -> Unit)? = null) {
 }
 
 @Composable
-private fun CameraToggle(isActive: Boolean, onActivate: () -> Unit, modifier: Modifier = Modifier) {
-    IconButton(onClick = onActivate, modifier = modifier.size(36.dp).background(Color(0xB3000000), androidx.compose.foundation.shape.CircleShape)) {
-        Icon(Icons.Default.PhotoCamera,
-            contentDescription = if (isActive) "Groupe de capture actif" else "Définir comme groupe de capture",
-            tint = if (isActive) Color(0xFFFFD54F) else Color.White,
+private fun FicheGroupButton(onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    IconButton(onClick = onOpen,
+        modifier = modifier.size(36.dp).background(Color(0xB3000000), androidx.compose.foundation.shape.CircleShape)) {
+        Icon(Icons.Default.Description,
+            contentDescription = "Ouvrir la fiche du groupe",
+            tint = Color(0xFFE8F4FF),
             modifier = Modifier.size(20.dp))
     }
 }
@@ -753,14 +775,15 @@ private fun GroupGridItem(group: CaptureGroup, selectionMode: Boolean, isChecked
                           dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1) {
     Column(horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.alpha(if (dragging) 0.35f else 1f)) {
-        Box {
+        Box(Modifier.then(if (isActive || isChecked) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier)) {
             GroupThumb(group, Modifier.fillMaxWidth().aspectRatio(1f).tapOrLongPress(
-            onTap = { if (selectionMode) onToggle() else onOpen() },
-            onLongPress = onLongPress), showBadge = !selectionMode, subCount = subCount)
+            onTap = { if (selectionMode) onToggle() else onActivate() },
+            onLongPress = onLongPress,
+            onDoubleTap = { if (!selectionMode) onEdit() }), showBadge = !selectionMode, subCount = subCount)
             if (selectionMode) {
                 Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.align(Alignment.TopStart))
             } else {
-                Box(Modifier.align(Alignment.TopStart).padding(2.dp)) { CameraToggle(isActive, onActivate) }
+                Box(Modifier.align(Alignment.TopStart).padding(2.dp)) { FicheGroupButton(onEdit) }
                 Box(Modifier.align(Alignment.TopEnd)) {
                     GroupMenu(onRename = onRename, onCover = onCover, onShare = onShare, onUngroup = onUngroup, onDelete = onDelete, onNewSubgroup = onNewSubgroup, onEdit = { onEdit() })
                 }
@@ -801,10 +824,12 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
         Modifier.weight(1f)
             .alpha(if (dragging) 0.35f else 1f)
             .clipToBounds()
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 0.25f else 0.10f), RoundedCornerShape(12.dp))
+            .then(if (isActive || isChecked) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier)
             .tapOrLongPress(
-            onTap = { if (selectionMode) onToggle() else onOpen() },
-            onLongPress = onLongPress)
+            onTap = { if (selectionMode) onToggle() else onActivate() },
+            onLongPress = onLongPress,
+            onDoubleTap = { if (!selectionMode) onEdit() })
             .padding(vertical = 3.dp, horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -821,10 +846,9 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (selectionMode) DragHandleIcon(onDragStart)
-        if (!selectionMode) IconButton(onClick = onActivate, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Default.PhotoCamera, contentDescription = if (isActive) "Groupe de capture actif" else "Définir comme groupe de capture",
-                tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.size(20.dp))
+        if (!selectionMode) IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Default.Description, contentDescription = "Ouvrir la fiche du groupe",
+                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
         }
         ExpandChevron(expanded, onOpen)
         if (!selectionMode) {
@@ -846,11 +870,12 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
         TreeGuides(depth)
         Card(
         modifier = Modifier.weight(1f).alpha(if (dragging) 0.35f else 1f).tapOrLongPress(
-            onTap = { if (selectionMode) onToggle() else onOpen() },
-            onLongPress = onLongPress),
+            onTap = { if (selectionMode) onToggle() else onActivate() },
+            onLongPress = onLongPress,
+            onDoubleTap = { if (!selectionMode) onEdit() }),
         shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+        border = androidx.compose.foundation.BorderStroke(if (isActive || isChecked) 2.5.dp else 1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 1f else 0.35f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 0.22f else 0.08f))
     ) {
         Column {
             Box {
@@ -859,7 +884,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                     Checkbox(checked = isChecked, onCheckedChange = { onToggle() },
                         modifier = Modifier.align(Alignment.TopStart).padding(4.dp))
                 } else {
-                    Box(Modifier.align(Alignment.TopStart).padding(6.dp)) { CameraToggle(isActive, onActivate) }
+                    Box(Modifier.align(Alignment.TopStart).padding(6.dp)) { FicheGroupButton(onEdit) }
                     Box(Modifier.align(Alignment.TopEnd)) {
                         GroupMenu(onRename = onRename, onCover = onCover, onShare = onShare, onUngroup = onUngroup, onDelete = onDelete, onNewSubgroup = onNewSubgroup, onEdit = { onEdit() })
                     }
@@ -905,8 +930,8 @@ private fun SuggestNameDialog(
                     onValueChange = { name = it },
                     singleLine = true,
                     label = { Text("Nom du groupe") },
-                    placeholder = { Text("ex. Devis Dupont") }
-                )
+                    placeholder = { Text("ex. Devis Dupont") },
+                    trailingIcon = { CopyIconButton(name) })
                 if (parentName != null) {
                     Spacer(Modifier.height(4.dp))
                     Row(
@@ -918,14 +943,7 @@ private fun SuggestNameDialog(
                         Text("Créer à la racine (sinon dans « $parentName »)", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                if (suggestions.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        suggestions.distinct().take(12).forEach { s ->
-                            AssistChip(onClick = { name = s }, label = { Text(s.take(40), maxLines = 1) })
-                        }
-                    }
-                }
+                                    SuggestionChips(suggestions.distinct(), onPick = { name = it }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = { TextButton(onClick = { onConfirm(name.trim().ifBlank { initial }) }) { Text(confirmLabel) } },
@@ -987,6 +1005,34 @@ fun CapturesScreen(onBack: () -> Unit) {
     var newGroupFromPicker by remember { mutableStateOf(false) }
     var pickerParentId by remember { mutableStateOf<String?>(null) }
     val activeGroupForCreate = groups.firstOrNull { it.id == activeGroupId }
+
+    // --- Sauvegarde OneDrive (export complet, déclenché manuellement) ---
+    val exportScope = rememberCoroutineScope()
+    var exportInFlight by remember { mutableStateOf(false) }
+    fun runOneDriveExport() {
+        if (exportInFlight) return
+        exportInFlight = true
+        exportScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val res = ExportOneDrive.export(context)
+            val msg = when (res) {
+                is ExportOneDrive.Result.Ok -> "Sauvegarde OneDrive ✓ — ${res.filesCopied} fichier(s), ${res.groups} groupe(s), ${res.validated} validée(s)"
+                is ExportOneDrive.Result.Error -> "Échec sauvegarde : ${res.message}"
+                ExportOneDrive.Result.NeedFolder -> "Dossier OneDrive non configuré"
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                exportInFlight = false
+                toast(context, msg)
+            }
+        }
+    }
+    val oneDrivePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            ExportOneDrive.persistTreePermission(context, uri)
+            runOneDriveExport()
+        }
+    }
     fun refreshGroups() {
         groups = GroupsStore.list(context)
         val ids = groups.map { it.id }.toSet()
@@ -1548,6 +1594,13 @@ fun CapturesScreen(onBack: () -> Unit) {
                     Icon(Icons.Default.CreateNewFolder, contentDescription = "Nouveau groupe",
                         tint = MaterialTheme.colorScheme.primary)
                 }
+                IconButton(onClick = {
+                    if (exportInFlight) return@IconButton
+                    if (Settings.oneDriveTreeUri(context) != null) runOneDriveExport() else oneDrivePicker.launch(null)
+                }) {
+                    Icon(Icons.Default.CloudUpload, contentDescription = "Sauvegarde OneDrive",
+                        tint = if (exportInFlight) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+                }
                 var viewMenuOpen by remember { mutableStateOf(false) }
                 Box {
                     IconButton(onClick = { viewMenuOpen = true }) {
@@ -1577,6 +1630,11 @@ fun CapturesScreen(onBack: () -> Unit) {
                                 onClick = { viewMode = mode; viewMenuOpen = false }
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text("Dossier OneDrive…") },
+                            leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) },
+                            onClick = { viewMenuOpen = false; oneDrivePicker.launch(null) }
+                        )
                     }
                 }
                 IconButton(onClick = { selectionMode = true }) {
@@ -1758,6 +1816,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                             .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
                             .alpha(if (dragFile == file.name) 0.35f else 1f)
                             .dropHighlight(dragOverPage == file.name, radius = 10f)
+                            .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(10.dp)) else Modifier)
                             .then(if (depth > 0) Modifier.padding(start = (depth * 18).dp) else Modifier)) {
                             Box {
                                 if (bmp != null) {
@@ -1842,6 +1901,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                                 .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
                                 .alpha(if (dragFile == file.name) 0.35f else 1f)
                                 .dropHighlight(dragOverPage == file.name, radius = 10f)
+                                .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(10.dp)) else Modifier)
                                 .tapOrLongPress(
                                                 onTap = { if (selectionMode) toggleCheck(file) else selected = file },
                                                 onLongPress = { selectionMode = true; checked = checked + file.absolutePath })
@@ -1923,6 +1983,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                                     .weight(1f)
                                     .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
                                     .dropHighlight(dragOverPage == file.name, radius = 10f)
+                                    .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(10.dp)) else Modifier)
                                     .tapOrLongPress(
                                         onTap = { if (selectionMode) toggleCheck(file) else selected = file },
                                         onLongPress = { selectionMode = true; checked = checked + file.absolutePath })
@@ -2004,6 +2065,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                                 .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
                                 .alpha(if (dragFile == file.name) 0.35f else 1f)
                                 .dropHighlight(dragOverPage == file.name, radius = 12f)
+                                .then(if (isChecked) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier)
                                 .tapOrLongPress(
                                                 onTap = { if (selectionMode) toggleCheck(file) else selected = file },
                                                 onLongPress = { selectionMode = true; checked = checked + file.absolutePath })
@@ -2283,8 +2345,9 @@ fun CapturesScreen(onBack: () -> Unit) {
 
 
 @Composable
-private fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> Unit = {}) {
+internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> Unit = {}) {
     val context = LocalContext.current
+    androidx.activity.compose.BackHandler(onBack = onBack)
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
@@ -2499,7 +2562,7 @@ private fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> U
     val ambiguousTokens = remember(editedText) {
         Regex("[A-Za-z0-9]{4,}").findAll(editedText).map { it.value }
             .filter { t -> t.any { it.isDigit() } && (t.contains('O') || t.contains('0') || t.contains('o')) }
-            .distinct().take(8).toList()
+            .distinct().toList()
     }
 
 
@@ -2725,8 +2788,8 @@ private fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> U
             value = editedText,
             onValueChange = { editedText = it },
             modifier = Modifier.fillMaxWidth().height(170.dp).padding(horizontal = 12.dp),
-            label = { Text("Texte (éditable)") }
-        )
+            label = { Text("Texte (éditable)") },
+                    trailingIcon = { CopyIconButton(editedText) })
         if (hlDoubts && editedText.isNotBlank()) {
             val doubt = "0O1lI5S8B2Z6"
             val ann = buildAnnotatedString {
@@ -2790,7 +2853,7 @@ private fun GroupCoverDialog(
         onDismissRequest = onDismiss,
         title = { Text("Image de couverture") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 TextButton(onClick = { onPick(null) }) { Text("La plus ancienne (par défaut)") }
                 Text("Pages du groupe", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
                 @Composable fun grid(files: List<File>) {

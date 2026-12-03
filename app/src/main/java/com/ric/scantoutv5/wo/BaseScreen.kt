@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.ric.scantoutv5.CopyIconButton
 
 /** Base locale : navigation entre les tables du modèle, édition des lignes, import. */
 @Composable
@@ -102,7 +104,7 @@ fun BaseScreen(onClose: () -> Unit) {
             value = query, onValueChange = { query = it },
             label = { Text("Rechercher dans la table…") },
             singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        )
+                    trailingIcon = { CopyIconButton(query) })
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             items(filtered, key = { it.id }) { row ->
                 val cols = table?.fields ?: emptyList()
@@ -197,7 +199,7 @@ fun BaseScreen(onClose: () -> Unit) {
             onDismissRequest = { editingRow = null },
             title = { Text("Modifier la ligne") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     tick // force recomposition
                     t.fields.forEach { f ->
                         OutlinedTextField(
@@ -206,7 +208,7 @@ fun BaseScreen(onClose: () -> Unit) {
                             label = { Text(f.label + if (f.key) " (clé)" else "") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        )
+                    trailingIcon = { CopyIconButton((draft[f.id] ?: "").replace('\n', ' ')) })
                     }
                 }
             },
