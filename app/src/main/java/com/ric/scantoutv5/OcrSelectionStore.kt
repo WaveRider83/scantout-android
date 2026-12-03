@@ -112,6 +112,19 @@ object OcrSelectionStore {
         SuggestIndex.setCaptureText(context, fileName, allTexts(context)[fileName])
     }
 
+    /** Supprime toutes les entrées associées à un fichier (sélection, texte, rotation, recadrage) + l'index. */
+    fun remove(context: Context, fileName: String) {
+        val f = store(context)
+        if (f.exists()) {
+            runCatching {
+                val obj = JSONObject(f.readText())
+                for (suffix in listOf("", "#text", "#rot", "#crop")) obj.remove(fileName + suffix)
+                f.writeText(obj.toString())
+            }
+        }
+        SuggestIndex.removeCapture(context, fileName)
+    }
+
     /** Renomme les clés associées à un fichier (sélection, texte, rotation). */
     /** Texte OCR d'une capture : texte validé (#text) sinon zones sélectionnées. */
     fun textOf(context: Context, fileName: String): String? =
