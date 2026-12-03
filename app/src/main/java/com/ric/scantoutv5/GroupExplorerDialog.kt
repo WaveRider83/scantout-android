@@ -19,6 +19,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,6 +50,8 @@ fun GroupExplorerDialog(
     selectionCount: Int = 0,
 ) {
     var query by remember { mutableStateOf("") }
+    // Repli par défaut : seules les racines sont visibles ; chevron pour déplier un nœud avec enfants
+    var expandedIds by remember { mutableStateOf(emptySet<String>()) }
     val byParent = groups.groupBy { it.parentId }
     val subCounts = groups.groupBy { it.parentId }.mapValues { it.value.size }
     val totals = remember(groups) {
@@ -57,13 +61,13 @@ fun GroupExplorerDialog(
         groups.associate { it.id to total(it) }
     }
     // Liste aplatie en profondeur d'abord, avec profondeur — c'est elle qui garantit que tout est atteignable en scrollant.
-    val flat: List<Pair<CaptureGroup, Int>> = remember(groups) {
+    val flat: List<Pair<CaptureGroup, Int>> = remember(groups, expandedIds) {
         val out = mutableListOf<Pair<CaptureGroup, Int>>()
         fun walk(parentId: String?, depth: Int, guard: Int = 0) {
             if (guard > 32) return
             byParent[parentId].orEmpty().sortedBy { it.name.lowercase() }.forEach { g ->
                 out.add(g to depth)
-                walk(g.id, depth + 1, guard + 1)
+                if (g.id in expandedIds) walk(g.id, depth + 1, guard + 1)
             }
         }
         walk(null, 0)
@@ -73,9 +77,18 @@ fun GroupExplorerDialog(
         out
     }
     val searching = query.isNotBlank()
-    val visible = if (searching)
-        flat.filter { it.first.name.contains(query.trim(), ignoreCase = true) }
-    else flat
+    val visible = if (searching) {
+        val q = query.trim().lowercase()
+        val all = mutableListOf<Pair<CaptureGroup, Int>>()
+        fun walkAll(parentId: String?, depth: Int, guard: Int = 0) {
+            if (guard > 32) return
+            byParent[parentId].orEmpty().sortedBy { it.name.lowercase() }.forEach { g ->
+                all.add(g to depth); walkAll(g.id, depth + 1, guard + 1)
+            }
+        }
+        walkAll(null, 0)
+        all.filter { it.first.name.lowercase().contains(q) }
+    } else flat
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -105,9 +118,10 @@ fun GroupExplorerDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    modifier = Modifier.fillMaxWidth().height(44.dp).padding(bottom = 2.dp),
                     singleLine = true,
-                    placeholder = { Text("Rechercher un groupe…") },
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    placeholder = { Text("Rechercher un groupe…", style = MaterialTheme.typography.bodySmall) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Text("✕") } }
                 )
@@ -153,13 +167,22 @@ fun GroupExplorerDialog(
                         modifier = Modifier.padding(vertical = 16.dp, horizontal = 6.dp)
                     )
                 }
-                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                LazyColumn(Modifier.heightIn(max = 340.dp)) {
                     items(visible, key = { it.first.id }) { (g, depth) ->
                         val subs = subCounts[g.id] ?: 0
+                        val hasKids = (subCounts[g.id] ?: 0) > 0
+                        val isCollapsed = g.id !in expandedIds
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (hasKids && !searching) {
+                                IconButton(onClick = { expandedIds = if (isCollapsed) expandedIds + g.id else expandedIds - g.id }, modifier = Modifier.size(26.dp)) {
+                                    Icon(if (isCollapsed) Icons.Default.KeyboardArrowRight else Icons.Default.KeyboardArrowDown, contentDescription = if (isCollapsed) "Déplier" else "Replier", modifier = Modifier.size(20.dp))
+                                }
+                            } else {
+                                Spacer(Modifier.width(26.dp))
+                            }
                             Row(
                                 Modifier
                                     .weight(1f)
@@ -167,7 +190,7 @@ fun GroupExplorerDialog(
                                         if (pickTarget != null) pickTarget(g.id)
                                         else { onSelectActive(g.id); onDismiss() }
                                     }
-                                    .padding(start = (depth * 20).dp + 2.dp, top = 6.dp, bottom = 6.dp, end = 2.dp),
+                                    .padding(start = (depth * 16).dp + 2.dp, top = 2.dp, bottom = 2.dp, end = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (depth > 0) {

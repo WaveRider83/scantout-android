@@ -52,6 +52,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Arrangement as FlowArrangement
+import com.ric.scantoutv5.CopyIconButton
 
 /** Clés de jetons connues, regroupées par thème. */
 private val TOKEN_GROUPS = listOf(
@@ -197,14 +198,14 @@ fun TokenEditorScreen(
             onDismissRequest = { editing = null },
             title = { Text("Zone §${p.index}") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     OutlinedTextField(
                         value = editValue,
                         onValueChange = { editValue = it },
                         label = { Text("Texte de la zone") },
                         minLines = 3,
                         modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp),
-                    )
+                    trailingIcon = { CopyIconButton(editValue.text) })
                     Spacer(Modifier.height(8.dp))
                     Text("Aperçu", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Surface(
@@ -220,7 +221,7 @@ fun TokenEditorScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    )
+                    trailingIcon = { CopyIconButton(jetonFilter) })
                     val q = jetonFilter.trim().lowercase()
                     fun match(t: String) = q.isBlank() || t.lowercase().contains(q)
                     TOKEN_GROUPS.forEach { (group, keys) ->

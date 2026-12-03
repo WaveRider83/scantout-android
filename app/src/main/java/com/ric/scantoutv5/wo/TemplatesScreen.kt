@@ -66,6 +66,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.graphics.Color
+import com.ric.scantoutv5.CopyIconButton
 
 private fun displayName(ctx: Context, uri: Uri): String {
     val fallback = uri.lastPathSegment?.substringAfterLast('/') ?: "modele.docx"
@@ -264,7 +265,7 @@ private fun TokenMappingEditor(
                 value = filter, onValueChange = { filter = it },
                 label = { Text("Filtrer les jetons") }, singleLine = true,
                 modifier = Modifier.weight(1f),
-            )
+                    trailingIcon = { CopyIconButton(filter) })
             Spacer(Modifier.padding(start = 8.dp))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
@@ -397,7 +398,7 @@ private fun TokenMappingEditor(
                                     value = srcFilter, onValueChange = { srcFilter = it },
                                     singleLine = true, placeholder = { Text("Rechercher une source…") },
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth(),
-                                )
+                    trailingIcon = { CopyIconButton(srcFilter) })
                                 fun match(label: String) = srcFilter.isBlank() || label.contains(srcFilter.trim(), ignoreCase = true)
                                 DropdownMenuItem(text = { Text("— non lié —") }, onClick = {
                                     draft = draft.toMutableMap().apply { this[token] = "" }; expanded = false
@@ -485,7 +486,8 @@ private fun TokenMappingEditor(
                 Column {
                     Text("Créé dans la fiche client/machine — utilisable aussi à l'import et dans les prochains modèles.")
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = newFieldName, onValueChange = { newFieldName = it }, singleLine = true, label = { Text("Nom du champ") })
+                    OutlinedTextField(value = newFieldName, onValueChange = { newFieldName = it }, singleLine = true, label = { Text("Nom du champ") },
+                    trailingIcon = { CopyIconButton(newFieldName) })
                 }
             },
             confirmButton = {
@@ -522,18 +524,21 @@ private fun NewBaseFieldDialog(onDismiss: () -> Unit, onCreated: (tableId: Strin
             Column {
                 ExposedDropdownMenuBox(expanded = tableOpen, onExpandedChange = { tableOpen = it }) {
                     OutlinedTextField(value = tables.find { it.id == tableId }?.label ?: "", onValueChange = {}, readOnly = true,
-                        label = { Text("Table") }, modifier = Modifier.menuAnchor().fillMaxWidth())
+                        label = { Text("Table") }, modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    trailingIcon = { CopyIconButton(tables.find { it.id == tableId }?.label ?: "") })
                     ExposedDropdownMenu(expanded = tableOpen, onDismissRequest = { tableOpen = false }) {
                         tables.forEach { t -> DropdownMenuItem(text = { Text(t.label) }, onClick = { tableId = t.id; tableOpen = false }) }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true,
-                    label = { Text("Libellé du champ") }, modifier = Modifier.fillMaxWidth())
+                    label = { Text("Libellé du champ") }, modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = { CopyIconButton(label) })
                 Spacer(Modifier.height(8.dp))
                 ExposedDropdownMenuBox(expanded = typeOpen, onExpandedChange = { typeOpen = it }) {
                     OutlinedTextField(value = type.label, onValueChange = {}, readOnly = true,
-                        label = { Text("Type") }, modifier = Modifier.menuAnchor().fillMaxWidth())
+                        label = { Text("Type") }, modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    trailingIcon = { CopyIconButton(type.label) })
                     ExposedDropdownMenu(expanded = typeOpen, onDismissRequest = { typeOpen = false }) {
                         FieldType.entries.forEach { t -> DropdownMenuItem(text = { Text(t.label) }, onClick = { type = t; typeOpen = false }) }
                     }

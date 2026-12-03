@@ -42,7 +42,7 @@ object GroupsStore {
                     createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                     pages = o.optJSONArray("pages")?.let { p -> (0 until p.length()).map { p.getString(it) } } ?: emptyList(),
                     cover = o.optString("cover", "").ifBlank { null },
-                    parentId = o.optString("parentId", "").ifBlank { null },
+                    parentId = o.optString("parentId", "").ifBlank { null }?.takeUnless { it == "null" },
                     notes = o.optString("notes", ""),
                     textPage = o.optString("textPage", "").ifBlank { null }
                 )
