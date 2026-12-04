@@ -1206,7 +1206,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             if (modelTok != null) {
                 SectionCard("Formulaire — ${modelTok.name}") {
                     Text(
-                        "Un champ par jeton du modèle. La valeur auto (base / capture / profil) est utilisée tant qu'elle n'est pas modifiée ; ↺ réinitialise.",
+                        "Un champ par jeton du modèle, auto-rempli depuis la base / le scan / le profil (vert = auto, orange = modifié à la main, rouge = à compléter). Touchez une suggestion pour remplacer, ↺ pour revenir à l'auto.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1242,10 +1242,13 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             val isSiren = src == "siren" || src == "siret" || baseField.contains("siren") || baseField.contains("siret")
                             var menuOpen by remember { mutableStateOf(false) }
                             val choices = if (menuOpen) completions(src, value) else emptyList()
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                            val suggestions = remember(src, value) { completions(src, value).filter { it.isNotBlank() && it != value }.distinct().take(3) }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(bottom = if (suggestions.isEmpty()) 8.dp else 0.dp)) {
                                 Column(Modifier.width(104.dp)) {
                                     Text((if (isReq) "* " else "") + label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp, color = if (isReq) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-                                    Text("{{$token}}" + if (overridden) " · modifié" else if (auto.isNotBlank()) " · auto" else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val statusText = if (overridden) "● modifié" else if (auto.isNotBlank()) "● auto-rempli" else "○ à compléter"
+                                    val statusColor = if (overridden) MaterialTheme.colorScheme.tertiary else if (auto.isNotBlank()) androidx.compose.ui.graphics.Color(0xFF2E7D32) else MaterialTheme.colorScheme.error
+                                    Text("{{$token}}  $statusText", style = MaterialTheme.typography.labelSmall, color = statusColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Box(Modifier.weight(1f)) {
                                     OutlinedTextField(
@@ -1321,6 +1324,16 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                                             }
                                         }
                                     }) { Text("Chercher") }
+                                }
+                            }
+                            if (suggestions.isNotEmpty()) {
+                                Row(Modifier.fillMaxWidth().padding(start = 110.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    suggestions.forEach { sugg ->
+                                        androidx.compose.material3.AssistChip(onClick = {
+                                            tokenOverrides = tokenOverrides.toMutableMap().apply { put(token, sugg) }
+                                            if (src == "sn" || isBaseKeyField(src)) sn = sugg
+                                        }, label = { Text(sugg, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                                    }
                                 }
                             }
                         }

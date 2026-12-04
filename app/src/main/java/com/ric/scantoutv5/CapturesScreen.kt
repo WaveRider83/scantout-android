@@ -102,6 +102,7 @@ import androidx.core.content.FileProvider
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.withStyle
@@ -2126,38 +2127,19 @@ fun CapturesScreen(onBack: () -> Unit) {
         }
     }
 
-        // Barre basse : action de création + (en sélection multiple) boutons d'actions
-        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-            if (selectionMode) {
-                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = {
+        // Barre basse : uniquement en sélection multiple — petits boutons d'action
+        if (selectionMode) {
+            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
+                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+                    SmallIconAction(Icons.Default.Description, "Document") {
                         woSource = captures.filter { it.absolutePath in checked }
                             .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
                         docPickerOpen = true
-                    }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
-                        Icon(Icons.Default.Description, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Document (${checked.size + checkedGroups.size})", maxLines = 1)
                     }
-                    OutlinedButton(onClick = {
-                        shareFiles(selectedFiles(), checkedGroups.toList())
-                    }, modifier = Modifier.weight(1f)) { Text("Partager", maxLines = 1) }
-                    OutlinedButton(onClick = { movePicker = true }, modifier = Modifier.weight(1f)) { Text("Déplacer", maxLines = 1) }
-                    IconButton(onClick = { confirmDelete = true }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Supprimer la sélection", tint = MaterialTheme.colorScheme.error)
-                    }
-                }
-            } else {
-                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalButton(onClick = {
-                        woSource = captures.filter { it.absolutePath in checked }
-                            .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
-                        docPickerOpen = true
-                    }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
-                        Icon(Icons.Default.Description, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Créer un document…")
-                    }
+                    SmallIconAction(Icons.Default.Share, "Partager") { shareFiles(selectedFiles(), checkedGroups.toList()) }
+                    SmallIconAction(Icons.Default.Folder, "Déplacer") { movePicker = true }
+                    SmallIconAction(Icons.Default.CreateNewFolder, "Groupe") { newGroupFromPicker = false; pickerParentId = null; createAtRoot = false; showNewGroupFromSel = true }
+                    SmallIconAction(Icons.Default.Delete, "Supprimer", tint = MaterialTheme.colorScheme.error) { confirmDelete = true }
                 }
             }
         }
@@ -3068,4 +3050,16 @@ private fun ImportTargetDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Fermer") } }
     )
+}
+
+
+@Composable
+private fun SmallIconAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: androidx.compose.ui.graphics.Color = androidx.compose.material3.LocalContentColor.current, onClick: () -> Unit) {
+    val c = if (tint == androidx.compose.material3.LocalContentColor.current) MaterialTheme.colorScheme.onSurface else tint
+    androidx.compose.material3.IconButton(onClick = onClick) {
+        androidx.compose.foundation.layout.Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+            Icon(icon, contentDescription = label, tint = c)
+            Text(label, fontSize = 10.sp, color = c, maxLines = 1)
+        }
+    }
 }
