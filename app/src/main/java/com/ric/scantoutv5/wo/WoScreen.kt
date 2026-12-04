@@ -219,7 +219,7 @@ private fun syncScantoutRow(ctx: android.content.Context, p: WoProfile) {
 }
 
 @Composable
-fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
+fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String? = null) {
     val context = LocalContext.current
     var baseClients by remember { mutableStateOf<List<WoClient>>(emptyList()) }
     LaunchedEffect(Unit) {
@@ -350,7 +350,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     var editingTemplateId by remember { mutableStateOf<String?>(null) }
     var ocrSyncTick by remember { mutableStateOf(0) }
     var templateMenuOpen by remember { mutableStateOf(false) }
-    var selectedTemplateId by remember { mutableStateOf<String?>(prefs.getString("default_template_id", null)) }
+    var selectedTemplateId by remember { mutableStateOf<String?>(initialTemplateId ?: prefs.getString("default_template_id", null)) }
     var defaultTemplateId by remember { mutableStateOf(prefs.getString("default_template_id", null)) }
     var templates by remember { mutableStateOf(try { TemplateStore.list(context) } catch (e: Exception) { emptyList() }) }
     fun refreshTemplates() {

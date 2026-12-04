@@ -1369,6 +1369,8 @@ fun CapturesScreen(onBack: () -> Unit) {
     var checkedGroups by remember { mutableStateOf(setOf<String>()) }
     var showWo by remember { mutableStateOf(false) }
     var woSource by remember { mutableStateOf<String?>(null) }
+    var woInitialTemplateId by remember { mutableStateOf<String?>(null) }
+    var docPickerOpen by remember { mutableStateOf(false) }
     fun groupAllPageNames(g: CaptureGroup): List<String> {
         val byParent = groups.groupBy { it.parentId }
         val out = mutableListOf<String>()
@@ -1464,9 +1466,10 @@ fun CapturesScreen(onBack: () -> Unit) {
         com.ric.scantoutv5.wo.WoScreen(sourcePath = woSource, onBack = {
             showWo = false
             woSource = null
+            woInitialTemplateId = null
             clearSelection()
             selectionMode = false
-        })
+        }, initialTemplateId = woInitialTemplateId)
         return
     }
     if (current != null) {
@@ -1563,7 +1566,8 @@ fun CapturesScreen(onBack: () -> Unit) {
         toast(context, if (skipped > 0) "Parent « $name » créé ($skipped refusé(s))" else "Groupe parent « $name » créé")
     }
 
-    Box(Modifier.fillMaxSize().onGloballyPositioned { listBounds = it.boundsInRoot() }.dragTrackerGesture(armed = { dragArmed }, onMove = { dragMoved(it) }, onDrop = { pos -> dragPoint.value = pos; dragArmed = false; dragEnded() })) {
+    Column(Modifier.fillMaxSize().onGloballyPositioned { listBounds = it.boundsInRoot() }.dragTrackerGesture(armed = { dragArmed }, onMove = { dragMoved(it) }, onDrop = { pos -> dragPoint.value = pos; dragArmed = false; dragEnded() })) {
+    Box(Modifier.weight(1f).fillMaxWidth()) {
     Column(Modifier.fillMaxSize()) {
         // Barre haute : retour + titre + modes d'affichage + sélection
         Row(
@@ -1731,10 +1735,10 @@ fun CapturesScreen(onBack: () -> Unit) {
                 text = {
                     Column {
                         actionRow(Icons.Default.Share, "Partager la sélection") { shareFiles(selectedFiles(), checkedGroups.toList()) }
-                        actionRow(Icons.Default.Description, "Créer un WO (cliché le plus ancien)", enabled = hasPages) {
+                        actionRow(Icons.Default.Description, "Créer un document (cliché le plus ancien)…", enabled = hasPages) {
                             woSource = captures.filter { it.absolutePath in selectedPaths() }
                                 .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
-                            showWo = true
+                            docPickerOpen = true
                         }
                         actionRow(Icons.Default.Folder, "Déplacer vers un groupe…") { movePicker = true }
                         actionRow(Icons.Default.CreateNewFolder, "Nouveau dossier avec la sélection…") {
@@ -2102,8 +2106,72 @@ fun CapturesScreen(onBack: () -> Unit) {
                     }
                 }
             }
-
         }
+        if ((dragFile != null && dragSourceGroup != null) || dragGroupId != null) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 0.dp)
+                    .onGloballyPositioned { exitBounds = it.boundsInRoot() }
+                    .background(if (dragOverExit) MaterialTheme.colorScheme.primary else Color(0xCC101418))
+                    .padding(vertical = 18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    if (dragGroupId != null) "Relâcher ici pour sortir à la racine" else "Relâcher ici pour sortir du groupe",
+                    color = if (dragOverExit) MaterialTheme.colorScheme.onPrimary else Color.White,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+
+        // Barre basse permanente : créer un document (modèle au choix)
+        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
+            Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalButton(onClick = {
+                    woSource = captures.filter { it.absolutePath in checked }
+                        .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
+                    docPickerOpen = true
+                }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
+                    Icon(Icons.Default.Description, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (checked.isNotEmpty()) "Créer un document (${checked.size} capture(s))" else "Créer un document…")
+                }
+            }
+        }
+    }
+
+    if (docPickerOpen) {
+        val docTemplates = com.ric.scantoutv5.wo.TemplateStore.list(context)
+        AlertDialog(
+            onDismissRequest = { docPickerOpen = false },
+            title = { Text("Créer un document") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text("Choisis le modèle à utiliser :", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp))
+                    TextButton(onClick = { woInitialTemplateId = null; docPickerOpen = false; showWo = true },
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text("Formulaire vide (sans modèle)", modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Start)
+                    }
+                    docTemplates.forEach { t ->
+                        TextButton(onClick = { woInitialTemplateId = t.id; docPickerOpen = false; showWo = true },
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(t.name, modifier = Modifier.weight(1f), maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Start)
+                        }
+                    }
+                    if (docTemplates.isEmpty()) {
+                        Text("Aucun modèle enregistré — crée-en un via WO › Réglages › Gérer les modèles.",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { docPickerOpen = false }) { Text("Annuler") } }
+        )
     }
 
     if (editGroupId != null) {
@@ -2310,27 +2378,8 @@ fun CapturesScreen(onBack: () -> Unit) {
         )
     }
 
-    if ((dragFile != null && dragSourceGroup != null) || dragGroupId != null) {
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(top = 0.dp)
-                .onGloballyPositioned { exitBounds = it.boundsInRoot() }
-                .background(if (dragOverExit) MaterialTheme.colorScheme.primary else Color(0xCC101418))
-                .padding(vertical = 18.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                if (dragGroupId != null) "Relâcher ici pour sortir à la racine" else "Relâcher ici pour sortir du groupe",
-                color = if (dragOverExit) MaterialTheme.colorScheme.onPrimary else Color.White,
-                maxLines = 1
-            )
-        }
-    }
-    }
 }
-
+}
 
 @Composable
 internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> Unit = {}) {
