@@ -147,6 +147,9 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
         var lookup by remember { mutableStateOf(false) }
         var lookupSrc by remember { mutableStateOf<String?>(null) }
         var lookupOpen by remember { mutableStateOf(false) }
+        var addrField by remember { mutableStateOf<String?>(null) }
+        var cpField by remember { mutableStateOf<String?>(null) }
+        var villeField by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showAddField = false },
             title = { Text("Nouveau champ") },
@@ -167,6 +170,24 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                     Row(Modifier.toggleable(value = key, onValueChange = { key = it }).padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = key, onCheckedChange = { key = it })
                         Text("Clé de jointure (ex. SN)")
+                    }
+                    if (type == FieldType.COMPUTED) {
+                        val textFields = table.fields.filter { it.type != FieldType.COMPUTED }
+                        Text("Adresse complète : champ Adresse + CP + Ville (« 12 rue X, 75011 Paris »)", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
+                        @Composable fun FieldPick(label: String, selected: String?, onPick: (String) -> Unit) {
+                            var open by remember { mutableStateOf(false) }
+                            Box {
+                                OutlinedButton(onClick = { open = true }, modifier = Modifier.padding(top = 4.dp)) {
+                                    Text(label + " : " + (textFields.firstOrNull { it.id == selected }?.label ?: "choisir…"), style = MaterialTheme.typography.labelMedium)
+                                }
+                                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                                    textFields.forEach { f -> DropdownMenuItem(text = { Text(f.label) }, onClick = { onPick(f.id); open = false }) }
+                                }
+                            }
+                        }
+                        FieldPick("Adresse", addrField) { addrField = it }
+                        FieldPick("Code postal", cpField) { cpField = it }
+                        FieldPick("Ville", villeField) { villeField = it }
                     }
                     if (type == FieldType.VAT) {
                         Row(Modifier.toggleable(value = lookup, onValueChange = { lookup = it }).padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -193,7 +214,11 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { BaseSchema.addField(context, table.id, label, type, key, if (type == FieldType.VAT && lookup) lookupSrc else null); showAddField = false; onChanged() }, enabled = label.isNotBlank() && (type != FieldType.VAT || !lookup || lookupSrc != null)) { Text("Ajouter") } },
+            confirmButton = { TextButton(onClick = {
+                val computed = if (type == FieldType.COMPUTED) ComputedFields.specAddressFull(addrField!!, cpField!!, villeField!!) else null
+                BaseSchema.addField(context, table.id, label, type, key && type != FieldType.COMPUTED, if (type == FieldType.VAT && lookup) lookupSrc else null, computed)
+                showAddField = false; onChanged()
+            }, enabled = label.isNotBlank() && (type != FieldType.VAT || !lookup || lookupSrc != null) && (type != FieldType.COMPUTED || (addrField != null && cpField != null && villeField != null))) { Text("Ajouter") } },
             dismissButton = { TextButton(onClick = { showAddField = false }) { Text("Annuler") } },
         )
     }
@@ -220,13 +245,21 @@ private fun FieldRow(table: TableDef, field: FieldDef, onChanged: () -> Unit) {
                 }
             }
         }
-        IconButton(onClick = { BaseSchema.updateField(context, table.id, field.id, key = !field.key); onChanged() }) {
-            Icon(Icons.Default.Key, contentDescription = "Clé de jointure",
-                tint = if (field.key) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+        if (field.type != FieldType.COMPUTED) {
+            IconButton(onClick = { BaseSchema.updateField(context, table.id, field.id, key = !field.key); onChanged() }) {
+                Icon(Icons.Default.Key, contentDescription = "Clé de jointure",
+                    tint = if (field.key) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+            }
         }
         IconButton(onClick = { BaseSchema.deleteField(context, table.id, field.id); onChanged() }) {
             Icon(Icons.Default.Delete, contentDescription = "Supprimer le champ", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
         }
+    }
+    if (field.type == FieldType.COMPUTED) {
+        Text("ƒ " + ComputedFields.describe(field.computed) + " — valeur calculée automatiquement, non modifiable",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 8.dp, bottom = 2.dp))
     }
     if (field.type == FieldType.VAT) {
         val candidates = table.fields.filter { it.id != field.id && it.type != FieldType.VAT }
