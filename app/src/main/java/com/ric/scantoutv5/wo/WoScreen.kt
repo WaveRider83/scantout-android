@@ -867,15 +867,16 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     /** Recherche en ligne de la TVA du CLIENT. nameOnly = uniquement par nom (bouton ligne TVA) ; sinon SIREN d'abord si dispo. */
     /** Recherche en ligne de la TVA du CLIENT. nameOnly = uniquement par nom (bouton ligne TVA) ; sinon SIREN d'abord si dispo. */
     fun lookupVatOnline(nameOnly: Boolean = false) {
-        if (!nameOnly && siren.length != 9 && clientName.isBlank()) {
+        val effName = effClientName.trim()
+        if (!nameOnly && siren.length != 9 && effName.isBlank()) {
             vatStatus = 2 to "Renseignez le nom du client ou son SIREN"
             return
         }
-        if (nameOnly && clientName.isBlank()) {
+        if (nameOnly && effName.isBlank()) {
             vatStatus = 2 to "Renseignez d'abord le nom du client"
             return
         }
-        vatStatus = 3 to if (nameOnly) "Recherche de « ${clientName.trim()} »…" else "Vérification en ligne…"
+        vatStatus = 3 to if (nameOnly) "Recherche de « $effName »…" else "Vérification en ligne…"
         scope.launch {
             if (!nameOnly && siren.length == 9) {
                 val t = tvaFrFromSiren(siren)
@@ -888,9 +889,9 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     else -> 0 to "TVA $t (VIES injoignable, non vérifiée)"
                 }
             } else {
-                val m = withContext(Dispatchers.IO) { EntrepriseApi.search(clientName, if (nameOnly) null else address) }
+                val m = withContext(Dispatchers.IO) { EntrepriseApi.search(effName, if (nameOnly) null else address) }
                 if (m == null) {
-                    vatStatus = 2 to "Entreprise introuvable pour « ${clientName.trim()} »"
+                    vatStatus = 2 to "Entreprise introuvable pour « $effName »"
                 } else {
                     if (siren.isBlank()) siren = m.siren
                     if (siret.isBlank() || siret.take(9) != m.siren) siret = m.siret.ifBlank { siret }
