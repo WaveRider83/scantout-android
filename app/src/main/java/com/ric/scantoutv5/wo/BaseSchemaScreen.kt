@@ -2,6 +2,8 @@ package com.ric.scantoutv5.wo
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
@@ -150,6 +152,8 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
         var addrField by remember { mutableStateOf<String?>(null) }
         var cpField by remember { mutableStateOf<String?>(null) }
         var villeField by remember { mutableStateOf<String?>(null) }
+        var computedKind by remember { mutableStateOf("address_full") }
+        var formula by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAddField = false },
             title = { Text("Nouveau champ") },
@@ -173,21 +177,45 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                     }
                     if (type == FieldType.COMPUTED) {
                         val textFields = table.fields.filter { it.type != FieldType.COMPUTED }
-                        Text("Adresse complète : champ Adresse + CP + Ville (« 12 rue X, 75011 Paris »)", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
-                        @Composable fun FieldPick(label: String, selected: String?, onPick: (String) -> Unit) {
-                            var open by remember { mutableStateOf(false) }
-                            Box {
-                                OutlinedButton(onClick = { open = true }, modifier = Modifier.padding(top = 4.dp)) {
-                                    Text(label + " : " + (textFields.firstOrNull { it.id == selected }?.label ?: "choisir…"), style = MaterialTheme.typography.labelMedium)
-                                }
-                                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                                    textFields.forEach { f -> DropdownMenuItem(text = { Text(f.label) }, onClick = { onPick(f.id); open = false }) }
+                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = computedKind == "address_full", onClick = { computedKind = "address_full" }, label = { Text("Adresse complète") })
+                            FilterChip(selected = computedKind == "formula", onClick = { computedKind = "formula" }, label = { Text("Formule libre") })
+                        }
+                        if (computedKind == "address_full") {
+                            Text("« 12 rue X, 75011 Paris » — champ Adresse + CP + Ville", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
+                            @Composable fun FieldPick(label: String, selected: String?, onPick: (String) -> Unit) {
+                                var open by remember { mutableStateOf(false) }
+                                Box {
+                                    OutlinedButton(onClick = { open = true }, modifier = Modifier.padding(top = 4.dp)) {
+                                        Text(label + " : " + (textFields.firstOrNull { it.id == selected }?.label ?: "choisir…"), style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                                        textFields.forEach { f -> DropdownMenuItem(text = { Text(f.label) }, onClick = { onPick(f.id); open = false }) }
+                                    }
                                 }
                             }
+                            FieldPick("Adresse", addrField) { addrField = it }
+                            FieldPick("Code postal", cpField) { cpField = it }
+                            FieldPick("Ville", villeField) { villeField = it }
+                        } else {
+                            Text("Formule libre : texte + {id_champ}. Ex. « {adr}, {cp} {ville} »", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
+                            OutlinedTextField(
+                                value = formula, onValueChange = { formula = it },
+                                label = { Text("Formule") }, minLines = 1,
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                            Text("Insérer un champ :", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 6.dp))
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                textFields.forEach { f ->
+                                    AssistChip(onClick = { formula += "{" + f.id + "}" }, label = { Text(f.label, style = MaterialTheme.typography.labelSmall) })
+                                }
+                            }
+                            val refs = ComputedFields.formulaRefs(formula)
+                            val unknown = refs.filter { r -> textFields.none { it.id == r } }
+                            if (formula.isNotBlank()) {
+                                if (unknown.isNotEmpty()) Text("Référence(s) inconnue(s) : ${unknown.joinToString(", ")}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                else Text("Formule OK — recalculée à chaque affichage et génération.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
                         }
-                        FieldPick("Adresse", addrField) { addrField = it }
-                        FieldPick("Code postal", cpField) { cpField = it }
-                        FieldPick("Ville", villeField) { villeField = it }
                     }
                     if (type == FieldType.VAT) {
                         Row(Modifier.toggleable(value = lookup, onValueChange = { lookup = it }).padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -215,10 +243,17 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                 }
             },
             confirmButton = { TextButton(onClick = {
-                val computed = if (type == FieldType.COMPUTED) ComputedFields.specAddressFull(addrField!!, cpField!!, villeField!!) else null
+                val computed = when {
+                    type != FieldType.COMPUTED -> null
+                    computedKind == "formula" -> ComputedFields.specFormula(formula)
+                    else -> ComputedFields.specAddressFull(addrField!!, cpField!!, villeField!!)
+                }
                 BaseSchema.addField(context, table.id, label, type, key && type != FieldType.COMPUTED, if (type == FieldType.VAT && lookup) lookupSrc else null, computed)
                 showAddField = false; onChanged()
-            }, enabled = label.isNotBlank() && (type != FieldType.VAT || !lookup || lookupSrc != null) && (type != FieldType.COMPUTED || (addrField != null && cpField != null && villeField != null))) { Text("Ajouter") } },
+            }, enabled = label.isNotBlank() && (type != FieldType.VAT || !lookup || lookupSrc != null) &&
+                (type != FieldType.COMPUTED ||
+                 (computedKind == "address_full" && addrField != null && cpField != null && villeField != null) ||
+                 (computedKind == "formula" && formula.isNotBlank() && ComputedFields.formulaRefs(formula).all { r -> table.fields.any { it.id == r } }))) { Text("Ajouter") } },
             dismissButton = { TextButton(onClick = { showAddField = false }) { Text("Annuler") } },
         )
     }

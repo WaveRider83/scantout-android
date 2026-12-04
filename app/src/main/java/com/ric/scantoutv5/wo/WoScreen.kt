@@ -371,6 +371,8 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     var keepModelPrefix by remember(pendingDoc) { mutableStateOf(prefs.getBoolean("out_keep_model_prefix", false)) }
     val activeTemplate = templates.firstOrNull { it.id == selectedTemplateId }
     var tokenOverrides by remember { mutableStateOf(mapOf<String, String>()) }
+    var pendingRequired by remember { mutableStateOf<TemplateInfo?>(null) }
+    var requiredDraft by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     // Clés utilisées par le modèle actif (sources du mapping) — null = tout afficher
     // Le formulaire est toujours complet : le modèle pilote uniquement les valeurs générées,
     // pas l'affichage (sinon un modèle peu mappé rend l'écran quasi vide).
@@ -716,7 +718,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             else File(context.filesDir, "signatures/${p.signatureFile}").takeIf { it.exists() }?.readBytes()
         }
 
-    fun generateFromTemplate(t: TemplateInfo) {
+    fun generateFromTemplateInner(t: TemplateInfo) {
         // Recherche en ligne (TVA auto) hors thread UI, puis génération
         scope.launch {
             val needsLookup = withContext(Dispatchers.IO) {
@@ -736,6 +738,15 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 if (res.missing.isNotEmpty()) "Jetons non remplis : ${res.missing.joinToString(", ")}" else null,
             ).joinToString(" — ").ifBlank { "Document généré : $out" }
         }
+    }
+
+    fun generateFromTemplate(t: TemplateInfo) {
+        if (t.required.isNotEmpty()) {
+            requiredDraft = t.required.associateWith { tok -> tokenOverrides[tok] ?: tokenAutoValue(t, tok) }
+            pendingRequired = t
+            return
+        }
+        generateFromTemplateInner(t)
     }
 
     fun sanitizeName(raw: String): String =
@@ -817,6 +828,41 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "Partager $title"))
+    }
+
+    pendingRequired?.let { t ->
+        AlertDialog(
+            onDismissRequest = { pendingRequired = null },
+            title = { Text("Champs obligatoires — ${t.name}") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Ces jetons doivent être complétés avant génération (* = obligatoire).",
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp))
+                    t.required.forEach { tok ->
+                        val src = t.mapping[tok].orEmpty()
+                        val srcLabel = if (src.isBlank()) "non lié" else TemplateSources.label(context, src)
+                        OutlinedTextField(
+                            value = requiredDraft[tok].orEmpty(),
+                            onValueChange = { v -> requiredDraft = requiredDraft + (tok to v) },
+                            label = { Text("* {{$tok}} — $srcLabel", maxLines = 1) },
+                            minLines = 1,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        tokenOverrides = tokenOverrides + requiredDraft
+                        pendingRequired = null
+                        generateFromTemplateInner(t)
+                    },
+                    enabled = requiredDraft.values.all { it.isNotBlank() },
+                ) { Text("Générer") }
+            },
+            dismissButton = { TextButton(onClick = { pendingRequired = null }) { Text("Annuler") } }
+        )
     }
 
     if (showImport) {
@@ -1189,6 +1235,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             val label = fullLabel.substringAfterLast(" · ").ifBlank { fullLabel }
                             val srcLower = src.lowercase()
                             val baseField = baseFieldLabelOf(src)
+                            val isReq = modelTok.required.contains(token)
                             val isLong = token.contains("panne", true) || token.contains("objet", true) || token.contains("desc", true) ||
                                 srcLower.contains("adresse") || srcLower.contains("address") || isLongTypeLabel(baseField)
                             val isVat = src == "vat" || baseField.contains("tva") || baseField.contains("vat")
@@ -1197,7 +1244,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             val choices = if (menuOpen) completions(src, value) else emptyList()
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                                 Column(Modifier.width(104.dp)) {
-                                    Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
+                                    Text((if (isReq) "* " else "") + label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp, color = if (isReq) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                                     Text("{{$token}}" + if (overridden) " · modifié" else if (auto.isNotBlank()) " · auto" else "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Box(Modifier.weight(1f)) {

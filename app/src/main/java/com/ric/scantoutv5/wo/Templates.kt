@@ -147,6 +147,8 @@ data class TemplateInfo(
     val sourceFile: String,
     val tokens: List<String>,
     val mapping: Map<String, String>,
+    /** Jetons qui doivent être complétés avant génération (saisie manuelle obligatoire). */
+    val required: List<String> = emptyList(),
 )
 
 data class TemplateResult(val file: File, val missing: List<String>)
@@ -191,7 +193,8 @@ object TemplateStore {
         val o = JSONObject(meta(ctx, id).readText())
         val tokens = o.getJSONArray("tokens").let { a -> (0 until a.length()).map { a.getString(it) } }
         val map = o.optJSONObject("mapping")?.let { m -> m.keys().asSequence().associateWith { m.getString(it) } } ?: emptyMap()
-        return TemplateInfo(id, o.optString("name", id), o.optString("sourceFile", ""), tokens, map)
+        val req = o.optJSONArray("required")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+        return TemplateInfo(id, o.optString("name", id), o.optString("sourceFile", ""), tokens, map, req)
     }
 
     internal fun writeMeta(ctx: Context, t: TemplateInfo) {
@@ -200,6 +203,7 @@ object TemplateStore {
         o.put("sourceFile", t.sourceFile)
         o.put("tokens", org.json.JSONArray(t.tokens))
         o.put("mapping", JSONObject(t.mapping))
+        o.put("required", org.json.JSONArray(t.required))
         meta(ctx, t.id).writeText(o.toString())
     }
 
@@ -229,6 +233,11 @@ object TemplateStore {
     fun saveMapping(ctx: Context, id: String, mapping: Map<String, String>) {
         val cur = readMeta(ctx, id)
         writeMeta(ctx, cur.copy(mapping = mapping))
+    }
+
+    fun saveRequired(ctx: Context, id: String, required: List<String>) {
+        val cur = readMeta(ctx, id)
+        writeMeta(ctx, cur.copy(required = required))
     }
 
     @Synchronized

@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -201,6 +202,7 @@ private fun TokenMappingEditor(
     val context = LocalContext.current
     BackHandler(onBack = onClose)
     var draft by remember(template.id) { mutableStateOf(template.mapping) }
+    var required by remember(template.id) { mutableStateOf(template.required.toSet()) }
     var newFieldToken by remember { mutableStateOf<String?>(null) }
     var newFieldName by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("") }
@@ -224,7 +226,7 @@ private fun TokenMappingEditor(
     val bound = template.tokens.count { stateOf(it) == "ok" }
     val orphans = template.tokens.filter { stateOf(it) == "orphan" }
     val visible = template.tokens.filter { tok ->
-        (stateFilter == "all" || stateOf(tok) == stateFilter) &&
+        (stateFilter == "all" || (stateFilter == "req" && required.contains(tok)) || stateOf(tok) == stateFilter) &&
             (filter.isBlank() || tok.contains(filter.trim(), ignoreCase = true))
     }
 
@@ -233,7 +235,7 @@ private fun TokenMappingEditor(
             IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
             Column(Modifier.weight(1f)) {
                 Text("Mapping — ${template.name}", fontWeight = FontWeight.Bold, maxLines = 1)
-                Text("$bound/$total jetons liés", style = MaterialTheme.typography.bodySmall,
+                Text("$bound/$total jetons liés · ${required.size} obligatoire(s)", style = MaterialTheme.typography.bodySmall,
                     color = if (bound == total) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
             }
             FilterChip(selected = viewMode == "cards", onClick = { viewMode = "cards" }, label = { Text("Cartes", fontSize = 11.sp) })
@@ -274,6 +276,7 @@ private fun TokenMappingEditor(
                 "todo" to "À lier (${total - bound - orphans.size})",
                 "ok" to "Liés ($bound)",
                 "orphan" to "Orphelins (${orphans.size})",
+                "req" to "★ Requis (${required.size})",
             ).forEach { (key, label) ->
                 FilterChip(selected = stateFilter == key, onClick = { stateFilter = key },
                     label = { Text(label, fontSize = 11.sp) })
@@ -285,7 +288,7 @@ private fun TokenMappingEditor(
             TextButton(onClick = { draft = emptyMap() }) { Text("Tout délier") }
         }
         Text(
-            "Les jetons « non liés » restent tels quels dans le document généré.",
+            "★ = jeton obligatoire : saisie demandée à la génération. Les jetons « non liés » restent tels quels dans le document généré.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -332,6 +335,12 @@ private fun TokenMappingEditor(
                             color = if (st == "ok") MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
                             modifier = Modifier.weight(0.58f),
                         )
+                        Text(
+                            if (required.contains(token)) "★" else "☆",
+                            fontSize = 16.sp,
+                            color = if (required.contains(token)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.clickable { required = if (required.contains(token)) required - token else required + token }.padding(horizontal = 4.dp),
+                        )
                     }
                     HorizontalDivider(thickness = 0.5.dp)
                 }
@@ -370,6 +379,11 @@ private fun TokenMappingEditor(
                             when (st) {
                                 "ok" -> Icon(Icons.Default.Check, contentDescription = "Lié", tint = MaterialTheme.colorScheme.primary)
                                 "orphan" -> Icon(Icons.Default.Warning, contentDescription = "Liaison orpheline", tint = MaterialTheme.colorScheme.error)
+                            }
+                            IconButton(onClick = { required = if (required.contains(token)) required - token else required + token }, modifier = Modifier.size(36.dp)) {
+                                Text(if (required.contains(token)) "★" else "☆",
+                                    fontSize = 20.sp,
+                                    color = if (required.contains(token)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         Spacer(Modifier.height(4.dp))
@@ -473,6 +487,7 @@ private fun TokenMappingEditor(
             OutlinedButton(onClick = onClose, modifier = Modifier.widthIn(min = 130.dp)) { Text("Annuler") }
             Button(onClick = {
                 TemplateStore.saveMapping(context, template.id, draft.filterValues { it.isNotEmpty() })
+                TemplateStore.saveRequired(context, template.id, required.toList())
                 onSaved()
             }, modifier = Modifier.widthIn(min = 130.dp)) { Text("Enregistrer") }
         }
