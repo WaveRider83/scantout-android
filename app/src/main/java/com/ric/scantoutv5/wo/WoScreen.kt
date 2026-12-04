@@ -591,12 +591,16 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
      *  N'écrase jamais une TVA saisie à la main ; reprend si le champ est vidé. */
     var lastAutoVat by remember { mutableStateOf<String?>(null) }
     var lastAutoName by remember { mutableStateOf("") }
-    LaunchedEffect(clientName) {
-        val q = clientName.trim()
+    // Nom effectif : override du formulaire modèle (OCR inclus) prioritaire sur l'état classique
+    val effClientName = templates.firstOrNull { it.id == selectedTemplateId }
+        ?.tokens?.firstOrNull { t -> templates.first { it.id == selectedTemplateId }.mapping[t] == "clientName" }
+        ?.let { tokenOverrides[it] }?.takeIf { it.isNotBlank() } ?: clientName
+    LaunchedEffect(effClientName) {
+        val q = effClientName.trim()
         if (q.length < 3) return@LaunchedEffect
         if (vat.isNotBlank() && vat != lastAutoVat) return@LaunchedEffect
         kotlinx.coroutines.delay(900)
-        if (q != clientName.trim()) return@LaunchedEffect
+        if (q != effClientName.trim()) return@LaunchedEffect
         if (vat.isNotBlank() && vat != lastAutoVat) return@LaunchedEffect
         if (q == lastAutoName && vat.isNotBlank()) return@LaunchedEffect
         vatStatus = 3 to "Recherche de « $q »…"
@@ -1490,6 +1494,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     var idxMenu by remember { mutableStateOf(false) }
                     val draftInfoText = "Brouillon : " + (draftName ?: ("auto (dès " + (templates.firstOrNull { it.id == selectedTemplateId }?.draftKey ?: "SN") + " identifié)"))
                     var draftInfoOpen by remember { mutableStateOf(false) }
+                            var formInfoOpen by remember { mutableStateOf(false) }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                         Box {
                             IconButton(onClick = { draftInfoOpen = true }, modifier = Modifier.size(32.dp)) {
@@ -1497,6 +1502,12 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             }
                             androidx.compose.material3.DropdownMenu(expanded = draftInfoOpen, onDismissRequest = { draftInfoOpen = false }) {
                                 Text(draftInfoText, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+                            }
+                            IconButton(onClick = { formInfoOpen = true }, modifier = Modifier.size(32.dp)) {
+                                Text("ⓘ", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            androidx.compose.material3.DropdownMenu(expanded = formInfoOpen, onDismissRequest = { formInfoOpen = false }) {
+                                Text("Formulaire dans la mise en page du modèle. Vert = auto-rempli · orange = modifié · rouge = à compléter. « ▾ » = suggestions / valeur auto.", modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
                             }
                         }
                         Spacer(Modifier.weight(1f))
@@ -1532,9 +1543,6 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         )
                         Spacer(Modifier.height(6.dp))
                     }
-                    Text("Formulaire dans la mise en page du modèle. Vert = auto-rempli · orange = modifié · rouge = à compléter. « ▾ » = suggestions / valeur auto.",
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(6.dp))
                     TemplateInlineForm(
                         context = context,
                         template = at,
