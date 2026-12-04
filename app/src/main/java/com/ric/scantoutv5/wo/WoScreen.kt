@@ -847,17 +847,37 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     }
 
     // --- Formulaire piloté par les jetons du modèle ---
+    fun baseFieldLabelOf(src: String): String {
+        val p = src.removePrefix("base:").split(":")
+        if (!src.startsWith("base:") || p.size != 2) return ""
+        val t = BaseSchema.table(context, p[0]) ?: return ""
+        return (t.fields.find { it.id == p[1] }?.label ?: "").lowercase()
+    }
+    /** Source = champ TVA (direct "vat" ou champ base dont l'etiquette contient tva/vat, ex. « tvaauto »). */
+    fun isVatLikeSrc(src: String): Boolean {
+        if (src == "vat") return true
+        val bf = baseFieldLabelOf(src)
+        return bf.contains("tva") || bf.contains("vat")
+    }
     fun tokenSrc(t: TemplateInfo, token: String) = t.mapping[token].orEmpty()
     fun tokenAutoValue(t: TemplateInfo, token: String): String {
         val src = tokenSrc(t, token)
-        if (src.isNotEmpty()) return templateValues()[src] ?: ""
-        return templateValues()[token] ?: ""
+        val v = if (src.isNotEmpty()) templateValues()[src] ?: "" else templateValues()[token] ?: ""
+        // TVA : repli sur la TVA classique (resolue via client) si le champ mappe est vide (ex. machines.tvaauto jamais rempli)
+        if (v.isBlank() && isVatLikeSrc(src) && vat.isNotBlank()) return vat
+        return v
     }
     fun effectiveValues(t: TemplateInfo, baseOverride: Map<String, String> = emptyMap()): Map<String, String> {
         val out = templateValues(baseOverride).toMutableMap()
         for ((tok, v) in tokenOverrides) {
             val src = t.mapping[tok].orEmpty()
             out[if (src.isNotEmpty()) src else tok] = v
+        }
+        // TVA : si le champ mappe est vide mais la TVA client est connue, l'utiliser (evite une TVA vide dans le document)
+        for (tok in t.tokens) {
+            val src = t.mapping[tok].orEmpty()
+            val key = src.ifEmpty { tok }
+            if (isVatLikeSrc(src) && out[key].isNullOrBlank() && vat.isNotBlank()) out[key] = vat
         }
         return out
     }
@@ -905,12 +925,6 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     fun isLongTypeLabel(labelLower: String): Boolean =
         listOf("adresse", "desc", "note", "objet", "activit", "remarque", "comment").any { labelLower.contains(it) }
 
-    fun baseFieldLabelOf(src: String): String {
-        val p = src.removePrefix("base:").split(":")
-        if (!src.startsWith("base:") || p.size != 2) return ""
-        val t = BaseSchema.table(context, p[0]) ?: return ""
-        return (t.fields.find { it.id == p[1] }?.label ?: "").lowercase()
-    }
     fun completions(src: String, query: String): List<String> {
         val q = query.trim()
         val canonical: String? = when (src) {
@@ -1450,6 +1464,19 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             tokenOverrides = tokenOverrides.toMutableMap().apply { put(t, v) }
                             val src = tokenSrc(at, t)
                             if (src == "sn" || isBaseKeyField(src)) sn = v
+                            // Propage l'édition inline vers l'état classique : la recherche auto TVA/SIREN s'en nourrit
+                            when (src) {
+                                "clientName" -> clientName = v
+                                "address" -> address = v
+                                "phone" -> phone = v
+                                "attention" -> attention = v
+                                "siren" -> siren = v.filter(Char::isDigit).take(9)
+                                "siret" -> siret = v.filter(Char::isDigit).take(14)
+                                "vat" -> { vat = v.uppercase().filter { c -> c.isLetterOrDigit() }.take(13); vatConfirmed = false }
+                                "contract" -> contract = v
+                                "modele" -> modele = v
+                                "matricule" -> matricule = v
+                            }
                         },
                         onReset = { t ->
                             tokenOverrides = tokenOverrides - t
@@ -1503,6 +1530,8 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         },
                         sourceOf = { t -> tokenSrc(at, t) },
                         isVatOf = { t -> val src = tokenSrc(at, t); val bf = baseFieldLabelOf(src); src == "vat" || bf.contains("tva") || bf.contains("vat") },
+                        vatConfirmed = vatConfirmed,
+                        onVatValidate = { if (vat.isBlank()) { Toast.makeText(context, "TVA vide — impossible de valider", Toast.LENGTH_SHORT).show() } else { vatConfirmed = true; Toast.makeText(context, "TVA validee", Toast.LENGTH_SHORT).show() } },
                         isSirenOf = { t -> val src = tokenSrc(at, t); val bf = baseFieldLabelOf(src); src == "siren" || src == "siret" || bf.contains("siren") || bf.contains("siret") },
                     scopeBar = scopeBar,
                     )
@@ -1593,7 +1622,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 val vatPattern = Regex("^FR[0-9A-Z]{2}[0-9]{9}$")
                 val vatFormatOk = vatPattern.matches(vatNorm)
                 if (showKey("tva")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Field("N° TVA intracom", vat, { v -> vat = v.uppercase().filter { c -> c.isLetterOrDigit() }.take(13); vatConfirmed = true }, modifier = Modifier.weight(1f), ocrChoices = ocrTokens, baseChoices = sug("vat", vat))
+                    Field("N° TVA intracom", vat, { v -> vat = v.uppercase().filter { c -> c.isLetterOrDigit() }.take(13); vatConfirmed = false }, modifier = Modifier.weight(1f), ocrChoices = ocrTokens, baseChoices = sug("vat", vat))
                     OutlinedButton(onClick = { lookupVatOnline(nameOnly = true) }, enabled = clientName.isNotBlank()) { Text("Chercher TVA") }
                     OutlinedButton(onClick = {
                         vatStatus = 3 to "Vérification VIES…"
@@ -1626,7 +1655,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             Text("TVA validée ✓", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color(0xFF2E7D32))
                         }
                     } else {
-                        OutlinedButton(onClick = { vatConfirmed = true }, modifier = Modifier.height(30.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp), border = androidx.compose.foundation.BorderStroke(1.5.dp, androidx.compose.ui.graphics.Color(0xFFD97706))) {
+                        OutlinedButton(onClick = { if (vat.isNotBlank()) vatConfirmed = true }, modifier = Modifier.height(30.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp), border = androidx.compose.foundation.BorderStroke(1.5.dp, androidx.compose.ui.graphics.Color(0xFFD97706))) {
                             Text("⚠ TVA à revoir — toucher pour valider", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color(0xFFB45309))
                         }
                     }
