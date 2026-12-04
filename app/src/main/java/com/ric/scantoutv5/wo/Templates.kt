@@ -151,6 +151,8 @@ data class TemplateInfo(
     val required: List<String> = emptyList(),
     /** Jeton qui identifie la fiche (clé du brouillon de WO). null = SN par défaut. */
     val draftKey: String? = null,
+    /** Modèle de nom de fichier propre à ce modèle (vide = défaut global). */
+    val outPattern: String = "",
 )
 
 data class TemplateResult(val file: File, val missing: List<String>)
@@ -197,7 +199,8 @@ object TemplateStore {
         val map = o.optJSONObject("mapping")?.let { m -> m.keys().asSequence().associateWith { m.getString(it) } } ?: emptyMap()
         val req = o.optJSONArray("required")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
         val dk = o.optString("draftKey", "").ifBlank { null }
-        return TemplateInfo(id, o.optString("name", id), o.optString("sourceFile", ""), tokens, map, req, dk)
+        val op = o.optString("outPattern", "")
+        return TemplateInfo(id, o.optString("name", id), o.optString("sourceFile", ""), tokens, map, req, dk, op)
     }
 
     internal fun writeMeta(ctx: Context, t: TemplateInfo) {
@@ -208,6 +211,7 @@ object TemplateStore {
         o.put("mapping", JSONObject(t.mapping))
         o.put("required", org.json.JSONArray(t.required))
         t.draftKey?.let { o.put("draftKey", it) }
+        if (t.outPattern.isNotBlank()) o.put("outPattern", t.outPattern)
         meta(ctx, t.id).writeText(o.toString())
     }
 
@@ -237,6 +241,11 @@ object TemplateStore {
     fun saveMapping(ctx: Context, id: String, mapping: Map<String, String>) {
         val cur = readMeta(ctx, id)
         writeMeta(ctx, cur.copy(mapping = mapping))
+    }
+
+    fun setOutPattern(ctx: Context, id: String, pattern: String) {
+        val cur = readMeta(ctx, id)
+        writeMeta(ctx, cur.copy(outPattern = pattern))
     }
 
     @Synchronized
