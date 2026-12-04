@@ -29,13 +29,24 @@ object EntrepriseApi {
             .replace(Regex("\\s+"), " ")
             .trim()
 
+    private val ADDR_STOP = setOf(
+        "RUE", "AVENUE", "BOULEVARD", "CHEMIN", "ROUTE", "IMPASSE", "ALLEE", "AVENUE",
+        "BD", "AV", "CHE", "ALL", "ZA", "ZA-", "ZI", "PARC", "ZONE", "BATIMENT", "BAT",
+    )
+
+    /** Adresse normalisée pour matching : retourne les tokens utiles (CP + mots significatifs). */
+    private fun addressTokens(address: String): Set<String> =
+        norm(address).split(' ')
+            .filter { it.length in 2..40 && it !in ADDR_STOP }
+            .toSet()
+
     suspend fun search(name: String, address: String? = null): EntrepriseMatch? = withContext(Dispatchers.IO) {
         try {
+            // Requête multichamps : nom + adresse complète (l'API fait du plein-texte)
             val q = buildString {
                 append(name.trim())
-                val cp = address?.let { Regex("\\b(\\d{5})\\b").find(it)?.value }
-                if (cp != null) append(' ').append(cp)
-            }
+                if (!address.isNullOrBlank()) append(' ').append(address.trim().replace(',', ' ').replace(';', ' ').replace('\n', ' '))
+            }.split(' ', '\t', '\n').filter { it.isNotBlank() }.joinToString(" ").take(250)
             if (q.isBlank()) return@withContext null
             val url = "https://recherche-entreprises.api.gouv.fr/search?q=" +
                 URLEncoder.encode(q, "UTF-8") + "&per_page=5"
@@ -49,14 +60,32 @@ object EntrepriseApi {
             val results = JSONObject(body).optJSONArray("results") ?: return@withContext null
             val nq = norm(name)
             val terms = nq.split(' ').filter { it.length > 2 }.toSet()
+            val addrToks = address?.takeIf { it.isNotBlank() }?.let { addressTokens(it) } ?: emptySet()
+            val cp = address?.let { Regex("\\b(\\d{5})\\b").find(it)?.value }
             var best: JSONObject? = null
             var bestScore = 0
             for (i in 0 until results.length()) {
                 val r = results.getJSONObject(i)
                 if (r.optString("etat_administratif") == "C") continue // cessée
                 val n = norm(r.optString("nom_raison_sociale").ifBlank { r.optString("nom_complet") })
-                var score = terms.count { n.contains(it) }
+                val nameHit = terms.count { n.contains(it) }
+                var score = nameHit * 3
                 if (n == nq) score += 10
+                val siege = r.optJSONObject("siege")
+                if (addrToks.isNotEmpty() && siege != null) {
+                    val adresse = norm(listOfNotNull(
+                        siege.optString("adresse_ligne_1"),
+                        siege.optString("adresse_ligne_2"),
+                        siege.optString("code_postal"),
+                        siege.optString("libelle_commune"),
+                    ).filter { it.isNotBlank() }.joinToString(" "))
+                    val addrScore = addrToks.count { adresse.contains(it) }
+                    score += addrScore * 2
+                    if (cp != null && siege.optString("code_postal") == cp) score += 6
+                    if (nameHit == 0 && addrScore < 3) continue // au moins un vrai signal nom ou adresse
+                } else if (nameHit == 0) {
+                    continue
+                }
                 if (score > bestScore) { bestScore = score; best = r }
             }
             val r = best ?: return@withContext null

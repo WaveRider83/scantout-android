@@ -342,6 +342,17 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 }
             }
         }
+        // Liaison TVA multichamps : nom + adresse, dès que la TVA est vide
+        // (complète sans jamais écraser une TVA saisie à la main)
+        if (vat.isBlank() && clientName.trim().length >= 3) {
+            val m = withContext(Dispatchers.IO) { EntrepriseApi.search(clientName.trim(), address.trim().ifBlank { null }) }
+            if (m != null) {
+                if (vat.isBlank()) vat = m.tva ?: vat
+                if (siren.isBlank()) siren = m.siren
+                if (siret.isBlank()) siret = m.siret
+                lastAutoFill = formSnapshot()
+            }
+        }
     }
 
     // --- Profils technicien/ingénieur ---
