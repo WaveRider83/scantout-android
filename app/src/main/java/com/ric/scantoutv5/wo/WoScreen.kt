@@ -538,8 +538,8 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
 
     LaunchedEffect(draftSnapshot) {
         val snap = draftSnapshot ?: return@LaunchedEffect
-        val hasContent = listOf(sn, matricule, clientName, address, phone, attention, vat, siren, siret, wStart, wEnd, modele).any { it.isNotBlank() } || tokenOverrides.isNotEmpty()
-        if (!hasContent && draftId == null) return@LaunchedEffect
+        // Brouillon uniquement si un SN est identifié (saisi ou détecté par OCR)
+        if (sn.isBlank()) return@LaunchedEffect
         delay(700)
         val gid = sourceGroupId ?: return@LaunchedEffect
         val t = templates.firstOrNull { it.id == selectedTemplateId } ?: return@LaunchedEffect
@@ -1387,7 +1387,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     var idxMenu by remember { mutableStateOf(false) }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
                         Text(
-                            "Brouillon : " + (draftName ?: "auto (créé à la 1re saisie)"),
+                            "Brouillon : " + (draftName ?: "auto (dès SN identifié)"),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
