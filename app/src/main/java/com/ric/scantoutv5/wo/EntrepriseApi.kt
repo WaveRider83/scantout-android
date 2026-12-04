@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import android.util.Log
 import java.text.Normalizer
 
 data class EntrepriseMatch(
@@ -56,6 +57,7 @@ object EntrepriseApi {
                 if (longest != null && longest.length > 3 && longest != noShort) add(longest)
             }
             var results: org.json.JSONArray? = null
+            Log.d("SearchAPI", "search(q='$q', cp=$cp) queries=$queries")
             for (attempt in queries) {
                 for (withCp in listOfNotNull(cp, null)) {
                     val url = "https://recherche-entreprises.api.gouv.fr/search?q=" +
@@ -69,6 +71,7 @@ object EntrepriseApi {
                     val body = conn.inputStream.bufferedReader().readText()
                     conn.disconnect()
                     val r = JSONObject(body).optJSONArray("results")
+                    Log.d("SearchAPI", "attempt='$attempt' cp=$withCp n=${r?.length() ?: -1}")
                     if (r != null && r.length() > 0) { results = r; break }
                 }
                 if (results != null) break
@@ -114,6 +117,7 @@ object EntrepriseApi {
                 tva = tvaFrFromSiren(siren),
             )
         } catch (e: Exception) {
+            Log.e("SearchAPI", "search failed: ${e.javaClass.simpleName}: ${e.message}")
             null
         }
     }
