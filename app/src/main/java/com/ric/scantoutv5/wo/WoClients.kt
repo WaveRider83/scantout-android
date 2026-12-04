@@ -88,13 +88,17 @@ object WoClients {
         if (noteField(table) != null) table
         else BaseSchema.addField(ctx, table.id, NOTE_LABEL, FieldType.TEXT)?.let { BaseSchema.table(ctx, table.id) } ?: table
 
-    private fun readLegacy(ctx: Context): List<WoClient> {
-        val f = File(ctx.filesDir, LEGACY_FILE)
-        if (!f.exists()) return emptyList()
-        return runCatching {
+    /** Lit l'ancien fichier, qu'il soit encore actif ou déjà renommé en .migrated. */
+    private fun readLegacy(ctx: Context): Pair<List<WoClient>, Boolean> {
+        fun read(f: File): List<WoClient> = runCatching {
             val arr = JSONArray(f.readText())
             (0 until arr.length()).map { WoClient.fromJson(arr.getJSONObject(it)) }
         }.getOrDefault(emptyList())
+        val active = File(ctx.filesDir, LEGACY_FILE)
+        if (active.exists()) return read(active) to false
+        val migrated = File(ctx.filesDir, LEGACY_MIGRATED)
+        if (migrated.exists()) return read(migrated) to true
+        return emptyList<WoClient>() to false
     }
 
     private fun clientToValues(c: WoClient): LinkedHashMap<String, String> {
@@ -144,9 +148,18 @@ object WoClients {
     /** Migration unique wo_clients.json → table Clients de la base. Idempotente. */
     @Synchronized
     fun migrateIfNeeded(ctx: Context) {
-        if (prefs(ctx).getBoolean(PREF_DONE, false)) return
-        var table = clientsTable(ctx) ?: return // pas de table Clients : on réessaiera au prochain lancement
-        val legacy = readLegacy(ctx)
+        val (legacy, fromMigrated) = readLegacy(ctx)
+        var table = clientsTable(ctx)
+        if (table == null) {
+            if (legacy.isEmpty() || (fromMigrated && prefs(ctx).getBoolean(PREF_DONE, false))) {
+                // rien à récupérer, ou l'utilisateur a supprimé la table après migration -> on respecte son choix
+                return
+            }
+            table = BaseSchema.ensureClients(ctx)
+            prefs(ctx).edit().putString(PREF_TABLE, table.id).apply()
+        } else if (prefs(ctx).getBoolean(PREF_DONE, false) && legacy.isEmpty()) {
+            return
+        }
         val now = System.currentTimeMillis()
         if (legacy.isNotEmpty()) {
             if (legacy.any { noteText(it).isNotBlank() }) table = ensureNoteField(ctx, table)
@@ -177,7 +190,7 @@ object WoClients {
             if (out.size != rows.size || legacy.isNotEmpty()) BaseTable.saveAll(ctx, table.id, out)
             runCatching {
                 val src = File(ctx.filesDir, LEGACY_FILE)
-                if (src.exists()) src.renameTo(File(ctx.filesDir, LEGACY_MIGRATED))
+                if (src.exists() && !fromMigrated) src.renameTo(File(ctx.filesDir, LEGACY_MIGRATED))
             }
         }
         prefs(ctx).edit().putBoolean(PREF_DONE, true).apply()
@@ -187,7 +200,7 @@ object WoClients {
     fun all(ctx: Context): List<WoClient> {
         migrateIfNeeded(ctx)
         val table = clientsTable(ctx)
-            ?: return readLegacy(ctx).sortedByDescending { it.updatedAt } // table absente : on sert l'ancien fichier plutôt que rien
+            ?: return readLegacy(ctx).first.sortedByDescending { it.updatedAt } // table absente : on sert l'ancien fichier plutôt que rien
         return BaseTable.all(ctx, table.id).map { rowToClient(ctx, table, it) }.sortedByDescending { it.updatedAt }
     }
 
