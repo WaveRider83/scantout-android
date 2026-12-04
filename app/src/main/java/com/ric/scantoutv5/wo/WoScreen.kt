@@ -1673,7 +1673,19 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     val mySiren = curVals["f_siren"].orEmpty().filter { it.isDigit() }
                     val mySiret = curVals["f_siret"].orEmpty().filter { it.isDigit() }
                     val myName = listOf(curVals["f_2e4af831"], curVals["f_63bf46dd"]).firstOrNull { !it.isNullOrBlank() }.orEmpty().let(norm)
-                    val suggestions = mutableListOf<Triple<FieldDef, String, Int>>()
+                    // Champs « équivalents » : proposer la valeur d'un champ frère (ex. Hospital ↔ Customer)
+                    val equiv = mapOf(
+                        "f_63bf46dd" to listOf("f_63bf46dd", "f_2e4af831"),
+                        "f_2e4af831" to listOf("f_2e4af831", "f_63bf46dd"),
+                        "f_4de117fc" to listOf("f_4de117fc", "f_40a582fe"),
+                        "f_40a582fe" to listOf("f_40a582fe", "f_4de117fc"),
+                        "f_cb2a3fc0" to listOf("f_cb2a3fc0", "f_b0ec75b6"),
+                        "f_b0ec75b6" to listOf("f_b0ec75b6", "f_cb2a3fc0"),
+                        "f_e3e4bbf3" to listOf("f_e3e4bbf3", "f_addrline"),
+                        "f_addrline" to listOf("f_addrline", "f_e3e4bbf3"),
+                    )
+                    val labelOf = t.fields.associate { it.id to it.label }
+                    val suggestions = mutableListOf<Triple<FieldDef, String, String>>() // champ cible, valeur, note (×N · via …)
                     if (curRow != null) {
                         val donors = rows.filter { it.values["f_c939b745"] != sn }.mapNotNull { r ->
                             val rv = r.values
@@ -1689,12 +1701,22 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             if (f.type == FieldType.COMPUTED) continue
                             if (f.id == "f_875f52c8") continue // TVA : gérée par le sélecteur
                             if (!curVals[f.id].isNullOrBlank()) continue
-                            val cand = donors.mapNotNull { it[f.id]?.trim()?.takeIf { v -> v.isNotBlank() } }
-                            if (cand.isEmpty()) continue
-                            val best = cand.groupingBy { it }.eachCount().maxByOrNull { it.value }!!.key
-                            suggestions += Triple(f, best, cand.size)
+                            val srcIds = equiv[f.id] ?: listOf(f.id)
+                            val hits = mutableListOf<Pair<String, String>>() // valeur -> libellé source
+                            for (d in donors) {
+                                for (sid in srcIds) {
+                                    val v = d[sid]?.trim().orEmpty()
+                                    if (v.isNotBlank()) { hits += v to (labelOf[sid] ?: sid); break }
+                                }
+                            }
+                            if (hits.isEmpty()) continue
+                            val best = hits.map { it.first }.groupingBy { it }.eachCount().maxByOrNull { it.value }!!.key
+                            val n = hits.count { it.first == best }
+                            val srcLabel = hits.first { it.first == best }.second
+                            val via = if (srcLabel != f.label) " · via " + srcLabel else ""
+                            suggestions += Triple(f, best, "×" + n + via)
                         }
-                        suggestions.sortByDescending { it.third }
+                        suggestions.sortByDescending { it.third.removePrefix("×").substringBefore(" ").toIntOrNull() ?: 0 }
                     }
                     Pair(curVals, suggestions)
                 }.getOrNull()
@@ -1744,10 +1766,10 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                                     Text("Compléter depuis la base (${'$'}{sugs.size})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
                                     TextButton(onClick = { sugs.forEach { (f, v, _) -> fillBaseField(f.id, v) } }) { Text("Tout remplir") }
                                 }
-                                sugs.forEach { (f, v, n) ->
+                                sugs.forEach { (f, v, note) ->
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
-                                            Text(f.label + (if (n > 1) "  (×$n fiches)" else ""), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(f.label + "  (" + note + ")", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             Text(v, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         TextButton(onClick = { fillBaseField(f.id, v) }) { Text("Remplir") }
