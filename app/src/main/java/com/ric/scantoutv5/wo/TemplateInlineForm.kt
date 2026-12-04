@@ -23,8 +23,11 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,7 +83,14 @@ fun TemplateInlineForm(
         return
     }
 
-    Column(modifier) {
+    Surface(
+        color = Color.White,
+        shape = RoundedCornerShape(10.dp),
+        shadowElevation = 1.dp,
+        modifier = modifier,
+    ) {
+    CompositionLocalProvider(LocalContentColor provides Color(0xFF1B1B1F)) {
+    Column(Modifier.padding(10.dp)) {
         for (block in doc.blocks) {
             when (block) {
                 is PvBlock.P -> {
@@ -97,12 +107,14 @@ fun TemplateInlineForm(
         val missing = template.tokens.filter { it !in rendered }
         if (missing.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
-            Text("Autres champs du modèle (en-tête / pied de page)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Autres champs du modèle (en-tête / pied de page)", style = MaterialTheme.typography.labelMedium, color = Color(0xFF5F6368))
             Spacer(Modifier.height(4.dp))
             missing.forEach { t ->
                 TokenFieldRow(t, template, valueOf, onChange, onReset, suggestionsFor, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf)
             }
         }
+    }
+    }
     }
 }
 
@@ -138,7 +150,7 @@ private fun InlineTokenField(
                 value = value,
                 onValueChange = onChange,
                 singleLine = true,
-                textStyle = TextStyle(fontSize = fontSizeSp.sp, color = if (lightOnDark) Color.White else MaterialTheme.colorScheme.onSurface),
+                textStyle = TextStyle(fontSize = fontSizeSp.sp, color = if (lightOnDark) Color.White else LocalContentColor.current),
                 decorationBox = { inner ->
                     Box(
                         Modifier
@@ -196,7 +208,7 @@ private fun InlineParagraph(
             for (m in tokenRe.findAll(run.text)) {
                 if (m.range.first > last) {
                     Text(run.text.substring(last, m.range.first), fontSize = fs.sp,
-                        color = if (lightOnDark) Color.White else MaterialTheme.colorScheme.onSurface,
+                        color = if (lightOnDark) Color.White else LocalContentColor.current,
                         fontWeight = if (run.bold) FontWeight.Bold else FontWeight.Normal)
                 }
                 val token = m.groupValues[1]
@@ -221,7 +233,7 @@ private fun InlineParagraph(
             }
             if (last < run.text.length) {
                 Text(run.text.substring(last), fontSize = fs.sp,
-                    color = if (lightOnDark) Color.White else MaterialTheme.colorScheme.onSurface,
+                    color = if (lightOnDark) Color.White else LocalContentColor.current,
                     fontWeight = if (run.bold) FontWeight.Bold else FontWeight.Normal)
             }
         }
