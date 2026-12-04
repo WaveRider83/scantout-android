@@ -107,7 +107,23 @@ private fun pageText(context: android.content.Context, fileName: String): String
         ?: OcrSelectionStore.load(context, fileName).joinToString("\n")
 
 /** Texte OCR combiné : une capture seule, ou l'arborescence complète d'un groupe (sous-groupes inclus). */
+/** Sentinelle : portée OCR = toute l'arborescence (racine). */
+private const val OCR_ROOT = "__ocr_root__"
+
 private fun sourceOcrText(context: android.content.Context, path: String?, groupId: String?): String {
+    if (groupId == OCR_ROOT) {
+        val groups = com.ric.scantoutv5.GroupsStore.list(context)
+        val byParent = groups.groupBy { it.parentId }
+        val texts = mutableListOf<String>()
+        fun walk(id: String) {
+            groups.firstOrNull { it.id == id }?.let { g ->
+                g.pages.forEach { p -> pageText(context, p).trim().takeIf { it.isNotBlank() }?.let { texts += it } }
+            }
+            byParent[id].orEmpty().forEach { walk(it.id) }
+        }
+        groups.filter { it.parentId == null }.forEach { walk(it.id) }
+        return texts.joinToString("\n\n")
+    }
     if (groupId != null) {
         val groups = com.ric.scantoutv5.GroupsStore.list(context)
         val byParent = groups.groupBy { it.parentId }
@@ -275,15 +291,17 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     val ocrTokens = remember(suggestionScopeId, sourcePath) { ocrTokensOf(context, sourcePath, suggestionScopeId) }
     val ocrRawText = remember(suggestionScopeId, sourcePath) { ocrRawTextOf(context, sourcePath, suggestionScopeId) }
     val scopeGroups = remember(suggestionScopeId) {
-        if (suggestionScopeId == null) null
+        val all = com.ric.scantoutv5.GroupsStore.list(context)
+        if (suggestionScopeId == OCR_ROOT) {
+            Triple(emptyList<com.ric.scantoutv5.CaptureGroup>(), all.filter { it.parentId == null }, null as String?)
+        } else if (suggestionScopeId == null) null
         else {
-            val all = com.ric.scantoutv5.GroupsStore.list(context)
             val byId = all.associateBy { it.id }
             val chain = mutableListOf<com.ric.scantoutv5.CaptureGroup>()
             var cur = byId[suggestionScopeId]; var guard = 0
             while (cur != null && guard++ < 100) { chain.add(0, cur); cur = cur.parentId?.let { byId[it] } }
             val children = all.filter { it.parentId == suggestionScopeId }
-            val parentId = byId[suggestionScopeId]?.parentId
+            val parentId = byId[suggestionScopeId]?.parentId ?: OCR_ROOT
             Triple(chain, children, parentId)
         }
     }
@@ -303,13 +321,20 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 }
                 Text("OCR :", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))
-                chain.forEachIndexed { i, g ->
-                    if (i > 0) Text(" › ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (g.id == suggestionScopeId) {
-                        Text(g.name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.widthIn(min = 0.dp, max = 150.dp))
-                    } else {
-                        TextButton(onClick = { suggestionScopeId = g.id }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                            Text(g.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                if (suggestionScopeId == OCR_ROOT) {
+                    Text("Racine (tous les groupes)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                } else {
+                    TextButton(onClick = { suggestionScopeId = OCR_ROOT }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                        Text("Racine", style = MaterialTheme.typography.labelSmall)
+                    }
+                    chain.forEachIndexed { i, g ->
+                        Text(" › ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (g.id == suggestionScopeId) {
+                            Text(g.name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.widthIn(min = 0.dp, max = 150.dp))
+                        } else {
+                            TextButton(onClick = { suggestionScopeId = g.id }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                                Text(g.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -737,6 +762,24 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         val path = sourcePath
         val scope = suggestionScopeId ?: sourceGroupId
         if (path == null && scope == null) return mapOf("ocr_source" to "", "ocr_group" to "", "ocr_group_path" to "", "ocr_group_count" to "0")
+        if (scope == OCR_ROOT) {
+            val allGroups = com.ric.scantoutv5.GroupsStore.list(context)
+            val byParent = allGroups.groupBy { it.parentId }
+            val texts = mutableListOf<String>()
+            var pages = 0
+            fun walkAll(g: com.ric.scantoutv5.CaptureGroup) {
+                pages += g.pages.size
+                g.pages.forEach { p -> OcrSelectionStore.textOf(context, p)?.trim()?.takeIf { it.isNotBlank() }?.let { texts += it } }
+                byParent[g.id].orEmpty().forEach(::walkAll)
+            }
+            allGroups.filter { it.parentId == null }.forEach(::walkAll)
+            return mapOf(
+                "ocr_source" to "",
+                "ocr_group" to texts.joinToString("\n\n"),
+                "ocr_group_path" to "Racine",
+                "ocr_group_count" to pages.toString(),
+            )
+        }
         if (scope != null) {
             val allGroups = com.ric.scantoutv5.GroupsStore.list(context)
             val byId = allGroups.associateBy { it.id }
