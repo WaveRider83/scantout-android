@@ -5,7 +5,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** Fiche client/machine locale (une ligne = une machine). Stockage 100 % local. */
+/**
+ * Fiche client = une ligne de la base **table « Clients »** (table système utilisateur,
+ * entièrement modifiable). L'ancien stockage `wo_clients.json` est migré automatiquement
+ * (renommé en `wo_clients.json.migrated`) au premier accès.
+ *
+ * Les champs reconnus : name, address, phone, attention, vat, siren, siret, contract, modele,
+ * sn, wStart, wEnd (id = clé). Un champ « Texte OCR » (libellé) accueille le texte OCR validé.
+ * Champs personnalisés ajoutés par l'utilisateur : conservés tels quels (non lus ici).
+ */
 data class WoClient(
     val name: String = "",
     val address: String = "",
@@ -29,7 +37,6 @@ data class WoClient(
         put("updatedAt", updatedAt)
         if (extra.isNotEmpty()) put("extra", JSONObject(extra))
     }
-
     companion object {
         fun fromJson(o: JSONObject) = WoClient(
             name = o.optString("name"), address = o.optString("address"),
@@ -45,79 +52,44 @@ data class WoClient(
     }
 }
 
-/** Résultat d'un import de textes OCR validés vers la base clients. */
+/** Résultat d'un import de textes OCR validés vers la table Clients. */
 data class OcrImportResult(val added: Int, val updated: Int, val skipped: Int)
 
 object WoClients {
-    private const val FILE = "wo_clients.json"
-    private const val MAX_ENTRIES = 5000
+    private const val LEGACY_FILE = "wo_clients.json"
+    private const val LEGACY_MIGRATED = "wo_clients.json.migrated"
+    private const val PREFS = "wo_prefs"
+    private const val PREF_DONE = "clients_migrated_v1"
+    private const val PREF_TABLE = "clients_table_id"
+    private const val NOTE_LABEL = "Texte OCR"
 
-    private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
-    private fun firstSn(text: String): String =
-        snToken.findAll(text).map { it.value.trim('-', '_', '.', '/') }
+    private val FIELD_KEYS = listOf("name", "address", "phone", "attention", "vat", "siren", "siret", "contract", "modele", "sn", "wStart", "wEnd")
+
+    private fun normKey(s: String) = s.lowercase().replace(Regex("[^a-z0-9]"), "")
+    private fun firstSn(text: String) =
+        Regex("""[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]""").findAll(text).map { it.value.trim('-', '_', '.', '/') }
             .firstOrNull { it.length in 5..20 && it.any(Char::isLetter) && it.any(Char::isDigit) } ?: ""
 
-    /**
-     * Importe des textes OCR VALIDÉS comme fiches de la base.
-     * entries = (nomCapture, nomGroupe, texteValidé). Déduplication : SN identique → mise à jour
-     * de la fiche existante (texte extra fusionné, autres champs conservés) ; sans SN, texte brut
-     * identique déjà présent → ignoré. Le texte complet est conservé dans extra["texte_ocr"].
-     */
-    @Synchronized
-    fun importOcrEntries(context: Context, entries: List<Triple<String, String, String>>): OcrImportResult {
-        val cur = all(context).toMutableList()
-        var added = 0; var updated = 0; var skipped = 0
-        val now = System.currentTimeMillis()
-        for ((source, group, text) in entries) {
-            val t = text.trim()
-            if (t.isEmpty()) { skipped++; continue }
-            val sn = firstSn(t)
-            val existingIdx = if (sn.isNotBlank()) cur.indexOfFirst { it.sn.equals(sn, ignoreCase = true) } else -1
-            if (existingIdx >= 0) {
-                val ex = cur[existingIdx]
-                val extra = ex.extra.toMutableMap()
-                extra["texte_ocr"] = t
-                extra["source_ocr"] = source
-                cur[existingIdx] = ex.copy(extra = extra, updatedAt = now)
-                updated++
-            } else {
-                val dup = cur.indexOfFirst { it.extra["texte_ocr"] == t }
-                if (dup >= 0) {
-                    val ex = cur[dup]
-                    val needsUpdate = ex.extra["source_ocr"] != source || (sn.isNotBlank() && ex.sn.isBlank())
-                    if (needsUpdate) {
-                        cur[dup] = ex.copy(
-                            sn = if (ex.sn.isBlank()) sn else ex.sn,
-                            extra = ex.extra.toMutableMap().apply {
-                                put("texte_ocr", t); put("source_ocr", source)
-                            },
-                            updatedAt = now
-                        )
-                        updated++
-                    } else {
-                        skipped++
-                    }
-                } else {
-                    cur.add(
-                        WoClient(
-                            name = group, sn = sn,
-                            extra = mapOf("texte_ocr" to t, "source_ocr" to source),
-                            updatedAt = now
-                        )
-                    )
-                    added++
-                }
-            }
-        }
-        if (added + updated > 0) saveAll(context, cur)
-        return OcrImportResult(added, updated, skipped)
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** Table Clients : préférence mémorisée → libellé « Clients » → toute table avec clé « sn ». */
+    private fun clientsTable(ctx: Context): TableDef? {
+        prefs(ctx).getString(PREF_TABLE, null)?.let { id -> BaseSchema.table(ctx, id)?.let { return it } }
+        val all = BaseSchema.all(ctx)
+        val t = all.firstOrNull { it.label.equals("Clients", true) }
+            ?: all.firstOrNull { tbl -> tbl.fields.any { it.id == "sn" && it.key } }
+        t?.let { prefs(ctx).edit().putString(PREF_TABLE, it.id).apply() }
+        return t
     }
 
-    private fun file(ctx: Context) = File(ctx.filesDir, FILE)
+    private fun noteField(table: TableDef) = table.fields.firstOrNull { it.label.equals(NOTE_LABEL, true) }
 
-    @Synchronized
-    fun all(ctx: Context): List<WoClient> {
-        val f = file(ctx)
+    private fun ensureNoteField(ctx: Context, table: TableDef): TableDef =
+        if (noteField(table) != null) table
+        else BaseSchema.addField(ctx, table.id, NOTE_LABEL, FieldType.TEXT)?.let { BaseSchema.table(ctx, table.id) } ?: table
+
+    private fun readLegacy(ctx: Context): List<WoClient> {
+        val f = File(ctx.filesDir, LEGACY_FILE)
         if (!f.exists()) return emptyList()
         return runCatching {
             val arr = JSONArray(f.readText())
@@ -125,69 +97,101 @@ object WoClients {
         }.getOrDefault(emptyList())
     }
 
-    @Synchronized
-    fun saveAll(ctx: Context, list: List<WoClient>) {
-        val arr = JSONArray()
-        list.take(MAX_ENTRIES).forEach { arr.put(it.toJson()) }
-        file(ctx).writeText(arr.toString())
+    private fun clientToValues(c: WoClient): LinkedHashMap<String, String> {
+        val out = LinkedHashMap<String, String>()
+        if (c.name.isNotBlank()) out["name"] = c.name
+        if (c.address.isNotBlank()) out["address"] = c.address
+        if (c.phone.isNotBlank()) out["phone"] = c.phone
+        if (c.attention.isNotBlank()) out["attention"] = c.attention
+        if (c.vat.isNotBlank()) out["vat"] = c.vat
+        if (c.siren.isNotBlank()) out["siren"] = c.siren
+        if (c.siret.isNotBlank()) out["siret"] = c.siret
+        if (c.contract.isNotBlank()) out["contract"] = c.contract
+        if (c.modele.isNotBlank()) out["modele"] = c.modele
+        if (c.sn.isNotBlank()) out["sn"] = c.sn
+        if (c.wStart.isNotBlank()) out["wStart"] = c.wStart
+        if (c.wEnd.isNotBlank()) out["wEnd"] = c.wEnd
+        return out
     }
 
-    private fun normKey(s: String) = s.lowercase().replace(Regex("[^a-z0-9]"), "")
+    private fun noteText(c: WoClient): String {
+        val t = c.extra["texte_ocr"].orEmpty().trim()
+        if (t.isEmpty()) return ""
+        val src = c.extra["source_ocr"].orEmpty().trim()
+        return if (src.isNotBlank()) "$t\n[source : $src]" else t
+    }
 
-    /** Upsert : clé = SN non vide, sinon siret, sinon (nom+siren). Retourne le nombre ajoutés/mis à jour. */
+    private fun rowToClient(ctx: Context, table: TableDef, row: BaseRow): WoClient {
+        val v = row.values
+        val note = noteField(table)?.let { v[it.id] }?.takeIf { it.isNotBlank() }
+        return WoClient(
+            name = v["name"].orEmpty(), address = v["address"].orEmpty(), phone = v["phone"].orEmpty(),
+            attention = v["attention"].orEmpty(), vat = v["vat"].orEmpty(), siren = v["siren"].orEmpty(),
+            siret = v["siret"].orEmpty(), contract = v["contract"].orEmpty(), modele = v["modele"].orEmpty(),
+            sn = v["sn"].orEmpty(), wStart = v["wStart"].orEmpty(), wEnd = v["wEnd"].orEmpty(),
+            updatedAt = row.updatedAt,
+            extra = if (note != null) mapOf("texte_ocr" to note) else emptyMap(),
+        )
+    }
+
+    private fun matchRow(v: Map<String, String>, sn: String, siret: String, siren: String, name: String): Boolean {
+        if (sn.isNotBlank() && normKey(v["sn"].orEmpty()) == sn) return true
+        if (sn.isBlank() && siret.isNotBlank() && normKey(v["siret"].orEmpty()) == siret && name.isNotBlank() && normKey(v["name"].orEmpty()) == name) return true
+        if (sn.isBlank() && siren.isNotBlank() && normKey(v["siren"].orEmpty()) == siren && name.isNotBlank() && normKey(v["name"].orEmpty()) == name) return true
+        return false
+    }
+
+    /** Migration unique wo_clients.json → table Clients de la base. Idempotente. */
     @Synchronized
-    fun upsertAll(ctx: Context, rows: List<WoClient>): Int {
-        val cur = all(ctx).toMutableList()
-        var n = 0
-        for (r in rows) {
-            if (r.name.isBlank() && r.sn.isBlank()) continue
-            val idx = cur.indexOfFirst { existing ->
-                (r.sn.isNotBlank() && normKey(existing.sn) == normKey(r.sn)) ||
-                    (r.sn.isBlank() && r.siret.isNotBlank() && normKey(existing.siret) == normKey(r.siret) && r.name.isNotBlank() && normKey(existing.name) == normKey(r.name)) ||
-                    (r.sn.isBlank() && r.siren.isNotBlank() && normKey(existing.siren) == normKey(r.siren) && normKey(existing.name) == normKey(r.name) && r.name.isNotBlank())
+    fun migrateIfNeeded(ctx: Context) {
+        if (prefs(ctx).getBoolean(PREF_DONE, false)) return
+        var table = clientsTable(ctx) ?: return // pas de table Clients : on réessaiera au prochain lancement
+        val legacy = readLegacy(ctx)
+        val now = System.currentTimeMillis()
+        if (legacy.isNotEmpty()) {
+            if (legacy.any { noteText(it).isNotBlank() }) table = ensureNoteField(ctx, table)
+            val noteId = noteField(table)?.id
+            val rows = BaseTable.all(ctx, table.id)
+            val out = rows.toMutableList()
+            for (c in legacy) {
+                val values = clientToValues(c)
+                val note = noteText(c)
+                if (note.isNotBlank() && noteId != null) values[noteId] = note
+                if (values.isEmpty()) continue
+                val snN = normKey(c.sn); val siretN = normKey(c.siret); val sirenN = normKey(c.siren); val nameN = normKey(c.name)
+                val existingIdx = out.indexOfFirst { r -> matchRow(r.values, snN, siretN, sirenN, nameN) }
+                if (existingIdx >= 0) {
+                    val cur = out[existingIdx]
+                    val merged = LinkedHashMap(cur.values)
+                    for ((k, v) in values) if (v.isNotBlank()) merged[k] = v
+                    // fusion des notes : on concatène sans écraser
+                    if (note.isNotBlank() && noteId != null) {
+                        val old = merged[noteId].orEmpty()
+                        merged[noteId] = if (old.isBlank()) note else if (old.contains(note)) old else old + "\n" + note
+                    }
+                    out[existingIdx] = cur.copy(values = merged, updatedAt = now)
+                } else {
+                    out.add(BaseRow(BaseRow.newId(), values, now, now))
+                }
             }
-            if (idx >= 0) cur[idx] = r.copy(updatedAt = System.currentTimeMillis()) else cur.add(r.copy(updatedAt = System.currentTimeMillis()))
-            n++
+            if (out.size != rows.size || legacy.isNotEmpty()) BaseTable.saveAll(ctx, table.id, out)
+            runCatching {
+                val src = File(ctx.filesDir, LEGACY_FILE)
+                if (src.exists()) src.renameTo(File(ctx.filesDir, LEGACY_MIGRATED))
+            }
         }
-        saveAll(ctx, cur.sortedByDescending { it.updatedAt })
-        return n
+        prefs(ctx).edit().putBoolean(PREF_DONE, true).apply()
     }
 
     @Synchronized
-    fun upsertOne(ctx: Context, c: WoClient) = upsertAll(ctx, listOf(c))
+    fun all(ctx: Context): List<WoClient> {
+        migrateIfNeeded(ctx)
+        val table = clientsTable(ctx)
+            ?: return readLegacy(ctx).sortedByDescending { it.updatedAt } // table absente : on sert l'ancien fichier plutôt que rien
+        return BaseTable.all(ctx, table.id).map { rowToClient(ctx, table, it) }.sortedByDescending { it.updatedAt }
+    }
 
-    /** Supprime la fiche exacte (même contenu). Retourne le nombre supprimé (0 ou 1). */
     @Synchronized
-    fun remove(ctx: Context, target: WoClient): Int {
-        val cur = all(ctx)
-        val idx = cur.indexOfFirst { it == target }
-        if (idx < 0) return 0
-        saveAll(ctx, cur.filterIndexed { i, _ -> i != idx })
-        return 1
-    }
-
-    /** Remplace une fiche précise de façon atomique (lecture+écriture sous le même verrou). */
-    @Synchronized
-    fun replace(ctx: Context, target: WoClient, updated: WoClient) {
-        val cur = all(ctx).toMutableList()
-        val idx = cur.indexOfFirst { it == target }
-        val finalList = if (idx >= 0) { cur[idx] = updated.copy(updatedAt = System.currentTimeMillis()); cur }
-                        else cur + updated.copy(updatedAt = System.currentTimeMillis())
-        saveAll(ctx, finalList)
-    }
-
-    /** Correspondance exacte (normalisée) sur le SN — utilisée pour l'auto-remplissage du WO. */
-    fun findBySn(ctx: Context, sn: String): WoClient? {
-        val n = normKey(sn)
-        if (n.length < 4) return null
-        return all(ctx).firstOrNull { normKey(it.sn) == n }
-    }
-
-    /**
-     * Détection dans un texte OCR brut : cherche (hors tout le reste) le premier SN de la base
-     * présent dans le texte, tolérant espaces/ponctuation et préfixes parasites (« SN », « S/N », « (21) »…).
-     * Retourne le client dont le SN normalisé est contenu dans le texte (le plus long si plusieurs).
-     */
     fun findBySnInText(ctx: Context, rawText: String): WoClient? {
         val hay = normKey(rawText)
         if (hay.length < 6) return null
@@ -200,21 +204,99 @@ object WoClients {
         return best
     }
 
-    fun search(ctx: Context, query: String, limit: Int = 12): List<WoClient> {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) return all(ctx).take(limit)
-        val nq = normKey(q)
-        return all(ctx).filter {
-            it.name.lowercase().contains(q) || it.sn.lowercase().contains(q) ||
-                it.siren.contains(q) || it.siret.contains(q) || it.phone.contains(q) ||
-                normKey(it.name).contains(nq) || normKey(it.sn).contains(nq) ||
-                it.extra.values.any { v -> v.lowercase().contains(q) }
-        }.take(limit)
+    @Synchronized
+    fun findBySn(ctx: Context, sn: String): WoClient? {
+        val n = normKey(sn)
+        if (n.length < 4) return null
+        return all(ctx).firstOrNull { normKey(it.sn) == n }
     }
 
-    fun clear(ctx: Context) {
-        file(ctx).delete()
+    /** Upsert : clé = SN non vide, sinon siret+nom, sinon siren+nom. */
+    @Synchronized
+    fun upsertAll(ctx: Context, rows: List<WoClient>): Int {
+        migrateIfNeeded(ctx)
+        val table = clientsTable(ctx) ?: return 0
+        var t = table
+        if (rows.any { it.extra["texte_ocr"]?.isNotBlank() == true }) t = ensureNoteField(ctx, t)
+        val noteId = noteField(t)?.id
+        val cur = BaseTable.all(ctx, t.id).toMutableList()
+        var n = 0
+        val now = System.currentTimeMillis()
+        for (r in rows) {
+            if (r.name.isBlank() && r.sn.isBlank() && r.siret.isBlank() && r.siren.isBlank()) continue
+            val snN = normKey(r.sn); val siretN = normKey(r.siret); val sirenN = normKey(r.siren); val nameN = normKey(r.name)
+            val idx = cur.indexOfFirst { matchRow(it.values, snN, siretN, sirenN, nameN) }
+            val values = clientToValues(r).toMutableMap()
+            val note = noteText(r)
+            if (note.isNotBlank() && noteId != null) values[noteId] = note
+            if (idx >= 0) {
+                val merged = LinkedHashMap(cur[idx].values)
+                for ((k, v) in values) if (v.isNotBlank()) merged[k] = v
+                if (note.isNotBlank() && noteId != null) {
+                    val old = merged[noteId].orEmpty()
+                    if (old.isNotBlank() && !old.contains(note)) merged[noteId] = old + "\n" + note
+                }
+                cur[idx] = cur[idx].copy(values = merged, updatedAt = now)
+            } else {
+                cur.add(BaseRow(BaseRow.newId(), values, now, now))
+            }
+            n++
+        }
+        if (n > 0) BaseTable.saveAll(ctx, t.id, cur.sortedByDescending { it.updatedAt })
+        return n
     }
 
-    fun count(ctx: Context): Int = all(ctx).size
+    fun upsertOne(ctx: Context, c: WoClient) = upsertAll(ctx, listOf(c))
+
+    /** Importe des textes OCR validés : dédup par SN (ou texte identique), texte conservé dans « Texte OCR ». */
+    @Synchronized
+    fun importOcrEntries(ctx: Context, entries: List<Triple<String, String, String>>): OcrImportResult {
+        migrateIfNeeded(ctx)
+        val t0 = clientsTable(ctx) ?: return OcrImportResult(0, 0, entries.size)
+        var t = ensureNoteField(ctx, t0)
+        val noteId = noteField(t)?.id ?: return OcrImportResult(0, 0, entries.size)
+        val cur = BaseTable.all(ctx, t.id).toMutableList()
+        val now = System.currentTimeMillis()
+        var added = 0; var updated = 0; var skipped = 0
+        for ((source, group, text) in entries) {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) { skipped++; continue }
+            val noteVal = if (source.isNotBlank()) "$trimmed\n[source : $source]" else trimmed
+            val sn = firstSn(trimmed)
+            val snN = normKey(sn)
+            val idx = if (snN.length >= 6) cur.indexOfFirst { normKey(it.values["sn"].orEmpty()) == snN }
+                      else cur.indexOfFirst { it.values[noteId] == noteVal || it.values[noteId]?.contains(trimmed) == true }
+            if (idx >= 0) {
+                val row = cur[idx]
+                val v = LinkedHashMap(row.values)
+                val old = v[noteId].orEmpty()
+                if (!old.contains(trimmed)) v[noteId] = if (old.isBlank()) noteVal else old + "\n" + noteVal
+                if (snN.isNotBlank() && v["sn"].isNullOrBlank()) v["sn"] = sn
+                if (group.isNotBlank() && v["name"].isNullOrBlank()) v["name"] = group
+                cur[idx] = row.copy(values = v, updatedAt = now)
+                updated++
+            } else {
+                val v = LinkedHashMap<String, String>()
+                if (group.isNotBlank()) v["name"] = group
+                if (sn.isNotBlank()) v["sn"] = sn
+                v[noteId] = noteVal
+                cur.add(BaseRow(BaseRow.newId(), v, now, now))
+                added++
+            }
+        }
+        if (added + updated > 0) BaseTable.saveAll(ctx, t.id, cur)
+        return OcrImportResult(added, updated, skipped)
+    }
+
+    /** Supprime la fiche exacte. */
+    @Synchronized
+    fun remove(ctx: Context, target: WoClient): Int {
+        migrateIfNeeded(ctx)
+        val table = clientsTable(ctx) ?: return 0
+        val rows = BaseTable.all(ctx, table.id)
+        val idx = rows.indexOfFirst { rowToClient(ctx, table, it) == target }
+        if (idx < 0) return 0
+        BaseTable.saveAll(ctx, table.id, rows.filterIndexed { i, _ -> i != idx })
+        return 1
+    }
 }
