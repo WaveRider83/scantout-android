@@ -98,20 +98,47 @@ private fun parseDateLoose(s: String): Date? {
     return null
 }
 
-private fun ocrTokensOf(context: android.content.Context, path: String?): List<String> {
-    if (path == null) return emptyList()
-    val f = File(path)
-    val text = OcrSelectionStore.loadText(context, f.name)?.takeIf { it.isNotBlank() }
-        ?: OcrSelectionStore.load(context, f.name).joinToString("\n")
-    return ocrTokensOfText(text)
+private fun pageText(context: android.content.Context, fileName: String): String =
+    OcrSelectionStore.loadText(context, fileName)?.takeIf { it.isNotBlank() }
+        ?: OcrSelectionStore.load(context, fileName).joinToString("\n")
+
+/** Texte OCR combiné : une capture seule, ou l'arborescence complète d'un groupe (sous-groupes inclus). */
+private fun sourceOcrText(context: android.content.Context, path: String?, groupId: String?): String {
+    if (groupId != null) {
+        val groups = com.ric.scantoutv5.GroupsStore.list(context)
+        val byParent = groups.groupBy { it.parentId }
+        val texts = mutableListOf<String>()
+        fun walk(id: String) {
+            groups.firstOrNull { it.id == id }?.let { g ->
+                g.pages.forEach { p -> pageText(context, p).trim().takeIf { it.isNotBlank() }?.let { texts += it } }
+            }
+            byParent[id].orEmpty().forEach { walk(it.id) }
+        }
+        walk(groupId)
+        return texts.joinToString("\n\n")
+    }
+    if (path == null) return ""
+    return pageText(context, java.io.File(path).name)
 }
 
-private fun ocrRawTextOf(context: android.content.Context, path: String?): String {
-    if (path == null) return ""
-    val f = File(path)
-    return OcrSelectionStore.loadText(context, f.name)?.takeIf { it.isNotBlank() }
-        ?: OcrSelectionStore.load(context, f.name).joinToString("\n")
-}
+private fun ocrTokensOf(context: android.content.Context, path: String?, groupId: String? = null): List<String> =
+    ocrTokensOfText(sourceOcrText(context, path, groupId))
+
+private fun ocrRawTextOf(context: android.content.Context, path: String?, groupId: String? = null): String =
+    sourceOcrText(context, path, groupId)
+
+/** Lignes « nom » plausibles (raison sociale, contact…) pour les suggestions de nom client. */
+private fun nameCandidatesOf(rawText: String): List<String> =
+    rawText.lines().map { it.trim() }
+        .filter { l ->
+            l.length in 4..48 &&
+                l.count { it.isLetter() } >= 4 &&
+                l.count { it.isDigit() } <= 1 &&
+                l.split(Regex("\\s+")).filter { it.isNotBlank() }.size >= 2
+        }
+        .map { it.replace(Regex("\\s{2,}"), " ") }
+        .distinct()
+        .take(12)
 
 private fun ocrTokensOfText(text: String): List<String> {
     if (text.isBlank()) return emptyList()
@@ -226,7 +253,7 @@ private fun syncScantoutRow(ctx: android.content.Context, p: WoProfile) {
 }
 
 @Composable
-fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String? = null) {
+fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String? = null, sourceGroupId: String? = null) {
     val context = LocalContext.current
     var baseClients by remember { mutableStateOf<List<WoClient>>(emptyList()) }
     LaunchedEffect(Unit) {
@@ -239,8 +266,8 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     val prefs = remember { context.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
-    val ocrTokens = remember { ocrTokensOf(context, sourcePath) }
-    val ocrRawText = remember { ocrRawTextOf(context, sourcePath) }
+    val ocrTokens = remember(sourceGroupId, sourcePath) { ocrTokensOf(context, sourcePath, sourceGroupId) }
+    val ocrRawText = remember(sourceGroupId, sourcePath) { ocrRawTextOf(context, sourcePath, sourceGroupId) }
     val snCandidates = remember(ocrTokens) {
         ocrTokens.filter { t -> t.any { it.isDigit() } && t.any { it.isLetter() } }
             .sortedByDescending { it.length }
@@ -252,6 +279,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         ocrTokens.filter { it.matches(Regex("""\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}""")) }.distinct()
     }
     val ocrDateChoices = if (ocrDates.isNotEmpty()) ocrDates else ocrTokens
+    val nameCandidates = remember(ocrRawText) { nameCandidatesOf(ocrRawText) }
 
     var sn by remember { mutableStateOf(snCandidates.firstOrNull() ?: "") }
     var snTouched by remember { mutableStateOf(false) }
@@ -579,11 +607,33 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         return overrides to logs
     }
 
-    /** Valeurs OCR issues de la capture source et de son groupe (et sous-groupes). */
+    /** Valeurs OCR issues de la capture source (ou du groupe sélectionné) et de l'arborescence sous-jacente. */
     fun ocrGroupValues(): Map<String, String> {
         val path = sourcePath
-        if (path == null) return mapOf("ocr_source" to "", "ocr_group" to "", "ocr_group_path" to "", "ocr_group_count" to "0")
-        val fileName = java.io.File(path).name
+        if (path == null && sourceGroupId == null) return mapOf("ocr_source" to "", "ocr_group" to "", "ocr_group_path" to "", "ocr_group_count" to "0")
+        if (sourceGroupId != null) {
+            val allGroups = com.ric.scantoutv5.GroupsStore.list(context)
+            val byId = allGroups.associateBy { it.id }
+            val chain = mutableListOf<com.ric.scantoutv5.CaptureGroup>()
+            var cur = byId[sourceGroupId]; var guard = 0
+            while (cur != null && guard++ < 100) { chain.add(0, cur); cur = cur.parentId?.let { byId[it] } }
+            val texts = mutableListOf<String>()
+            var pages = 0
+            val byParent = allGroups.groupBy { it.parentId }
+            fun walk(g: com.ric.scantoutv5.CaptureGroup) {
+                pages += g.pages.size
+                g.pages.forEach { p -> OcrSelectionStore.textOf(context, p)?.trim()?.takeIf { it.isNotBlank() }?.let { texts += it } }
+                byParent[g.id].orEmpty().forEach(::walk)
+            }
+            chain.lastOrNull()?.let { walk(it) }
+            return mapOf(
+                "ocr_source" to "",
+                "ocr_group" to texts.joinToString("\n\n"),
+                "ocr_group_path" to chain.joinToString(" / ") { it.name },
+                "ocr_group_count" to pages.toString(),
+            )
+        }
+        val fileName = java.io.File(path!!).name
         val srcText = OcrSelectionStore.textOf(context, fileName)?.trim().orEmpty()
         val groups = com.ric.scantoutv5.GroupsStore.list(context)
         val byParent = groups.groupBy { it.parentId }
@@ -1197,7 +1247,8 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                                 androidx.compose.material3.AssistChip(onClick = {
                                     tokenOverrides = tokenOverrides.toMutableMap().apply { put(snTok, t) }
                                     sn = t
-                                }, label = { Text(t, maxLines = 1) })
+                                }, label = { Text(t, maxLines = 1) },
+                                    trailingIcon = { com.ric.scantoutv5.CopySuggestionIcon(t) })
                             }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -1312,7 +1363,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         snCandidates.take(4).forEach { t ->
-                            androidx.compose.material3.AssistChip(onClick = { sn = t; snTouched = true }, label = { Text(t, maxLines = 1) })
+                            androidx.compose.material3.AssistChip(onClick = { sn = t; snTouched = true }, label = { Text(t, maxLines = 1) }, trailingIcon = { com.ric.scantoutv5.CopySuggestionIcon(t) })
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -1322,7 +1373,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 if (showKey("modele") && modeleCandidates.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         modeleCandidates.take(4).forEach { t ->
-                            androidx.compose.material3.AssistChip(onClick = { modele = t }, label = { Text(t, maxLines = 1) })
+                            androidx.compose.material3.AssistChip(onClick = { modele = t }, label = { Text(t, maxLines = 1) }, trailingIcon = { com.ric.scantoutv5.CopySuggestionIcon(t) })
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -1342,7 +1393,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                if (showKey("client_nom")) Field("Nom du client", clientName, { clientName = it }, suggestions = sug("clientName", clientName), ocrChoices = ocrTokens, baseChoices = sug("clientName", clientName))
+                if (showKey("client_nom")) Field("Nom du client", clientName, { clientName = it }, suggestions = sug("clientName", clientName), ocrChoices = (nameCandidates + ocrTokens).distinct(), baseChoices = sug("clientName", clientName))
                 if (showKey("client_nom")) Spacer(Modifier.height(8.dp))
                 if (showKey("adresse")) Field("Adresse", address, { address = it }, singleLine = false, suggestions = sug("address", address), ocrChoices = ocrTokens, baseChoices = sug("address", address))
                 if (showKey("adresse")) Spacer(Modifier.height(8.dp))
