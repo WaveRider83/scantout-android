@@ -322,11 +322,16 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         val q = sn.trim()
         if (q.length >= 4) {
             val match = withContext(Dispatchers.IO) { WoClients.findBySn(context, q) }
-            // Ne pas écraser des corrections manuelles : n'applique que si le formulaire
-            // est encore tel que le dernier auto-remplissage l'a laissé (ou jamais rempli).
-            if (match != null && (lastAutoFill == null || formSnapshot() == lastAutoFill)) {
-                fillFrom(match)
-                if (match.vat.isBlank() && match.name.isNotBlank()) {
+            if (match != null) {
+                // Ne pas écraser des corrections manuelles : n'applique que si le formulaire
+                // est encore tel que le dernier auto-remplissage l'a laissé (ou jamais rempli).
+                if (lastAutoFill == null || formSnapshot() == lastAutoFill) {
+                    fillFrom(match)
+                } else if (vat.isBlank() && match.vat.isNotBlank()) {
+                    // TVA vide alors que le SN est connu : compléter la TVA sans toucher au reste.
+                    vat = match.vat
+                }
+                if (vat.isBlank() && match.vat.isBlank() && match.name.isNotBlank()) {
                     val m = withContext(Dispatchers.IO) { EntrepriseApi.search(match.name, match.address) }
                     if (m != null) {
                         if (vat.isBlank()) vat = m.tva ?: vat

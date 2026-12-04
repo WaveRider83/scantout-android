@@ -149,9 +149,8 @@ object WoClients {
     @Synchronized
     fun migrateIfNeeded(ctx: Context) {
         val (legacy, fromMigrated) = readLegacy(ctx)
-        var table = clientsTable(ctx)
-        if (table == null) return // pas de table Clients : rien à migrer, l'utilisateur crée les siennes ; l'ancien fichier est conservé
-        if (prefs(ctx).getBoolean(PREF_DONE, false) && legacy.isEmpty()) return
+        if (prefs(ctx).getBoolean(PREF_DONE, false)) return // déjà migré — ne plus jamais re-fusionner
+        var table = clientsTable(ctx) ?: return
         val now = System.currentTimeMillis()
         if (legacy.isNotEmpty()) {
             if (legacy.any { noteText(it).isNotBlank() }) table = ensureNoteField(ctx, table)
@@ -220,7 +219,7 @@ object WoClients {
     @Synchronized
     fun upsertAll(ctx: Context, rows: List<WoClient>): Int {
         migrateIfNeeded(ctx)
-        val table = clientsTable(ctx) ?: return 0
+        var table = clientsTable(ctx) ?: return 0
         var t = table
         if (rows.any { it.extra["texte_ocr"]?.isNotBlank() == true }) t = ensureNoteField(ctx, t)
         val noteId = noteField(t)?.id
@@ -297,7 +296,7 @@ object WoClients {
     @Synchronized
     fun remove(ctx: Context, target: WoClient): Int {
         migrateIfNeeded(ctx)
-        val table = clientsTable(ctx) ?: return 0
+        var table = clientsTable(ctx) ?: return 0
         val rows = BaseTable.all(ctx, table.id)
         val idx = rows.indexOfFirst { rowToClient(ctx, table, it) == target }
         if (idx < 0) return 0
