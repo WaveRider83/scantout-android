@@ -475,7 +475,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
         GroupEditScreen(groupId = editGroupId!!, onClose = {
             editGroupId = null
             groups = GroupsStore.list(context)
-        })
+        }, onOpenTemplates = onOpenTemplates, onOpenBase = onOpenBase)
         return
     }
 
