@@ -42,22 +42,35 @@ object EntrepriseApi {
 
     suspend fun search(name: String, address: String? = null): EntrepriseMatch? = withContext(Dispatchers.IO) {
         try {
-            // Requête multichamps : nom + adresse complète (l'API fait du plein-texte)
+            // Requête plein-texte ; si 0 résultat, on retire les tokens courts (initiales, « DR »…) et on réessaie
             val q = buildString {
                 append(name.trim())
                 if (!address.isNullOrBlank()) append(' ').append(address.trim().replace(',', ' ').replace(';', ' ').replace('\n', ' '))
             }.split(' ', '\t', '\n').filter { it.isNotBlank() }.joinToString(" ").take(250)
             if (q.isBlank()) return@withContext null
-            val url = "https://recherche-entreprises.api.gouv.fr/search?q=" +
-                URLEncoder.encode(q, "UTF-8") + "&per_page=5"
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("Accept", "application/json")
+            val nameTokens = q.split(' ')
+            val attempts = buildList {
+                add(q)
+                val noShort = nameTokens.filter { it.length > 2 }.joinToString(" ")
+                if (noShort != q) add(noShort)
+                val longest = nameTokens.maxByOrNull { it.length }
+                if (longest != null && longest.length > 3 && longest != noShort) add(longest)
             }
-            val body = conn.inputStream.bufferedReader().readText()
-            conn.disconnect()
-            val results = JSONObject(body).optJSONArray("results") ?: return@withContext null
+            var results: org.json.JSONArray? = null
+            for (attempt in attempts) {
+                val url = "https://recherche-entreprises.api.gouv.fr/search?q=" +
+                    URLEncoder.encode(attempt, "UTF-8") + "&per_page=5"
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    setRequestProperty("Accept", "application/json")
+                }
+                val body = conn.inputStream.bufferedReader().readText()
+                conn.disconnect()
+                val r = JSONObject(body).optJSONArray("results")
+                if (r != null && r.length() > 0) { results = r; break }
+            }
+            if (results == null) return@withContext null
             val nq = norm(name)
             val terms = nq.split(' ').filter { it.length > 2 }.toSet()
             val addrToks = address?.takeIf { it.isNotBlank() }?.let { addressTokens(it) } ?: emptySet()
