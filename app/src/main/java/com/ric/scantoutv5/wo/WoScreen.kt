@@ -952,6 +952,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         if (score <= 0) null
                         else EntrepriseMatch(name, siren, siret, tva.takeIf { it.isNotBlank() }, addr) to score
                     }.sortedByDescending { pair -> pair.second }
+                     .distinctBy { (m, _) -> m.siret.ifBlank { m.siren }.ifBlank { m.nom.lowercase() } }
                      .take(5).map { pair -> pair.first }
                 }.getOrDefault(emptyList())
             }
@@ -959,7 +960,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             if (r.isEmpty() && hospitalName != null && !q.equals(hospitalName, ignoreCase = true)) {
                 r = withContext(Dispatchers.IO) { EntrepriseApi.searchAll(hospitalName, effAddress.ifBlank { null }) }
             }
-            vatPickerResults = r
+            vatPickerResults = r.distinctBy { it.siret.ifBlank { it.siren }.ifBlank { it.nom.lowercase() } }
             vatPickerSearching = false
         }
     }
