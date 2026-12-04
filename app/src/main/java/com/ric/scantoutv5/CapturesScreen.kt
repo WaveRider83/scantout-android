@@ -960,6 +960,20 @@ private class GroupEntry(val group: CaptureGroup, override val depth: Int = 0, v
     override val time get() = oldest
 }
 
+
+/** Vignette décodée en arrière-plan (cache disque + LRU mémoire). */
+@Composable
+private fun rememberThumb(context: Context, file: java.io.File, rotation: Int, maxDim: Int): androidx.compose.ui.graphics.ImageBitmap? {
+    val state = androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+        initialValue = null, file.absolutePath, file.lastModified(), rotation, maxDim
+    ) {
+        value = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            ThumbCache.load(context, file, maxDim, rotation)?.asImageBitmap()
+        }
+    }
+    return state.value
+}
+
 @Composable
 fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, onOpenBase: (() -> Unit)? = null) {
     val context = LocalContext.current
@@ -1945,7 +1959,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                         val file = (entry as CaptureEntry).file
                         val depth = entry.depth; val indented = depth > 0
-                        val bmp = remember(file.absolutePath, file.lastModified(), rotationMap[file.name] ?: 0) { ThumbCache.load(context, file, 512, rotationMap[file.name] ?: 0)?.asImageBitmap() }
+                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 512)
                         val isChecked = file.absolutePath in checked
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier
                             .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
@@ -2023,7 +2037,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                         val file = (entry as CaptureEntry).file
                         val depth = entry.depth; val indented = depth > 0
-                        val bmp = remember(file.absolutePath, file.lastModified(), rotationMap[file.name] ?: 0) { ThumbCache.load(context, file, 512, rotationMap[file.name] ?: 0)?.asImageBitmap() }
+                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 512)
                         val isChecked = file.absolutePath in checked
                         Row(
                             Modifier.fillMaxWidth().height(IntrinsicSize.Min),
@@ -2105,7 +2119,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                         val file = (entry as CaptureEntry).file
                         val depth = entry.depth
-                        val bmp = remember(file.absolutePath, file.lastModified(), rotationMap[file.name] ?: 0) { ThumbCache.load(context, file, 256, rotationMap[file.name] ?: 0)?.asImageBitmap() }
+                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 256)
                         val isChecked = file.absolutePath in checked
                         val sn = remember(file.name) { OcrSelectionStore.loadText(context, file.name)?.let { snOf(it) }.orEmpty() }
                         Row(
@@ -2190,7 +2204,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                         val file = (entry as CaptureEntry).file
                         val depth = entry.depth; val indented = depth > 0
-                        val bmp = remember(file.absolutePath, file.lastModified(), rotationMap[file.name] ?: 0) { ThumbCache.load(context, file, 512, rotationMap[file.name] ?: 0)?.asImageBitmap() }
+                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 512)
                         val isChecked = file.absolutePath in checked
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
                             TreeGuides(depth)
