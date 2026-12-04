@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement as FlowArrangement
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -123,13 +122,15 @@ private fun InlineTokenField(
     status: Int,
     suggestions: List<String>,
     fontSizeSp: Float,
+    fillWidth: Boolean = false,
+    lightOnDark: Boolean = false,
     onChange: (String) -> Unit,
     onReset: () -> Unit,
     onPickSuggestion: (String) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val w = (value.length.coerceIn(3, 24) * 7.2f + 30f).dp
-    val color = statusColor(status)
+    val color = if (lightOnDark) Color(0xFF9CCC65) else statusColor(status)
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (required) Text("* ", color = MaterialTheme.colorScheme.error, fontSize = fontSizeSp.sp, fontWeight = FontWeight.Bold)
         Box {
@@ -137,13 +138,13 @@ private fun InlineTokenField(
                 value = value,
                 onValueChange = onChange,
                 singleLine = true,
-                textStyle = TextStyle(fontSize = fontSizeSp.sp, color = MaterialTheme.colorScheme.onSurface),
+                textStyle = TextStyle(fontSize = fontSizeSp.sp, color = if (lightOnDark) Color.White else MaterialTheme.colorScheme.onSurface),
                 decorationBox = { inner ->
                     Box(
                         Modifier
-                            .width(w)
+                            .let { if (fillWidth) it.fillMaxWidth() else it.width(w) }
                             .clip(RoundedCornerShape(6.dp))
-                            .background(color.copy(alpha = 0.10f))
+                            .background(if (lightOnDark) Color.White.copy(alpha = 0.15f) else color.copy(alpha = 0.10f))
                             .border(1.dp, color, RoundedCornerShape(6.dp))
                             .padding(horizontal = 6.dp, vertical = 3.dp),
                     ) { inner() }
@@ -181,6 +182,8 @@ private fun InlineParagraph(
     sourceOf: (String) -> String,
     isVatOf: (String) -> Boolean,
     isSirenOf: (String) -> Boolean,
+    lightOnDark: Boolean = false,
+    fillWidth: Boolean = false,
 ) {
     FlowRow(
         modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
@@ -193,6 +196,7 @@ private fun InlineParagraph(
             for (m in tokenRe.findAll(run.text)) {
                 if (m.range.first > last) {
                     Text(run.text.substring(last, m.range.first), fontSize = fs.sp,
+                        color = if (lightOnDark) Color.White else MaterialTheme.colorScheme.onSurface,
                         fontWeight = if (run.bold) FontWeight.Bold else FontWeight.Normal)
                 }
                 val token = m.groupValues[1]
@@ -202,6 +206,7 @@ private fun InlineParagraph(
                 InlineTokenField(
                     token = token, required = req, value = value, status = status,
                     suggestions = suggestionsFor(token), fontSizeSp = fs,
+                    fillWidth = fillWidth, lightOnDark = lightOnDark,
                     onChange = { v -> onChange(token, v) },
                     onReset = { onReset(token) },
                     onPickSuggestion = { v -> onChange(token, v) },
@@ -215,7 +220,9 @@ private fun InlineParagraph(
                 last = m.range.last + 1
             }
             if (last < run.text.length) {
-                Text(run.text.substring(last), fontSize = fs.sp, fontWeight = if (run.bold) FontWeight.Bold else FontWeight.Normal)
+                Text(run.text.substring(last), fontSize = fs.sp,
+                    color = if (lightOnDark) Color.White else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = if (run.bold) FontWeight.Bold else FontWeight.Normal)
             }
         }
     }
@@ -237,19 +244,23 @@ private fun InlineTable(
     isSirenOf: (String) -> Boolean,
 ) {
     val total = table.gridWidths.sum().coerceAtLeast(1)
-    Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxWidth()) {
         table.rows.forEach { row ->
-            Row {
+            Row(Modifier.fillMaxWidth()) {
                 row.forEachIndexed { i, cell ->
-                    val w = (table.gridWidths.getOrElse(i) { total / row.size.coerceAtLeast(1) }).toFloat() / total * 620f
+                    val w = (table.gridWidths.getOrElse(i) { total / row.size.coerceAtLeast(1) }).coerceAtLeast(1).toFloat()
+                    val fill = cell.fill?.let { Color(it or 0xFF000000) }
+                    val dark = fill != null && (0.299f * fill.red + 0.587f * fill.green + 0.114f * fill.blue) < 0.5f
                     Column(
                         Modifier
-                            .width(w.dp)
+                            .weight(w / total)
                             .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                            .let { if (fill != null) it.background(fill) else it }
                             .padding(4.dp),
+                        verticalArrangement = if (cell.vCenter) Arrangement.Center else Arrangement.Top,
                     ) {
                         cell.paras.forEach { p ->
-                            InlineParagraph(p.runs, template, rendered, valueOf, onChange, onReset, suggestionsFor, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf)
+                            InlineParagraph(p.runs, template, rendered, valueOf, onChange, onReset, suggestionsFor, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, lightOnDark = dark, fillWidth = true)
                         }
                     }
                 }
