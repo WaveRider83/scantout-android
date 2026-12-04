@@ -281,16 +281,24 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             var cur = byId[suggestionScopeId]; var guard = 0
             while (cur != null && guard++ < 100) { chain.add(0, cur); cur = cur.parentId?.let { byId[it] } }
             val children = all.filter { it.parentId == suggestionScopeId }
-            chain to children
+            val parentId = byId[suggestionScopeId]?.parentId
+            Triple(chain, children, parentId)
         }
     }
     var scopeMenuOpen by remember { mutableStateOf(false) }
-    val scopeBar: (@Composable () -> Unit)? = scopeGroups?.let { (chain, children) ->
+    val scopeBar: (@Composable () -> Unit)? = scopeGroups?.let { (chain, children, parentId) ->
         {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
             ) {
+                TextButton(
+                    onClick = { suggestionScopeId = parentId },
+                    enabled = parentId != null,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) {
+                    Text("↑ parent", style = MaterialTheme.typography.labelSmall)
+                }
                 Text("OCR :", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))
                 chain.forEachIndexed { i, g ->

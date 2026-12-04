@@ -126,10 +126,10 @@ fun TemplateInlineForm(
                     }
                 }
             }
-            scopeBar?.invoke()
             activeToken.value?.let { tok ->
                 SuggestionStrip(tok, suggestionsFor(tok), { v -> onChange(tok, v) }, { onReset(tok) })
             }
+            scopeBar?.invoke()
         }
     }
 }
