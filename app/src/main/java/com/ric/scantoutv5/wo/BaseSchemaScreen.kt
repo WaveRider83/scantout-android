@@ -158,6 +158,9 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
         var villeField by remember { mutableStateOf<String?>(null) }
         var computedKind by remember { mutableStateOf("address_full") }
         var formula by remember { mutableStateOf("") }
+        var refTarget by remember { mutableStateOf<String?>(null) }
+        var refOpen by remember { mutableStateOf(false) }
+        val otherTables = BaseSchema.all(context)
         AlertDialog(
             onDismissRequest = { showAddField = false },
             title = { Text("Nouveau champ") },
@@ -178,6 +181,21 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                     Row(Modifier.toggleable(value = key, onValueChange = { key = it }).padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = key, onCheckedChange = { key = it })
                         Text("Clé de jointure (ex. SN)")
+                    }
+                    if (type == FieldType.REFERENCE) {
+                        Text("Table liée (les lignes de cette table seront proposées) :", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
+                        ExposedDropdownMenuBox(expanded = refOpen, onExpandedChange = { refOpen = it }) {
+                            OutlinedTextField(
+                                value = otherTables.firstOrNull { it.id == refTarget }?.label ?: "Choisir la table…",
+                                onValueChange = {}, readOnly = true, singleLine = true,
+                                label = { Text("Table cible") }, modifier = Modifier.fillMaxWidth().menuAnchor().padding(top = 4.dp))
+                            ExposedDropdownMenu(expanded = refOpen, onDismissRequest = { refOpen = false }) {
+                                otherTables.forEach { t2 ->
+                                    DropdownMenuItem(text = { Text(t2.label + if (t2.system) " (système)" else "") }, onClick = { refTarget = t2.id; refOpen = false })
+                                }
+                            }
+                        }
+                        if (refTarget == null) Text("Choisis la table vers laquelle ce champ pointe.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                     }
                     if (type == FieldType.COMPUTED) {
                         val textFields = table.fields.filter { it.type != FieldType.COMPUTED }
@@ -213,10 +231,29 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                                     AssistChip(onClick = { formula += "{" + f.id + "}" }, label = { Text(f.label, style = MaterialTheme.typography.labelSmall) })
                                 }
                             }
-                            val refs = ComputedFields.formulaRefs(formula)
-                            val unknown = refs.filter { r -> textFields.none { it.id == r } }
+                            val sysTable = BaseSchema.table(context, BaseSchema.SCINTOUT_ID)
+                            if (sysTable != null) {
+                                Text("Table Système :", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    sysTable.fields.forEach { f ->
+                                        AssistChip(onClick = { formula += "{systeme." + f.id + "}" }, label = { Text("Système · " + f.label, style = MaterialTheme.typography.labelSmall) })
+                                    }
+                                }
+                            }
+                            textFields.filter { it.type == FieldType.REFERENCE }.forEach { rf ->
+                                val tgt = rf.refTable?.let { rt -> BaseSchema.table(context, rt) }
+                                if (tgt != null) {
+                                    Text("Via « ${rf.label} » (→ ${tgt.label}) :", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
+                                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        tgt.fields.forEach { tf ->
+                                            AssistChip(onClick = { formula += "{" + rf.id + "." + tf.id + "}" }, label = { Text("${rf.label} · ${tf.label}", style = MaterialTheme.typography.labelSmall) })
+                                        }
+                                    }
+                                }
+                            }
+                            val issues = ComputedFields.formulaIssues(context, table, formula)
                             if (formula.isNotBlank()) {
-                                if (unknown.isNotEmpty()) Text("Référence(s) inconnue(s) : ${unknown.joinToString(", ")}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                if (issues.isNotEmpty()) Text(issues.joinToString("\n"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                                 else Text("Formule OK — recalculée à chaque affichage et génération.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             }
                         }
@@ -252,12 +289,13 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                     computedKind == "formula" -> ComputedFields.specFormula(formula)
                     else -> ComputedFields.specAddressFull(addrField!!, cpField!!, villeField!!)
                 }
-                BaseSchema.addField(context, table.id, label, type, key && type != FieldType.COMPUTED, if (type == FieldType.VAT && lookup) lookupSrc else null, computed)
+                BaseSchema.addField(context, table.id, label, type, key && type != FieldType.COMPUTED, if (type == FieldType.VAT && lookup) lookupSrc else null, computed, if (type == FieldType.REFERENCE) refTarget else null)
                 showAddField = false; onChanged()
             }, enabled = label.isNotBlank() && (type != FieldType.VAT || !lookup || lookupSrc != null) &&
+                (type != FieldType.REFERENCE || refTarget != null) &&
                 (type != FieldType.COMPUTED ||
                  (computedKind == "address_full" && addrField != null && cpField != null && villeField != null) ||
-                 (computedKind == "formula" && formula.isNotBlank() && ComputedFields.formulaRefs(formula).all { r -> table.fields.any { it.id == r } }))) { Text("Ajouter") } },
+                 (computedKind == "formula" && formula.isNotBlank() && ComputedFields.formulaIssues(context, table, formula).isEmpty()))) { Text("Ajouter") } },
             dismissButton = { TextButton(onClick = { showAddField = false }) { Text("Annuler") } },
         )
     }
@@ -281,6 +319,22 @@ private fun FieldRow(table: TableDef, field: FieldDef, onChanged: () -> Unit) {
             DropdownMenu(expanded = typeOpen, onDismissRequest = { typeOpen = false }) {
                 FieldType.entries.forEach { t ->
                     DropdownMenuItem(text = { Text(t.label) }, onClick = { BaseSchema.updateField(context, table.id, field.id, type = t); typeOpen = false; onChanged() })
+                }
+            }
+        }
+        if (field.type == FieldType.REFERENCE) {
+            var refEditOpen by remember { mutableStateOf(false) }
+            val allTables = BaseSchema.all(context)
+            Box {
+                OutlinedButton(onClick = { refEditOpen = true }) {
+                    Text(allTables.firstOrNull { it.id == field.refTable }?.label ?: "?", maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                }
+                DropdownMenu(expanded = refEditOpen, onDismissRequest = { refEditOpen = false }) {
+                    allTables.forEach { t2 ->
+                        DropdownMenuItem(text = { Text(t2.label + if (t2.system) " (système)" else "") }, onClick = {
+                            BaseSchema.updateField(context, table.id, field.id, refTable = t2.id, setRefTable = true); refEditOpen = false; onChanged()
+                        })
+                    }
                 }
             }
         }

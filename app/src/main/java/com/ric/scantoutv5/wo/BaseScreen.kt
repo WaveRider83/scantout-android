@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -108,7 +111,7 @@ fun BaseScreen(onClose: () -> Unit) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             items(filtered, key = { it.id }) { row ->
                 val cols = table?.fields ?: emptyList()
-                val effective = table?.let { ComputedFields.effectiveValues(it, row.values) } ?: row.values
+                val effective = table?.let { ComputedFields.effectiveValues(it, row.values, context) } ?: row.values
                 val primaryField = cols.firstOrNull { it.key } ?: cols.firstOrNull()
                 val primary = primaryField?.let { effective[it.id] }.orEmpty().ifBlank { table?.label ?: "(sans nom)" }
                 val secondary = cols.filter { it.id != primaryField?.id }
@@ -202,7 +205,7 @@ fun BaseScreen(onClose: () -> Unit) {
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     tick // force recomposition
-                    val effective = ComputedFields.effectiveValues(t, draft)
+                    val effective = ComputedFields.effectiveValues(t, draft, context)
                     t.fields.forEach { f ->
                         if (f.type == FieldType.COMPUTED) {
                             OutlinedTextField(
@@ -211,6 +214,29 @@ fun BaseScreen(onClose: () -> Unit) {
                                 label = { Text(f.label + " (calculé)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp))
+                        } else if (f.type == FieldType.REFERENCE) {
+                            val target = f.refTable?.let { BaseSchema.table(context, it) }
+                            val targetRows = remember(f.id, revision) { target?.let { t2 -> BaseTable.all(context, t2.id) } ?: emptyList() }
+                            val currentId = draft[f.id] ?: ""
+                            val currentLabel = target?.let { t2 -> targetRows.firstOrNull { it.id == currentId }?.let { r -> ComputedFields.effectiveValues(t2, r.values, context).let { eff -> (t2.fields.firstOrNull { it.key }?.let { k -> eff[k.id] }?.takeIf { it.isNotBlank() } ?: eff.values.firstOrNull { it.isNotBlank() } ?: r.id.take(6)) } } } ?: if (currentId.isBlank()) "" else "(référence introuvable)"
+                            var refOpen by remember(f.id) { mutableStateOf(false) }
+                            Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                OutlinedTextField(
+                                    value = currentLabel.ifBlank { "— choisir —" },
+                                    onValueChange = {}, readOnly = true, singleLine = true,
+                                    label = { Text(f.label) },
+                                    modifier = Modifier.fillMaxWidth().clickable { refOpen = true },
+                                    trailingIcon = { IconButton(onClick = { refOpen = true }) { Icon(Icons.Default.ArrowDropDown, contentDescription = null) } })
+                                DropdownMenu(expanded = refOpen, onDismissRequest = { refOpen = false }) {
+                                    DropdownMenuItem(text = { Text("— aucune —") }, onClick = { draft[f.id] = ""; tick++; refOpen = false })
+                                    targetRows.forEach { r ->
+                                        val eff = ComputedFields.effectiveValues(target!!, r.values, context)
+                                        val keyField = target.fields.firstOrNull { it.key } ?: target.fields.firstOrNull()
+                                        val lbl = keyField?.let { eff[it.id] }?.takeIf { it.isNotBlank() } ?: eff.values.firstOrNull { it.isNotBlank() } ?: r.id.take(6)
+                                        DropdownMenuItem(text = { Text(lbl) }, onClick = { draft[f.id] = r.id; tick++; refOpen = false })
+                                    }
+                                }
+                            }
                         } else {
                             OutlinedTextField(
                                 value = (draft[f.id] ?: "").replace('\n', ' '),
