@@ -108,10 +108,11 @@ fun BaseScreen(onClose: () -> Unit) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             items(filtered, key = { it.id }) { row ->
                 val cols = table?.fields ?: emptyList()
+                val effective = table?.let { ComputedFields.effectiveValues(it, row.values) } ?: row.values
                 val primaryField = cols.firstOrNull { it.key } ?: cols.firstOrNull()
-                val primary = primaryField?.let { row.values[it.id] }.orEmpty().ifBlank { table?.label ?: "(sans nom)" }
+                val primary = primaryField?.let { effective[it.id] }.orEmpty().ifBlank { table?.label ?: "(sans nom)" }
                 val secondary = cols.filter { it.id != primaryField?.id }
-                    .mapNotNull { row.values[it.id]?.replace('\n', ' ')?.trim()?.takeIf { v -> v.isNotBlank() }?.let { v -> "${it.label} : $v" } }
+                    .mapNotNull { effective[it.id]?.replace('\n', ' ')?.trim()?.takeIf { v -> v.isNotBlank() }?.let { v -> "${it.label} : $v" } }
                     .take(3).joinToString(" · ")
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable(enabled = !isAuto || (table?.manualRows == true)) { editingRow = row },
@@ -201,20 +202,31 @@ fun BaseScreen(onClose: () -> Unit) {
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     tick // force recomposition
+                    val effective = ComputedFields.effectiveValues(t, draft)
                     t.fields.forEach { f ->
-                        OutlinedTextField(
-                            value = (draft[f.id] ?: "").replace('\n', ' '),
-                            onValueChange = { draft[f.id] = it.replace('\n', ' '); tick++ },
-                            label = { Text(f.label + if (f.key) " (clé)" else "") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    trailingIcon = { CopyIconButton((draft[f.id] ?: "").replace('\n', ' ')) })
+                        if (f.type == FieldType.COMPUTED) {
+                            OutlinedTextField(
+                                value = effective[f.id].orEmpty().replace('\n', ' '),
+                                onValueChange = {}, readOnly = true, enabled = false,
+                                label = { Text(f.label + " (calculé)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp))
+                        } else {
+                            OutlinedTextField(
+                                value = (draft[f.id] ?: "").replace('\n', ' '),
+                                onValueChange = { draft[f.id] = it.replace('\n', ' '); tick++ },
+                                label = { Text(f.label + if (f.key) " (clé)" else "") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        trailingIcon = { CopyIconButton((draft[f.id] ?: "").replace('\n', ' ')) })
+                        }
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val cleaned = draft.mapValues { it.value.replace('\n', ' ').trim() }.filterValues { it.isNotBlank() }
+                    val computedIds = t.fields.filter { it.type == FieldType.COMPUTED }.map { it.id }.toSet()
+                    val cleaned = draft.filterKeys { it !in computedIds }.mapValues { it.value.replace('\n', ' ').trim() }.filterValues { it.isNotBlank() }
                     val rows2 = BaseTable.all(context, t.id).map { r ->
                         if (r.id == row.id) r.copy(values = cleaned, updatedAt = System.currentTimeMillis()) else r
                     }

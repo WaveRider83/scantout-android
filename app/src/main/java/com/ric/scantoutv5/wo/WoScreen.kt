@@ -494,7 +494,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
         for (t in BaseSchema.all(context)) {
             val keyField = t.fields.firstOrNull { it.key } ?: continue
             val row = BaseTable.all(context, t.id).firstOrNull { it.values[keyField.id].equals(key, ignoreCase = true) } ?: continue
-            for (f in t.fields) row.values[f.id]?.takeIf { it.isNotBlank() }?.let { out["base:${t.id}:${f.id}"] = it }
+            for ((fid, v) in ComputedFields.effectiveValues(t, row.values)) v.takeIf { it.isNotBlank() }?.let { out["base:${t.id}:${fid}"] = it }
         }
         return out
     }
