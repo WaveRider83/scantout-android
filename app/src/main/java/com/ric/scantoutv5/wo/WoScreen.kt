@@ -1242,15 +1242,13 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     if (snTok != null && snCandidates.isNotEmpty()) {
                         Text("Jetons détectés dans le scan :", style = MaterialTheme.typography.labelSmall)
                         Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            snCandidates.take(4).forEach { t ->
-                                androidx.compose.material3.AssistChip(onClick = {
-                                    tokenOverrides = tokenOverrides.toMutableMap().apply { put(snTok, t) }
-                                    sn = t
-                                }, label = { Text(t, maxLines = 1) },
-                                    trailingIcon = { com.ric.scantoutv5.CopySuggestionIcon(t) })
-                            }
-                        }
+                        com.ric.scantoutv5.SuggestionChips(
+                            suggestions = snCandidates.take(8),
+                            onPick = { t ->
+                                tokenOverrides = tokenOverrides.toMutableMap().apply { put(snTok, t) }
+                                sn = t
+                            },
+                        )
                         Spacer(Modifier.height(6.dp))
                     }
                     Text("Formulaire dans la mise en page du modèle. Vert = auto-rempli · orange = modifié · rouge = à compléter. « ▾ » = suggestions / valeur auto.",
@@ -1361,21 +1359,19 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 if (showKey("sn") && snCandidates.isNotEmpty()) {
                     Text("Jetons détectés dans le scan :", style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        snCandidates.take(4).forEach { t ->
-                            androidx.compose.material3.AssistChip(onClick = { sn = t; snTouched = true }, label = { Text(t, maxLines = 1) }, trailingIcon = { com.ric.scantoutv5.CopySuggestionIcon(t) })
-                        }
-                    }
+                    com.ric.scantoutv5.SuggestionChips(
+                        suggestions = snCandidates.take(8),
+                        onPick = { t -> sn = t; snTouched = true },
+                    )
                     Spacer(Modifier.height(8.dp))
                 }
                 if (showKey("sn")) Field("SN", sn, { sn = it; snTouched = true }, placeholder = "S…", suggestions = sug("sn", sn), ocrChoices = snCandidates.ifEmpty { ocrTokens }, baseChoices = sug("sn", sn))
                 Spacer(Modifier.height(8.dp))
                 if (showKey("modele") && modeleCandidates.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        modeleCandidates.take(4).forEach { t ->
-                            androidx.compose.material3.AssistChip(onClick = { modele = t }, label = { Text(t, maxLines = 1) }, trailingIcon = { com.ric.scantoutv5.CopySuggestionIcon(t) })
-                        }
-                    }
+                    com.ric.scantoutv5.SuggestionChips(
+                        suggestions = modeleCandidates.take(8),
+                        onPick = { t -> modele = t },
+                    )
                     Spacer(Modifier.height(8.dp))
                 }
                 if (showKey("modele") || showKey("matricule")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

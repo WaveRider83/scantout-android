@@ -167,7 +167,11 @@ private fun InlineTokenField(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                 suggestions.forEach { s ->
-                    DropdownMenuItem(text = { Text(s, maxLines = 1) }, onClick = { onPickSuggestion(s); menuOpen = false })
+                    DropdownMenuItem(
+                        text = { Text(s, maxLines = 1) },
+                        onClick = { onPickSuggestion(s); menuOpen = false },
+                        trailingIcon = { com.ric.scantoutv5.CopySuggestionIcon(s) },
+                    )
                 }
                 DropdownMenuItem(text = { Text("↺ Valeur auto") }, onClick = { onReset(); menuOpen = false })
             }
