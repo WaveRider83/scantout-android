@@ -536,31 +536,6 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         draftRestored = true
     }
 
-    LaunchedEffect(draftSnapshot) {
-        val snap = draftSnapshot ?: return@LaunchedEffect
-        // Brouillon uniquement si un SN est identifié (saisi ou détecté par OCR)
-        if (sn.isBlank()) return@LaunchedEffect
-        delay(700)
-        val gid = sourceGroupId ?: return@LaunchedEffect
-        val t = templates.firstOrNull { it.id == selectedTemplateId } ?: return@LaunchedEffect
-        val obj = org.json.JSONObject(snap)
-        val fields = obj.keys().asSequence().associateWith { k -> obj.optString(k) }
-        val existing = draftId?.let { com.ric.scantoutv5.GroupsStore.draft(context, gid, it) }
-        val gName = com.ric.scantoutv5.GroupsStore.byId(context, gid)?.name ?: "groupe"
-        val name = existing?.name
-            ?: pendingDraftIndex?.let { com.ric.scantoutv5.GroupsStore.draftNameFor(gName, t.name, it) }
-            ?: com.ric.scantoutv5.GroupsStore.nextDraftName(context, gid, gName, t.id, t.name)
-        val id = existing?.id ?: java.util.UUID.randomUUID().toString()
-        val ok = com.ric.scantoutv5.GroupsStore.saveDraft(context, gid,
-            com.ric.scantoutv5.DocDraft(
-                id = id, name = name, templateId = t.id, templateName = t.name,
-                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis(),
-                fields = fields,
-                vatReview = !vatConfirmed,
-            ))
-        if (ok) { draftId = id; draftName = name }
-    }
     var pendingRequired by remember { mutableStateOf<TemplateInfo?>(null) }
     var requiredDraft by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     // Clés utilisées par le modèle actif (sources du mapping) — null = tout afficher
@@ -886,6 +861,40 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         }
         return out
     }
+    /** Valeur de la clé d'index du brouillon (draftKey du modèle, sinon SN). */
+    fun draftGateValue(): String {
+        val t = templates.firstOrNull { it.id == selectedTemplateId } ?: return sn
+        val key = t.draftKey ?: return sn
+        return tokenOverrides[key]?.takeIf { it.isNotBlank() } ?: tokenAutoValue(t, key)
+    }
+
+    LaunchedEffect(draftSnapshot) {
+        val snap = draftSnapshot ?: return@LaunchedEffect
+        // Brouillon uniquement si la clé configurée du modèle est renseignée (défaut : SN)
+        val gateValue = draftGateValue()
+        if (gateValue.isBlank()) return@LaunchedEffect
+        delay(700)
+        val gid = sourceGroupId ?: return@LaunchedEffect
+        val t = templates.firstOrNull { it.id == selectedTemplateId } ?: return@LaunchedEffect
+        val obj = org.json.JSONObject(snap)
+        val fields = obj.keys().asSequence().associateWith { k -> obj.optString(k) }
+        val existing = draftId?.let { com.ric.scantoutv5.GroupsStore.draft(context, gid, it) }
+        val gName = com.ric.scantoutv5.GroupsStore.byId(context, gid)?.name ?: "groupe"
+        val name = existing?.name
+            ?: pendingDraftIndex?.let { com.ric.scantoutv5.GroupsStore.draftNameFor(gName, t.name, it) }
+            ?: com.ric.scantoutv5.GroupsStore.nextDraftName(context, gid, gName, t.id, t.name)
+        val id = existing?.id ?: java.util.UUID.randomUUID().toString()
+        val ok = com.ric.scantoutv5.GroupsStore.saveDraft(context, gid,
+            com.ric.scantoutv5.DocDraft(
+                id = id, name = name, templateId = t.id, templateName = t.name,
+                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                fields = fields,
+                vatReview = !vatConfirmed,
+            ))
+        if (ok) { draftId = id; draftName = name }
+    }
+
     fun isBaseKeyField(src: String): Boolean {
         val p = src.removePrefix("base:").split(":")
         if (!src.startsWith("base:") || p.size != 2) return false
@@ -1387,7 +1396,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     var idxMenu by remember { mutableStateOf(false) }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
                         Text(
-                            "Brouillon : " + (draftName ?: "auto (dès SN identifié)"),
+                            "Brouillon : " + (draftName ?: ("auto (dès " + (templates.firstOrNull { it.id == selectedTemplateId }?.draftKey ?: "SN") + " identifié)")),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

@@ -228,6 +228,8 @@ private fun TokenMappingEditor(
     BackHandler(onBack = onClose)
     var draft by remember(template.id) { mutableStateOf(template.mapping) }
     var required by remember(template.id) { mutableStateOf(template.required.toSet()) }
+    var draftKey by remember(template.id) { mutableStateOf(template.draftKey) }
+    var draftKeyMenuOpen by remember { mutableStateOf(false) }
     var newFieldToken by remember { mutableStateOf<String?>(null) }
     var newFieldName by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("") }
@@ -508,11 +510,27 @@ private fun TokenMappingEditor(
         }
         }
 
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Clé du brouillon", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 8.dp))
+            Box {
+                OutlinedButton(onClick = { draftKeyMenuOpen = true }, modifier = Modifier.height(34.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp)) {
+                    Text(draftKey?.let { "{{$it}}" } ?: "Automatique (SN)", fontSize = 12.sp, maxLines = 1)
+                }
+                androidx.compose.material3.DropdownMenu(expanded = draftKeyMenuOpen, onDismissRequest = { draftKeyMenuOpen = false }, modifier = Modifier.heightIn(max = 320.dp)) {
+                    androidx.compose.material3.DropdownMenuItem(text = { Text("Automatique (SN)") }, onClick = { draftKey = null; draftKeyMenuOpen = false })
+                    template.tokens.forEach { tok ->
+                        androidx.compose.material3.DropdownMenuItem(text = { Text("{{$tok}}") }, onClick = { draftKey = tok; draftKeyMenuOpen = false })
+                    }
+                }
+            }
+        }
+
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
             OutlinedButton(onClick = onClose, modifier = Modifier.widthIn(min = 130.dp)) { Text("Annuler") }
             Button(onClick = {
                 TemplateStore.saveMapping(context, template.id, draft.filterValues { it.isNotEmpty() })
                 TemplateStore.saveRequired(context, template.id, required.toList())
+                TemplateStore.saveDraftKey(context, template.id, draftKey)
                 onSaved()
             }, modifier = Modifier.widthIn(min = 130.dp)) { Text("Enregistrer") }
         }
