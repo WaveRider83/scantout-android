@@ -153,48 +153,7 @@ object BaseSchema {
     }
 
     /** Premier lancement : une table « Clients » amorcée à partir des anciennes colonnes. */
-    /** Re-crée la table « Clients » (champs standard) si absente. Utilisé par la migration WoClients. */
-    @Synchronized
-    fun ensureClients(ctx: Context): TableDef {
-        all(ctx).firstOrNull { it.label.equals("Clients", true) }?.let { return it }
-        val fields = listOf(
-            FieldDef("name", "Nom du client", FieldType.TEXT),
-            FieldDef("address", "Adresse", FieldType.TEXT),
-            FieldDef("phone", "Téléphone", FieldType.PHONE),
-            FieldDef("attention", "À l'attention de", FieldType.TEXT),
-            FieldDef("vat", "TVA", FieldType.VAT),
-            FieldDef("siren", "SIREN", FieldType.SIREN),
-            FieldDef("siret", "SIRET", FieldType.SIRET),
-            FieldDef("contract", "Type de contrat", FieldType.TEXT),
-            FieldDef("modele", "Modèle / machine", FieldType.TEXT),
-            FieldDef("sn", "SN / série", FieldType.TEXT, key = true),
-            FieldDef("wStart", "Warranty start", FieldType.DATE),
-            FieldDef("wEnd", "Warranty end", FieldType.DATE),
-        )
-        val t = TableDef(TableDef.newId(), "Clients", fields)
-        saveAll(ctx, all(ctx) + t)
-        return t
-    }
-
-    private fun seed(ctx: Context): List<TableDef> {
-        val fields = listOf(
-            FieldDef("name", "Nom du client", FieldType.TEXT),
-            FieldDef("address", "Adresse", FieldType.TEXT),
-            FieldDef("phone", "Téléphone", FieldType.PHONE),
-            FieldDef("attention", "À l'attention de", FieldType.TEXT),
-            FieldDef("vat", "TVA", FieldType.VAT),
-            FieldDef("siren", "SIREN", FieldType.SIREN),
-            FieldDef("siret", "SIRET", FieldType.SIRET),
-            FieldDef("contract", "Type de contrat", FieldType.TEXT),
-            FieldDef("modele", "Modèle / machine", FieldType.TEXT),
-            FieldDef("sn", "SN / série", FieldType.TEXT, key = true),
-            FieldDef("wStart", "Warranty start", FieldType.DATE),
-            FieldDef("wEnd", "Warranty end", FieldType.DATE),
-        )
-        val t = TableDef(TableDef.newId(), "Clients", fields)
-        saveAll(ctx, listOf(t))
-        return listOf(t)
-    }
+    private fun seed(ctx: Context): List<TableDef> = emptyList()  // aucune table amorcée : l'utilisateur crée les siennes
 
     const val OCR_CAPTURES_ID = "t_ocr_captures"
 

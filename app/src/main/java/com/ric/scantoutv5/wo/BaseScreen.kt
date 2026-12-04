@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Surface
@@ -181,6 +182,23 @@ fun BaseScreen(onClose: () -> Unit) {
                     }.start()
                 }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Synchroniser OCR", tint = MaterialTheme.colorScheme.primary)
+                }
+                if (table != null && (!isAuto || table.manualRows)) {
+                    FilledTonalButton(
+                        onClick = {
+                            val t = table
+                            val now = System.currentTimeMillis()
+                            val r = BaseRow(BaseRow.newId(), t.fields.associate { it.id to "" }, now, now)
+                            BaseTable.saveAll(context, t.id, BaseTable.all(context, t.id) + r)
+                            revision++
+                            editingRow = r
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Ligne", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 if (!isAuto) {
                     IconButton(
