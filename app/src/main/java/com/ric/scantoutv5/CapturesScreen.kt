@@ -2126,17 +2126,38 @@ fun CapturesScreen(onBack: () -> Unit) {
         }
     }
 
-        // Barre basse permanente : créer un document (modèle au choix)
+        // Barre basse : action de création + (en sélection multiple) boutons d'actions
         Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-            Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(onClick = {
-                    woSource = captures.filter { it.absolutePath in checked }
-                        .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
-                    docPickerOpen = true
-                }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
-                    Icon(Icons.Default.Description, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (checked.isNotEmpty()) "Créer un document (${checked.size} capture(s))" else "Créer un document…")
+            if (selectionMode) {
+                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = {
+                        woSource = captures.filter { it.absolutePath in checked }
+                            .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
+                        docPickerOpen = true
+                    }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp)) {
+                        Icon(Icons.Default.Description, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Document (${checked.size + checkedGroups.size})", maxLines = 1)
+                    }
+                    OutlinedButton(onClick = {
+                        shareFiles(selectedFiles(), checkedGroups.toList())
+                    }, modifier = Modifier.weight(1f)) { Text("Partager", maxLines = 1) }
+                    OutlinedButton(onClick = { movePicker = true }, modifier = Modifier.weight(1f)) { Text("Déplacer", maxLines = 1) }
+                    IconButton(onClick = { confirmDelete = true }) {
+                        Icon(Icons.Default.Delete, contentDescription = "Supprimer la sélection", tint = MaterialTheme.colorScheme.error)
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(onClick = {
+                        woSource = captures.filter { it.absolutePath in checked }
+                            .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
+                        docPickerOpen = true
+                    }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
+                        Icon(Icons.Default.Description, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Créer un document…")
+                    }
                 }
             }
         }

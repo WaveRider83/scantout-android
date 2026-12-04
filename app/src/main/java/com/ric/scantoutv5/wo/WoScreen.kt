@@ -1282,15 +1282,15 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                                 }
                                 if (isVat) {
                                     TextButton(onClick = {
-                                        val digits = value.filter(Char::isDigit)
-                                        val typed = value.uppercase()
+                                        val raw = value.ifBlank { vat }
+                                        val digits = raw.filter(Char::isDigit)
                                         scope.launch {
-                                            val ok = when {
-                                                typed.startsWith("FR") && digits.length >= 11 -> withContext(Dispatchers.IO) { viesCheck(digits.takeLast(9)) }
-                                                digits.length == 9 -> withContext(Dispatchers.IO) { viesCheck(digits) }
-                                                else -> null
+                                            val ok = if (digits.length >= 9) withContext(Dispatchers.IO) { viesCheck(digits.takeLast(9)) } else null
+                                            val msg = when (ok) {
+                                                true -> "TVA valide ✓"
+                                                false -> "TVA invalide (VIES)"
+                                                null -> if (digits.isEmpty()) "Aucune TVA renseignée" else "Format attendu : TVA FR… ou SIREN (9 chiffres)"
                                             }
-                                            val msg = when (ok) { true -> "TVA valide ✓"; false -> "TVA invalide (VIES)"; null -> "Format FR attendu (FR + 11 car.)" }
                                             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                         }
                                     }) { Text("VIES") }
