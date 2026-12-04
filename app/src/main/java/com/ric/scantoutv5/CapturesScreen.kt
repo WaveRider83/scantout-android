@@ -1371,6 +1371,7 @@ fun CapturesScreen(onBack: () -> Unit) {
     var checkedGroups by remember { mutableStateOf(setOf<String>()) }
     var showWo by remember { mutableStateOf(false) }
     var woSource by remember { mutableStateOf<String?>(null) }
+    var woSourceGroup by remember { mutableStateOf<String?>(null) }
     var woInitialTemplateId by remember { mutableStateOf<String?>(null) }
     var docPickerOpen by remember { mutableStateOf(false) }
     fun groupAllPageNames(g: CaptureGroup): List<String> {
@@ -1427,6 +1428,7 @@ fun CapturesScreen(onBack: () -> Unit) {
         if (showWo) {
             showWo = false
             woSource = null
+            woSourceGroup = null
             clearSelection()
             selectionMode = false
         } else if (selected != null) {
@@ -1465,9 +1467,10 @@ fun CapturesScreen(onBack: () -> Unit) {
 
     val current = selected
     if (showWo) {
-        com.ric.scantoutv5.wo.WoScreen(sourcePath = woSource, onBack = {
+        com.ric.scantoutv5.wo.WoScreen(sourcePath = woSource, sourceGroupId = woSourceGroup, onBack = {
             showWo = false
             woSource = null
+            woSourceGroup = null
             woInitialTemplateId = null
             clearSelection()
             selectionMode = false
@@ -1738,8 +1741,12 @@ fun CapturesScreen(onBack: () -> Unit) {
                 text = {
                     Column {
                         actionRow(Icons.Default.Share, "Partager la sélection") { shareFiles(selectedFiles(), checkedGroups.toList()) }
-                        actionRow(Icons.Default.Description, "Créer un document (cliché le plus ancien)…", enabled = hasPages) {
-                            woSource = captures.filter { it.absolutePath in selectedPaths() }
+                        val topGroup = topSelectedGroups().firstOrNull()
+                        actionRow(Icons.Default.Description,
+                            if (topGroup != null) "Créer un document depuis « ${topGroup.name} »…" else "Créer un document (cliché le plus ancien)…",
+                            enabled = hasPages || checkedGroups.isNotEmpty()) {
+                            woSourceGroup = topGroup?.id
+                            woSource = if (topGroup != null) null else captures.filter { it.absolutePath in selectedPaths() }
                                 .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
                             docPickerOpen = true
                         }
@@ -2134,9 +2141,11 @@ fun CapturesScreen(onBack: () -> Unit) {
             Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
                 Row(Modifier.fillMaxWidth().navigationBarsPadding().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
                     SmallIconAction(Icons.Default.Description, "Document") {
-                        woSource = captures.filter { it.absolutePath in checked }
+                        val topGroup = topSelectedGroups().firstOrNull()
+                        woSourceGroup = topGroup?.id
+                        woSource = if (topGroup != null) null else captures.filter { it.absolutePath in checked }
                             .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
-                        docPickerOpen = true
+                        if (woSource == null && woSourceGroup == null) { toast(context, "Sélectionne des captures ou un groupe") } else docPickerOpen = true
                     }
                     SmallIconAction(Icons.Default.Share, "Partager") { shareFiles(selectedFiles(), checkedGroups.toList()) }
                     SmallIconAction(Icons.Default.Folder, "Déplacer") { movePicker = true }
