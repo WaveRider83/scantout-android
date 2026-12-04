@@ -8,6 +8,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Check
@@ -49,7 +51,13 @@ private fun snOf(text: String): String =
 
 /** Fiche d'un groupe de captures : nom + notes libres éditables. */
 @Composable
-fun GroupEditScreen(groupId: String, onClose: () -> Unit) {
+fun GroupEditScreen(
+    groupId: String,
+    onClose: () -> Unit,
+    onCreateDocument: ((String) -> Unit)? = null,
+    onOpenTemplates: (() -> Unit)? = null,
+    onOpenBase: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     BackHandler(onBack = onClose)
     var reload by remember { mutableIntStateOf(0) }
@@ -120,6 +128,16 @@ fun GroupEditScreen(groupId: String, onClose: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
                 IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
                 Text("Fiche groupe", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                onCreateDocument?.let { act ->
+                    IconButton(onClick = { act(groupId) }) { Icon(Icons.Default.Description, contentDescription = "Créer un document pour ce groupe") }
+                }
+                onOpenTemplates?.let { act ->
+                    IconButton(onClick = act) { Icon(Icons.Default.ViewAgenda, contentDescription = "Modèles de documents") }
+                }
+                onOpenBase?.let { act ->
+                    IconButton(onClick = act) { Icon(Icons.Default.Storage, contentDescription = "Base locale") }
+                }
             }
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),

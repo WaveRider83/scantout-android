@@ -955,7 +955,7 @@ private class GroupEntry(val group: CaptureGroup, override val depth: Int = 0, v
 }
 
 @Composable
-fun CapturesScreen(onBack: () -> Unit) {
+fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, onOpenBase: (() -> Unit)? = null) {
     val context = LocalContext.current
     var captures by remember { mutableStateOf(CapturesStore.list(context)) }
     var orderMode by remember { mutableStateOf(Settings.orderMode(context)) }
@@ -2232,7 +2232,20 @@ fun CapturesScreen(onBack: () -> Unit) {
     }
 
     if (editGroupId != null) {
-        GroupEditScreen(groupId = editGroupId!!, onClose = { editGroupId = null; refreshGroups() })
+        GroupEditScreen(
+            groupId = editGroupId!!,
+            onClose = { editGroupId = null; refreshGroups() },
+            onCreateDocument = { gid ->
+                editGroupId = null
+                woSourceGroup = gid
+                woSource = null
+                woDraftId = null
+                woInitialTemplateId = null
+                docPickerOpen = true
+            },
+            onOpenTemplates = onOpenTemplates,
+            onOpenBase = onOpenBase,
+        )
         return
     }
 
