@@ -2,6 +2,15 @@ package com.ric.scantoutv5.wo
 
 import android.content.Context
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -9,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.width
@@ -271,10 +281,46 @@ fun DocPreview(
         Text("Modèle illisible.", style = MaterialTheme.typography.bodySmall, modifier = modifier.padding(12.dp))
         return
     }
-    Box(modifier.fillMaxWidth().background(Color(0xFF2B2B2B)).padding(8.dp)) {
-        Column(Modifier.fillMaxWidth()) {
+    var scale by remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    var offset by remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var contentSize by remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.unit.IntSize(1, 1)) }
+    var viewport by remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.unit.IntSize(1, 1)) }
+    val clamp: (androidx.compose.ui.geometry.Offset, Float) -> androidx.compose.ui.geometry.Offset = { off, sc ->
+        val maxX = kotlin.math.max(0f, contentSize.width * sc - viewport.width.toFloat())
+        val maxY = kotlin.math.max(0f, contentSize.height * sc - viewport.height.toFloat())
+        androidx.compose.ui.geometry.Offset(off.x.coerceIn(-maxX, 0f), off.y.coerceIn(-maxY, 0f))
+    }
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(540.dp)
+            .background(Color(0xFF2B2B2B))
+            .graphicsLayer { clip = true }
+            .onGloballyPositioned { viewport = it.size }
+            .pointerInput(Unit) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val newScale = (scale * zoom).coerceIn(1f, 5f)
+                    val ratio = newScale / scale
+                    offset = clamp(androidx.compose.ui.geometry.Offset(offset.x * ratio + pan.x, offset.y * ratio + pan.y), newScale)
+                    scale = newScale
+                }
+            }
+            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = 1f; offset = androidx.compose.ui.geometry.Offset.Zero }) },
+    ) {
+        Box(
+            Modifier
+                .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y; transformOrigin = TransformOrigin(0f, 0f); clip = false }
+                .onGloballyPositioned { contentSize = it.size }
+                .padding(8.dp),
+        ) {
             PvPage(doc, mapping, values)
         }
+        Text(
+            text = "Pincez pour zoomer · touchez 2× pour réinitialiser · ${"%.1f".format(scale)}×",
+            color = Color(0xCCFFFFFF),
+            fontSize = 11.sp,
+            modifier = Modifier.align(Alignment.TopCenter).background(Color(0x66000000)).padding(horizontal = 10.dp, vertical = 3.dp).padding(top = 2.dp),
+        )
     }
 }
 
