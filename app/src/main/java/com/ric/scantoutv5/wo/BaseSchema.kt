@@ -17,6 +17,7 @@ enum class FieldType(val label: String) {
     SIRET("SIRET"),
     VAT("TVA"),
     COMPUTED("Calculé"),
+    REFERENCE("Référence (autre table)"),
     BOOL("Oui/Non");
 
     companion object { fun byName(s: String) = entries.firstOrNull { it.name == s } ?: TEXT }
@@ -32,10 +33,12 @@ data class FieldDef(
     val lookup: String? = null,
     /** Spec JSON d'un champ calculé (type COMPUTED). Voir ComputedFields. */
     val computed: String? = null,
+    /** Table cible d'un champ REFERENCE. Stocke la valeur = id de la ligne liée. */
+    val refTable: String? = null,
 ) {
-    fun toJson() = JSONObject().put("id", id).put("label", label).put("type", type.name).put("key", key).apply { lookup?.let { put("lookup", it) }; computed?.let { put("computed", it) } }
+    fun toJson() = JSONObject().put("id", id).put("label", label).put("type", type.name).put("key", key).apply { lookup?.let { put("lookup", it) }; computed?.let { put("computed", it) }; refTable?.let { put("refTable", it) } }
     companion object {
-        fun fromJson(o: JSONObject) = FieldDef(o.getString("id"), o.getString("label"), FieldType.byName(o.optString("type", "TEXT")), o.optBoolean("key", false), o.optString("lookup").ifBlank { null }, o.optString("computed").ifBlank { null })
+        fun fromJson(o: JSONObject) = FieldDef(o.getString("id"), o.getString("label"), FieldType.byName(o.optString("type", "TEXT")), o.optBoolean("key", false), o.optString("lookup").ifBlank { null }, o.optString("computed").ifBlank { null }, o.optString("refTable").ifBlank { null })
         fun newId() = "f_" + UUID.randomUUID().toString().take(8)
     }
 }
@@ -204,9 +207,9 @@ object BaseSchema {
         File(ctx.filesDir, "base_data_$id.json").delete()
     }
 
-    fun addField(ctx: Context, tableId: String, label: String, type: FieldType, key: Boolean = false, lookup: String? = null, computed: String? = null): FieldDef? {
+    fun addField(ctx: Context, tableId: String, label: String, type: FieldType, key: Boolean = false, lookup: String? = null, computed: String? = null, refTable: String? = null): FieldDef? {
         val clean = label.trim(); if (clean.isEmpty()) return null
-        val f = FieldDef(FieldDef.newId(), clean, type, key, lookup, computed)
+        val f = FieldDef(FieldDef.newId(), clean, type, key, lookup, computed, if (type == FieldType.REFERENCE) refTable else null)
         saveAll(ctx, all(ctx).map { t ->
             if (t.id != tableId) t
             else t.copy(fields = (if (f.key) t.fields.map { it.copy(key = false) } else t.fields) + f)
@@ -214,7 +217,7 @@ object BaseSchema {
         return f
     }
 
-    fun updateField(ctx: Context, tableId: String, fieldId: String, label: String? = null, type: FieldType? = null, key: Boolean? = null, lookup: String? = null, setLookup: Boolean = false) {
+    fun updateField(ctx: Context, tableId: String, fieldId: String, label: String? = null, type: FieldType? = null, key: Boolean? = null, lookup: String? = null, setLookup: Boolean = false, refTable: String? = null, setRefTable: Boolean = false) {
         saveAll(ctx, all(ctx).map { t ->
             if (t.id != tableId) return@map t
             val target = t.fields.find { it.id == fieldId } ?: return@map t
@@ -226,7 +229,8 @@ object BaseSchema {
                         type = type ?: f.type,
                         key = key ?: f.key,
                         lookup = if (setLookup) lookup else f.lookup,
-                        computed = if ((type ?: f.type) == FieldType.COMPUTED) f.computed else null
+                        computed = if ((type ?: f.type) == FieldType.COMPUTED) f.computed else null,
+                        refTable = if ((type ?: f.type) == FieldType.REFERENCE) (if (setRefTable) refTable else f.refTable) else null
                     )
                     makeKey -> f.copy(key = false)   // une seule clé par table
                     else -> f
