@@ -890,8 +890,8 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 } else {
                     if (siren.isBlank()) siren = m.siren
                     if (siret.isBlank() || siret.take(9) != m.siren) siret = m.siret.ifBlank { siret }
-                    m.tva?.let { vat = it }
-                    val t = m.tva
+                    val t = m.tva ?: tvaFrFromSiren(m.siren)
+                    if (t != null) vat = t
                     val ok = t?.let { withContext(Dispatchers.IO) { viesCheck(it.filter { c -> c.isDigit() }.takeLast(9)) } }
                     vatStatus = when {
                         t == null -> 0 to "✔ ${m.nom} — SIRET ${m.siret} (TVA introuvable)"
@@ -1488,14 +1488,18 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 if (sourceGroupId != null) {
                     val shownIdx = draftName?.let { Regex("_(\\d+)$").find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: pendingDraftIndex
                     var idxMenu by remember { mutableStateOf(false) }
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                        Text(
-                            "Brouillon : " + (draftName ?: ("auto (dès " + (templates.firstOrNull { it.id == selectedTemplateId }?.draftKey ?: "SN") + " identifié)")),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f),
-                        )
+                    val draftInfoText = "Brouillon : " + (draftName ?: ("auto (dès " + (templates.firstOrNull { it.id == selectedTemplateId }?.draftKey ?: "SN") + " identifié)"))
+                    var draftInfoOpen by remember { mutableStateOf(false) }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                        Box {
+                            IconButton(onClick = { draftInfoOpen = true }, modifier = Modifier.size(32.dp)) {
+                                Text("ⓘ", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            androidx.compose.material3.DropdownMenu(expanded = draftInfoOpen, onDismissRequest = { draftInfoOpen = false }) {
+                                Text(draftInfoText, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
                         Box {
                             OutlinedButton(onClick = { idxMenu = true }, modifier = Modifier.height(30.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
                                 Text("n° " + (shownIdx?.toString()?.padStart(2, '0') ?: "auto") + " ▾", fontSize = 11.sp)
@@ -1570,14 +1574,37 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         },
                         onVies = { t ->
                             val raw = (tokenOverrides[t] ?: tokenAutoValue(at, t)).ifBlank { vat }
-                            val digits = raw.filter(Char::isDigit)
                             scope.launch {
-                                val ok = if (digits.length >= 9) withContext(Dispatchers.IO) { viesCheck(digits.takeLast(9)) } else null
-                                val msg = when (ok) {
-                                    true -> "TVA valide ✓"
-                                    false -> "TVA invalide (VIES)"
-                                    null -> if (digits.isEmpty()) "Aucune TVA renseignée" else "Format attendu : TVA FR… ou SIREN (9 chiffres)"
+                                var current = raw
+                                // 1) TVA vide → chercher via API (nom client / SIREN)
+                                if (current.isBlank()) {
+                                    val m = withContext(Dispatchers.IO) { EntrepriseApi.search(clientName.trim(), address.ifBlank { null }) }
+                                    if (m != null) {
+                                        if (siren.isBlank()) siren = m.siren
+                                        if (siret.isBlank()) siret = m.siret
+                                        val found = m.tva ?: tvaFrFromSiren(m.siren)
+                                        if (found != null) {
+                                            vat = found
+                                            tokenOverrides = tokenOverrides.toMutableMap().apply {
+                                                at.tokens.forEach { t2 -> if (isVatLikeSrc(tokenSrc(at, t2))) put(t2, found) }
+                                            }
+                                            current = found
+                                        }
+                                    }
                                 }
+                                if (current.isBlank()) {
+                                    Toast.makeText(context, "TVA introuvable (nom/SIREN)", Toast.LENGTH_LONG).show()
+                                    return@launch
+                                }
+                                // 2) Vérification VIES
+                                val digits = current.filter(Char::isDigit)
+                                val ok = withContext(Dispatchers.IO) { viesCheck(digits.takeLast(9)) }
+                                val msg = when (ok) {
+                                    true -> "TVA $current — validée VIES ✓"
+                                    false -> "TVA $current — absente de VIES"
+                                    null -> "TVA $current (VIES injoignable)"
+                                }
+                                vatStatus = when (ok) { true -> 1 to msg; false -> 2 to msg; else -> 0 to msg }
                                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             }
                         },
@@ -1692,8 +1719,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 }
                 if (showKey("telephone") || showKey("attention")) Spacer(Modifier.height(8.dp))
                 if (showKey("siren")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Field("SIREN", siren, { siren = it.filter(Char::isDigit).take(9) }, modifier = Modifier.weight(1f), suggestions = sug("siren", siren), ocrChoices = ocrTokens.filter { t -> t.all { c -> c.isDigit() } }, baseChoices = sug("siren", siren))
-                    OutlinedButton(onClick = { lookupVatOnline() }, enabled = siren.length == 9 || clientName.isNotBlank()) { Text("Vérifier en ligne") }
+                    Field("SIREN", siren, { siren = it.filter(Char::isDigit).take(9) }, modifier = Modifier.fillMaxWidth(), suggestions = sug("siren", siren), ocrChoices = ocrTokens.filter { t -> t.all { c -> c.isDigit() } }, baseChoices = sug("siren", siren))
                 }
                 if (showKey("siren")) Spacer(Modifier.height(8.dp))
                 if (showKey("siret")) Field("SIRET", siret, { siret = it.filter(Char::isDigit).take(14) }, ocrChoices = ocrTokens.filter { t -> t.all { c -> c.isDigit() } }, baseChoices = sug("siret", siret))
@@ -1703,18 +1729,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 val vatFormatOk = vatPattern.matches(vatNorm)
                 if (showKey("tva")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Field("N° TVA intracom", vat, { v -> vat = v.uppercase().filter { c -> c.isLetterOrDigit() }.take(13); vatConfirmed = false }, modifier = Modifier.weight(1f), ocrChoices = ocrTokens, baseChoices = sug("vat", vat))
-                    OutlinedButton(onClick = { lookupVatOnline(nameOnly = true) }, enabled = clientName.isNotBlank()) { Text("Chercher TVA") }
-                    OutlinedButton(onClick = {
-                        vatStatus = 3 to "Vérification VIES…"
-                        scope.launch {
-                            val ok = withContext(Dispatchers.IO) { viesCheck(vatNorm.takeLast(9)) }
-                            vatStatus = when (ok) {
-                                true -> 1 to "TVA $vatNorm — validée VIES ✓"
-                                false -> 2 to "TVA $vatNorm — absente de VIES"
-                                null -> 0 to "VIES injoignable — réessayez"
-                            }
-                        }
-                    }, enabled = vatFormatOk) { Text("Vérifier VIES") }
+                    OutlinedButton(onClick = { lookupVatOnline() }, enabled = clientName.isNotBlank() || siren.length == 9) { Text("Chercher TVA") }
                 }
                 if (showKey("tva")) {
                     val st = vatStatus
@@ -1726,7 +1741,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         }
                         vat.isBlank() -> "Format : FR + 2 caractères + 9 chiffres, ex. FR40123456789 — ou touchez « Chercher TVA » (nom du client)" to MaterialTheme.colorScheme.onSurfaceVariant
                         !vatFormatOk -> "Format attendu : FR + 2 caractères + 9 chiffres (ex. FR40123456789)" to MaterialTheme.colorScheme.error
-                        else -> "Format correct — « Vérifier VIES » pour confirmer" to MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> "Format correct — « Chercher TVA » pour compléter et vérifier (VIES)" to MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Text(msg, style = MaterialTheme.typography.labelSmall, color = col)
                     Spacer(Modifier.height(4.dp))

@@ -231,7 +231,7 @@ private fun InlineParagraph(
                 )
                 val src = sourceOf(token)
                 if (isVatOf(token)) {
-                    androidx.compose.material3.TextButton(onClick = { onVies(token) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)) { Text("VIES", fontSize = 11.sp, color = if (lightOnDark) Color.White else androidx.compose.material3.MaterialTheme.colorScheme.primary) }
+                    androidx.compose.material3.TextButton(onClick = { onVies(token) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)) { Text("Chercher TVA", fontSize = 11.sp, color = if (lightOnDark) Color.White else androidx.compose.material3.MaterialTheme.colorScheme.primary) }
                     if (vatConfirmed) {
                         Text("\u2713TVA", fontSize = 10.sp, color = if (lightOnDark) Color(0xFF81C784) else Color(0xFF2E7D32), modifier = Modifier.padding(horizontal = 2.dp), fontWeight = FontWeight.Bold)
                     } else if (onVatValidate != null) {
@@ -320,7 +320,7 @@ private fun TokenFieldRow(
         InlineTokenField(token, false, value, status, 12f,
             onChange = { v -> onChange(token, v) }, onReset = { onReset(token) })
         if (isVatOf(token)) {
-            androidx.compose.material3.TextButton(onClick = { onVies(token) }) { Text("VIES") }
+            androidx.compose.material3.TextButton(onClick = { onVies(token) }) { Text("Chercher TVA") }
             if (vatConfirmed) Text("\u2713", color = Color(0xFF2E7D32), fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 2.dp))
             else if (onVatValidate != null) androidx.compose.material3.TextButton(onClick = { onVatValidate() }) { Text("Valider", color = Color(0xFFE65100), fontWeight = FontWeight.Bold) }
         }
