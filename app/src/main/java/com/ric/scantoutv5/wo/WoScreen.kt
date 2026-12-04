@@ -965,6 +965,21 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         }
     }
 
+    fun fillBaseField(fieldId: String, value: String) {
+        if (sn.isBlank()) { toast = "SN absent — base non mise à jour"; return }
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val t = BaseSchema.all(context).firstOrNull { tb -> tb.fields.any { it.key && it.id == "f_c939b745" } }
+                        ?: return@withContext false
+                    BaseTable.upsertByKey(context, t, listOf(mapOf("f_c939b745" to sn, fieldId to value)))
+                    true
+                }.getOrDefault(false)
+            }
+            if (ok) baseBump++ else toast = "Base non mise à jour"
+        }
+    }
+
     fun openVatPicker() {
         vatPickerQuery = effClientName.ifBlank { effAddress.substringBefore(',') }.trim()
         vatPickerOpen = true
@@ -1648,14 +1663,51 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         if (vatInfoOpen) {
             val cur = vat.trim()
             val chk = vatCheck(cur)
-            val baseSiren = woRow["f_siren"]; val baseSiret = woRow["f_siret"]
-            val baseTva = woRow["f_875f52c8"]; val baseName = woRow["f_2e4af831"] ?: woRow["f_63bf46dd"]
-            val baseAddr = woRow["f_b3c15efd"]
+            val baseInfo = remember(vatInfoOpen, baseBump, sn) {
+                runCatching {
+                    val t = BaseSchema.all(context).firstOrNull { tb -> tb.fields.any { it.key && it.id == "f_c939b745" } } ?: return@runCatching null
+                    val rows = BaseTable.all(context, t.id)
+                    val curRow = rows.firstOrNull { it.values["f_c939b745"] == sn }
+                    val curVals = curRow?.let { ComputedFields.effectiveValues(t, it.values, context) } ?: emptyMap()
+                    val norm = { str: String -> str.lowercase().filter { c -> c.isLetterOrDigit() } }
+                    val mySiren = curVals["f_siren"].orEmpty().filter { it.isDigit() }
+                    val mySiret = curVals["f_siret"].orEmpty().filter { it.isDigit() }
+                    val myName = listOf(curVals["f_2e4af831"], curVals["f_63bf46dd"]).firstOrNull { !it.isNullOrBlank() }.orEmpty().let(norm)
+                    val suggestions = mutableListOf<Triple<FieldDef, String, Int>>()
+                    if (curRow != null) {
+                        val donors = rows.filter { it.values["f_c939b745"] != sn }.mapNotNull { r ->
+                            val rv = r.values
+                            val dSiren = rv["f_siren"].orEmpty().filter { it.isDigit() }
+                            val dSiret = rv["f_siret"].orEmpty().filter { it.isDigit() }
+                            val dName = listOf(rv["f_2e4af831"], rv["f_63bf46dd"]).firstOrNull { !it.isNullOrBlank() }.orEmpty().let(norm)
+                            val match = (mySiren.length >= 9 && dSiren == mySiren) || (mySiret.length >= 14 && dSiret == mySiret) ||
+                                (myName.length >= 5 && dName.isNotBlank() && (dName == myName || dName.contains(myName) || myName.contains(dName)))
+                            if (match) rv else null
+                        }
+                        for (f in t.fields) {
+                            if (f.key) continue
+                            if (f.type == FieldType.COMPUTED) continue
+                            if (f.id == "f_875f52c8") continue // TVA : gérée par le sélecteur
+                            if (!curVals[f.id].isNullOrBlank()) continue
+                            val cand = donors.mapNotNull { it[f.id]?.trim()?.takeIf { v -> v.isNotBlank() } }
+                            if (cand.isEmpty()) continue
+                            val best = cand.groupingBy { it }.eachCount().maxByOrNull { it.value }!!.key
+                            suggestions += Triple(f, best, cand.size)
+                        }
+                        suggestions.sortByDescending { it.third }
+                    }
+                    Pair(curVals, suggestions)
+                }.getOrNull()
+            }
+            val curV = baseInfo?.first ?: emptyMap()
+            val baseSiren = curV["f_siren"]; val baseSiret = curV["f_siret"]
+            val baseTva = curV["f_875f52c8"]; val baseName = curV["f_2e4af831"] ?: curV["f_63bf46dd"]
+            val baseAddr = curV["f_b3c15efd"]
             AlertDialog(
                 onDismissRequest = { vatInfoOpen = false },
                 title = { Text("Toutes les infos — TVA") },
                 text = {
-                    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth()) {
+                    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
                         @Composable fun line(k: String, v: String?) { Text(if (v.isNullOrBlank()) "$k — —" else "$k — $v", fontSize = 13.sp, modifier = Modifier.padding(vertical = 2.dp)) }
                         Text(cur.ifBlank { "—" }, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 18.sp)
                         Spacer(Modifier.height(6.dp))
@@ -1682,6 +1734,27 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                                     }
                                 }) { Text("Vérifier") }
                                 else -> Text(v, fontSize = 13.sp)
+                            }
+                        }
+                        val sugs = baseInfo?.second ?: emptyList()
+                        if (baseInfo != null && sn.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            if (sugs.isNotEmpty()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Compléter depuis la base (${'$'}{sugs.size})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { sugs.forEach { (f, v, _) -> fillBaseField(f.id, v) } }) { Text("Tout remplir") }
+                                }
+                                sugs.forEach { (f, v, n) ->
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(f.label + (if (n > 1) "  (×$n fiches)" else ""), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(v, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        TextButton(onClick = { fillBaseField(f.id, v) }) { Text("Remplir") }
+                                    }
+                                }
+                            } else {
+                                Text("Rien à compléter (ou aucun autre WO de ce client en base)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
