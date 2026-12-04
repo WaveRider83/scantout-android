@@ -47,6 +47,8 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.ArrowBack
@@ -463,6 +465,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     var editingTemplateId by remember { mutableStateOf<String?>(null) }
     var ocrSyncTick by remember { mutableStateOf(0) }
     var templateMenuOpen by remember { mutableStateOf(false) }
+    var modelProfileExpanded by remember { mutableStateOf(false) }
     var selectedTemplateId by remember { mutableStateOf<String?>(initialTemplateId ?: prefs.getString("default_template_id", null)) }
     var defaultTemplateId by remember { mutableStateOf(prefs.getString("default_template_id", null)) }
     var templates by remember { mutableStateOf(try { TemplateStore.list(context) } catch (e: Exception) { emptyList() }) }
@@ -1368,11 +1371,34 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             Text("Nouveau WO", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Réglages") }
         }
-        // ---- Sélecteur de modèle (adapte les champs affichés) ----
-        Box {
-            OutlinedButton(onClick = { refreshTemplates(); templateMenuOpen = true }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-                Text(activeTemplate?.let { "Modèle : ${it.name}" } ?: "Modèle : aucun (formulaire complet)", maxLines = 1)
-            }
+        // ---- Modèle & Profil : compact, repliable ----
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(activeTemplate?.let { "Modèle : ${it.name}" } ?: "Modèle : aucun",
+                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(selectedProfile?.let { p -> listOf(p.name, p.role).filter { it.isNotBlank() }.joinToString(" · ") } ?: "Aucun profil",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { modelProfileExpanded = !modelProfileExpanded }) {
+                        Icon(
+                            if (modelProfileExpanded) androidx.compose.material.icons.Icons.Default.KeyboardArrowUp else androidx.compose.material.icons.Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (modelProfileExpanded) "Réduire" else "Déployer",
+                        )
+                    }
+                }
+                if (modelProfileExpanded) {
+                    Spacer(Modifier.height(6.dp))
+                    Box {
+                        OutlinedButton(onClick = { refreshTemplates(); templateMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text(activeTemplate?.let { "Modèle : ${it.name}" } ?: "Modèle : aucun (formulaire complet)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
             DropdownMenu(expanded = templateMenuOpen, onDismissRequest = { templateMenuOpen = false }) {
                 DropdownMenuItem(text = { Text("Aucun (formulaire complet)") }, onClick = { selectedTemplateId = null; templateMenuOpen = false })
                 templates.forEach { t ->
@@ -1391,26 +1417,25 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         }
                     )
                 }
+                    }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            selectedProfile?.let { p -> listOf(p.name, p.role, p.email, p.matricule.takeIf { it.isNotBlank() }?.let { m -> "Mat. $m" }).filter { !it.isNullOrBlank() }.joinToString(" · ") }
+                                ?: "Aucun profil — le WO partira sans signature",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        OutlinedButton(onClick = { showProfiles = true }) { Text("Profils…") }
+                    }
+                }
             }
         }
         toast?.let {
             Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 16.dp))
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            // ---- Profil technicien / ingénieur ----
-            run { // Profil toujours affiché : le technicien est requis quel que soit le modèle
-            SectionCard("Profil") {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        selectedProfile?.let { p -> listOf(p.name, p.role, p.email, p.matricule.takeIf { it.isNotBlank() }?.let { m -> "Mat. $m" }).filter { !it.isNullOrBlank() }.joinToString(" · ") }
-                            ?: "Aucun profil — le WO partira sans signature",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    OutlinedButton(onClick = { showProfiles = true }) { Text("Profils…") }
-                }
-            }
-
             // ---- Aperçu du modèle = formulaire rempli dans la mise en page du document ----
             SectionCard(templates.firstOrNull { it.id == selectedTemplateId }?.let { "Aperçu — ${it.name}" } ?: "Aperçu du modèle") {
                 if (sourceGroupId != null) {
@@ -1725,8 +1750,6 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 },
                 modifier = Modifier.weight(1f),
             ) { Text(if (activeTemplate != null) "Générer « ${activeTemplate.name.take(24)} » (.docx)" else "Importer un modèle…") }
-
-            }
             Spacer(Modifier.height(24.dp))
         }
     }
