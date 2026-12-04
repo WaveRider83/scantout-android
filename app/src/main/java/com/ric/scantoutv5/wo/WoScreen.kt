@@ -71,6 +71,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -1123,19 +1125,17 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         return tokenOverrides[key]?.takeIf { it.isNotBlank() } ?: tokenAutoValue(t, key)
     }
 
-    LaunchedEffect(draftSnapshot) {
-        val snap = draftSnapshot ?: return@LaunchedEffect
+    fun saveDraftSnapshot(snap: String, updateState: Boolean = true) {
         // Brouillon uniquement si la clé configurée du modèle est renseignée (défaut : SN)
         val gateValue = draftGateValue()
-        if (gateValue.isBlank()) return@LaunchedEffect
-        delay(700)
-        val gid = sourceGroupId ?: return@LaunchedEffect
-        val t = templates.firstOrNull { it.id == selectedTemplateId } ?: return@LaunchedEffect
+        if (gateValue.isBlank()) return
+        val gid = sourceGroupId ?: return
+        val t = templates.firstOrNull { it.id == selectedTemplateId } ?: return
         val obj = org.json.JSONObject(snap)
         val fields = obj.keys().asSequence().associateWith { k -> obj.optString(k) }
         if (draftId == null) {
             val meaningful = fields.any { (k, v) -> if (k == "tokenOverrides") v.length > 2 else v.isNotBlank() }
-            if (!meaningful) return@LaunchedEffect // rien de saisi → pas de brouillon créé
+            if (!meaningful) return // rien de saisi → pas de brouillon créé
         }
         val existing = draftId?.let { com.ric.scantoutv5.GroupsStore.draft(context, gid, it) }
         val gName = com.ric.scantoutv5.GroupsStore.byId(context, gid)?.name ?: "groupe"
@@ -1151,7 +1151,18 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 fields = fields,
                 vatReview = !vatConfirmed,
             ))
-        if (ok) { draftId = id; draftName = name }
+        if (ok && updateState) { draftId = id; draftName = name }
+    }
+
+    val latestSnap = rememberUpdatedState(draftSnapshot)
+    LaunchedEffect(draftSnapshot) {
+        val snap = draftSnapshot ?: return@LaunchedEffect
+        delay(700)
+        saveDraftSnapshot(snap)
+    }
+    // Fermer l'écran sauvegarde immédiatement le brouillon (même si le debounce n'a pas encore tiré)
+    DisposableEffect(Unit) {
+        onDispose { latestSnap.value?.let { saveDraftSnapshot(it, updateState = false) } }
     }
 
     fun isBaseKeyField(src: String): Boolean {
