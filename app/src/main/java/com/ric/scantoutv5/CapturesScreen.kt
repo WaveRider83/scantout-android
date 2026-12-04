@@ -1603,6 +1603,14 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 Spacer(Modifier.weight(1f))
             }
             if (!selectionMode) {
+                IconButton(modifier = Modifier.size(40.dp), onClick = {
+                    if (activeGroupId != null) editGroupId = activeGroupId
+                    else android.widget.Toast.makeText(context, "Touchez d'abord un groupe pour l'activer", android.widget.Toast.LENGTH_SHORT).show()
+                }) {
+                    Icon(Icons.Default.Description, modifier = Modifier.size(20.dp),
+                        contentDescription = "Fiche du groupe actif",
+                        tint = if (activeGroupId != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 IconButton(modifier = Modifier.size(40.dp), onClick = { importLauncher.launch("image/*") }) {
                     Icon(Icons.Default.AddPhotoAlternate, modifier = Modifier.size(20.dp), contentDescription = "Importer une image",
                         tint = MaterialTheme.colorScheme.primary)

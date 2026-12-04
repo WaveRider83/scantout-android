@@ -595,6 +595,23 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     val effClientName = templates.firstOrNull { it.id == selectedTemplateId }
         ?.tokens?.firstOrNull { t -> templates.first { it.id == selectedTemplateId }.mapping[t] == "clientName" }
         ?.let { tokenOverrides[it] }?.takeIf { it.isNotBlank() } ?: clientName
+    val effAddress = templates.firstOrNull { it.id == selectedTemplateId }
+        ?.tokens?.firstOrNull { t -> templates.first { it.id == selectedTemplateId }.mapping[t] == "address" }
+        ?.let { tokenOverrides[it] }?.takeIf { it.isNotBlank() } ?: address
+    // Raison sociale (champ Hospital de la table wo) : secours pour la recherche TVA
+    val hospitalName: String? = remember(templates, selectedTemplateId, tokenOverrides, sn) {
+        val at = templates.firstOrNull { it.id == selectedTemplateId } ?: return@remember null
+        val t = at.tokens.firstOrNull { (at.mapping[it] ?: "").endsWith("f_2e4af831") } ?: return@remember null
+        tokenOverrides[t]?.takeIf { it.isNotBlank() }?.let { return@remember it }
+        val src = at.mapping[t].orEmpty()
+        if (!src.startsWith("base:")) return@remember null
+        val p = src.removePrefix("base:").split(":")
+        if (p.size != 2) return@remember null
+        val table = BaseSchema.table(context, p[0]) ?: return@remember null
+        val key = table.fields.firstOrNull { it.key } ?: return@remember null
+        runCatching { BaseTable.all(context, table.id) }.getOrDefault(emptyList())
+            .firstOrNull { it.values[key.id] == sn }?.values?.get(p[1])?.takeIf { it.isNotBlank() }
+    }
     LaunchedEffect(effClientName) {
         val q = effClientName.trim()
         if (q.length < 3) return@LaunchedEffect
@@ -604,7 +621,10 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         if (vat.isNotBlank() && vat != lastAutoVat) return@LaunchedEffect
         if (q == lastAutoName && vat.isNotBlank()) return@LaunchedEffect
         vatStatus = 3 to "Recherche de « $q »…"
-        val m = withContext(Dispatchers.IO) { EntrepriseApi.search(q, address.ifBlank { null }) }
+        var m = withContext(Dispatchers.IO) { EntrepriseApi.search(q, effAddress.ifBlank { null }) }
+        if (m == null) hospitalName?.let { hn ->
+            if (!hn.equals(q, ignoreCase = true)) m = withContext(Dispatchers.IO) { EntrepriseApi.search(hn, effAddress.ifBlank { null }) }
+        }
         lastAutoName = q
         if (m == null) { vatStatus = 2 to "Entreprise introuvable pour « $q »"; return@LaunchedEffect }
         if (vat.isBlank() || vat == lastAutoVat) {
@@ -889,7 +909,10 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     else -> 0 to "TVA $t (VIES injoignable, non vérifiée)"
                 }
             } else {
-                val m = withContext(Dispatchers.IO) { EntrepriseApi.search(effName, if (nameOnly) null else address) }
+                var m = withContext(Dispatchers.IO) { EntrepriseApi.search(effName, if (nameOnly) null else effAddress.ifBlank { null }) }
+                if (m == null && hospitalName != null && !hospitalName.equals(effName, true)) {
+                    m = withContext(Dispatchers.IO) { EntrepriseApi.search(hospitalName, effAddress.ifBlank { null }) }
+                }
                 if (m == null) {
                     vatStatus = 2 to "Entreprise introuvable pour « $effName »"
                 } else {
@@ -1587,7 +1610,10 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                                 var current = raw
                                 // 1) TVA vide → chercher via API (nom client / SIREN)
                                 if (current.isBlank()) {
-                                    val m = withContext(Dispatchers.IO) { EntrepriseApi.search(clientName.trim(), address.ifBlank { null }) }
+                                    var m = withContext(Dispatchers.IO) { EntrepriseApi.search(effClientName.trim(), effAddress.ifBlank { null }) }
+                                    if (m == null && hospitalName != null && !hospitalName.equals(effClientName, true)) {
+                                        m = withContext(Dispatchers.IO) { EntrepriseApi.search(hospitalName, effAddress.ifBlank { null }) }
+                                    }
                                     if (m != null) {
                                         if (siren.isBlank()) siren = m.siren
                                         if (siret.isBlank()) siret = m.siret
@@ -1618,11 +1644,11 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             }
                         },
                         onSirenSearch = { t ->
-                            val q = (tokenOverrides[t] ?: tokenAutoValue(at, t)).ifBlank { clientName.ifBlank { clientName } }
-                            val query = q.ifBlank { clientName }
+                            val q = (tokenOverrides[t] ?: tokenAutoValue(at, t)).ifBlank { effClientName }
+                            val query = q.ifBlank { effClientName }
                             if (query.isBlank()) { Toast.makeText(context, "Renseignez d'abord le client", Toast.LENGTH_SHORT).show() } else
                             scope.launch {
-                                val m = withContext(Dispatchers.IO) { EntrepriseApi.search(query, address.ifBlank { null }) }
+                                val m = withContext(Dispatchers.IO) { EntrepriseApi.search(query, effAddress.ifBlank { null }) }
                                 if (m == null) {
                                     Toast.makeText(context, "Entreprise introuvable", Toast.LENGTH_SHORT).show()
                                 } else {
