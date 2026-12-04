@@ -50,14 +50,18 @@ fun BaseSchemaScreen(onClose: () -> Unit) {
             )
             LazyColumn(Modifier.padding(horizontal = 8.dp)) {
                 items(tables, key = { it.id }) { t ->
-                    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).then(if (t.auto) Modifier else Modifier.clickable { editingTableId = t.id })) {
+                    val editable = !t.auto
+                    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).then(if (editable) Modifier.clickable { editingTableId = t.id } else Modifier)) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(if (t.auto) "⚙ ${t.label}" else t.label, fontWeight = FontWeight.SemiBold)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(if (t.auto) "⚙ ${t.label}" else t.label, fontWeight = FontWeight.SemiBold)
+                                    if (t.system) Text("SYSTÈME", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
                                 Text(t.fields.joinToString(" · ") { it.label }.ifBlank { "Aucun champ" },
                                     style = MaterialTheme.typography.bodySmall, maxLines = 2,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(if (t.auto) "Table automatique — alimentée par les captures OCR" else "${BaseTable.all(context, t.id).size} ligne(s)",
+                                Text(if (t.auto) "Table automatique — alimentée par les captures OCR" else "${BaseTable.all(context, t.id).size} ligne(s)${if (t.system) " · modifiable, non supprimable" else ""}",
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             }
                             Icon(if (t.auto) Icons.Default.Lock else Icons.Default.ChevronRight, contentDescription = null)
@@ -112,7 +116,7 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                 value = name, onValueChange = { name = it; if (!locked) { BaseSchema.renameTable(context, table.id, it); onChanged() } },
                 modifier = Modifier.weight(1f), singleLine = true, label = { Text("Nom de la table") }, readOnly = locked,
                     trailingIcon = { CopyIconButton(name) })
-            if (!locked) IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
+            if (!locked && !table.system) IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
         }
         Text("Champs — clé de jointure conseillée : SN (même nom de champ clé dans les tables liées)",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

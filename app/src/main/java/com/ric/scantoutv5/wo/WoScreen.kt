@@ -205,16 +205,23 @@ private fun baseRowCount(context: android.content.Context): Int = BaseSchema.all
 /** Synchronise la ligne système « Scantout » (identité technicien) depuis un profil. */
 private fun syncScantoutRow(ctx: android.content.Context, p: WoProfile) {
     runCatching {
-        val rows = BaseTable.all(ctx, BaseSchema.SCINTOUT_ID)
-        if (rows.isEmpty()) return
-        val cur = rows.first()
+        val rows = BaseTable.all(ctx, BaseSchema.SCINTOUT_ID).toMutableList()
+        val time = System.currentTimeMillis()
+        if (rows.isEmpty()) {
+            rows += BaseRow(BaseRow.newId(), mapOf("technicien" to p.name, "matricule" to p.matricule, "email" to p.email), time, time)
+            BaseTable.saveAll(ctx, BaseSchema.SCINTOUT_ID, rows)
+            return
+        }
+        val cur = rows[0]
         val merged = cur.values + mapOf(
             "technicien" to p.name,
             "matricule" to p.matricule,
             "email" to p.email,
         )
         if (cur.values == merged) return
-        BaseTable.saveAll(ctx, BaseSchema.SCINTOUT_ID, listOf(cur.copy(values = merged, updatedAt = System.currentTimeMillis())))
+        rows[0] = cur.copy(values = merged, updatedAt = time)
+        // Conserve les autres lignes (table multi-lignes) : on ne réécrit que la première.
+        BaseTable.saveAll(ctx, BaseSchema.SCINTOUT_ID, rows)
     }
 }
 

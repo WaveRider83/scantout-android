@@ -47,17 +47,19 @@ data class TableDef(
     val createdAt: Long = System.currentTimeMillis(),
     /** Table automatique (régénérée par l'app, ex. Captures OCR) : structure verrouillée. */
     val auto: Boolean = false,
-    /** Si true (tables système type « Scantout ») : lignes modifiables, mais structure verrouillée et pas de suppression. */
+    /** Si true : lignes modifiables (rétro-compat). */
     val manualRows: Boolean = false,
+    /** Table système (« Système ») : structure modifiable, non supprimable. */
+    val system: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
-        .put("id", id).put("label", label).put("createdAt", createdAt).put("auto", auto).put("manualRows", manualRows)
+        .put("id", id).put("label", label).put("createdAt", createdAt).put("auto", auto).put("manualRows", manualRows).put("system", system)
         .put("fields", JSONArray().also { a -> fields.forEach { a.put(it.toJson()) } })
     companion object {
         fun fromJson(o: JSONObject): TableDef {
             val fs = o.optJSONArray("fields")
             val fields = if (fs == null) emptyList() else (0 until fs.length()).map { FieldDef.fromJson(fs.getJSONObject(it)) }
-            return TableDef(o.getString("id"), o.getString("label"), fields, o.optLong("createdAt", 0L), o.optBoolean("auto", false), o.optBoolean("manualRows", false))
+            return TableDef(o.getString("id"), o.getString("label"), fields, o.optLong("createdAt", 0L), o.optBoolean("auto", false), o.optBoolean("manualRows", false), o.optBoolean("system", false))
         }
         fun newId() = "t_" + UUID.randomUUID().toString().take(8)
     }
@@ -89,7 +91,7 @@ object BaseSchema {
 
     const val SCINTOUT_ID = "t_scantout"
 
-    /** Table système « Scantout » : TVA + identité technicien. Structure verrouillée. */
+    /** Table système « Système » : TVA + identité société/technicien. Structure modifiable, non supprimable, multi-lignes. La 1re ligne sert de ligne par défaut. */
     private fun scantoutFields(): List<FieldDef> = listOf(
         FieldDef("tva", "TVA intracom", FieldType.VAT),
         FieldDef("technicien", "Technicien", FieldType.TEXT),
@@ -102,7 +104,8 @@ object BaseSchema {
         val existing = list.firstOrNull { it.id == SCINTOUT_ID }
         if (existing != null) {
             var changed = existing
-            if (!existing.manualRows || !existing.auto) changed = changed.copy(auto = true, manualRows = true)
+            if (!existing.system || existing.auto || !existing.manualRows) changed = changed.copy(system = true, auto = false, manualRows = true)
+            if (changed.label == "Scantout") changed = changed.copy(label = "Système")
             val fOld = changed.fields.firstOrNull { it.id == "tva" }
             if (fOld != null && fOld.label == "TVA") {
                 changed = changed.copy(fields = changed.fields.map { if (it.id == "tva") it.copy(label = "TVA intracom") else it })
@@ -117,7 +120,7 @@ object BaseSchema {
             }
             return list
         }
-        val t = TableDef(SCINTOUT_ID, "Scantout", scantoutFields(), 0L, auto = true, manualRows = true)
+        val t = TableDef(SCINTOUT_ID, "Système", scantoutFields(), 0L, auto = false, manualRows = true, system = true)
         val merged = list + t
         saveAll(ctx, merged)
         if (BaseTable.all(ctx, SCINTOUT_ID).isEmpty()) {
@@ -195,6 +198,8 @@ object BaseSchema {
 
     /** Suppression d'une table + sa table de données JSON (supprimée par l'appelant si souhaité). */
     fun deleteTable(ctx: Context, id: String) {
+        val t = all(ctx).firstOrNull { it.id == id } ?: return
+        if (t.system) return
         saveAll(ctx, all(ctx).filter { it.id != id })
         File(ctx.filesDir, "base_data_$id.json").delete()
     }
