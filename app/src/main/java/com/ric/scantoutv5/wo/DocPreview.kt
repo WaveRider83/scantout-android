@@ -92,8 +92,8 @@ object DocPreviewParser {
         .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
         .replace("&apos;", "'").replace("&amp;", "&")
 
-    private val paraRe = Regex("<w:p(\\s[^>]*)?(/>|>.*?</w:p>)", RegexOption.DOT_MATCHES_ALL)
-    private val tableRe = Regex("<w:tbl(\\s[^>]*)?>.*?</w:tbl>", RegexOption.DOT_MATCHES_ALL)
+    private val paraRe = Regex("<w:p\\b[^>]*?/>|<w:p\\b[^>]*>.*?</w:p>", RegexOption.DOT_MATCHES_ALL)
+    private val tableRe = Regex("<w:tbl\\b[^>]*?/>|<w:tbl\\b[^>]*>.*?</w:tbl>", RegexOption.DOT_MATCHES_ALL)
 
     private fun attr(xml: String, name: String): String? =
         Regex("""$name="([^"]*)"""").find(xml)?.groupValues?.get(1)
@@ -107,7 +107,7 @@ object DocPreviewParser {
 
     private fun parseRuns(pXml: String): List<PvRun> {
         val out = mutableListOf<PvRun>()
-        val runRe = Regex("<w:r(\\s[^>]*)?(/>|>.*?</w:r>)", RegexOption.DOT_MATCHES_ALL)
+        val runRe = Regex("<w:r\\b[^>]*?/>|<w:r\\b[^>]*>.*?</w:r>", RegexOption.DOT_MATCHES_ALL)
         for (m in runRe.findAll(pXml)) {
             val r = m.value
             if (r.contains("<w:delText")) continue
@@ -226,11 +226,11 @@ object DocPreviewParser {
         val cols = Regex("""<w:gridCol[^>]*w:w="(\d+)"""").findAll(tblXml).map { it.groupValues[1].toInt() }.toList()
         val indent = Regex("""<w:tblInd[^>]*w:w="(\d+)"""").find(tblXml)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         val rows = mutableListOf<List<PvCell>>()
-        val rowRe = Regex("<w:tr(\\s[^>]*)?>.*?</w:tr>", RegexOption.DOT_MATCHES_ALL)
+        val rowRe = Regex("<w:tr\\b[^>]*?/>|<w:tr\\b[^>]*>.*?</w:tr>", RegexOption.DOT_MATCHES_ALL)
         for (rm in rowRe.findAll(tblXml)) {
             val rowXml = rm.value
             val cells = mutableListOf<PvCell>()
-            val tcRe = Regex("<w:tc(\\s[^>]*)?>.*?</w:tc>", RegexOption.DOT_MATCHES_ALL)
+            val tcRe = Regex("<w:tc\\b[^>]*?/>|<w:tc\\b[^>]*>.*?</w:tc>", RegexOption.DOT_MATCHES_ALL)
             for (cm in tcRe.findAll(rowXml)) {
                 val tcXml = cm.value
                 val fill = parseColor(Regex("""<w:shd[^>]*w:fill="([^"]+)"""").find(tcXml)?.groupValues?.get(1))?.takeUnless { it == 0xFFFFFFL }
