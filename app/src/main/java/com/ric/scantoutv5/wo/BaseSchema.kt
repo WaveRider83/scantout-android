@@ -138,7 +138,12 @@ object BaseSchema {
         runCatching { if (target.exists()) target.copyTo(File(target.parentFile, target.name + ".bak"), overwrite = true) }
         val tmp = File(target.parentFile, target.name + ".tmp")
         tmp.writeText(content)
-        tmp.renameTo(target)
+        val renamed = runCatching { tmp.renameTo(target) }.getOrDefault(false)
+        if (!renamed) {
+            // renameTo peut échouer silencieusement selon le stockage : copie + suppression en secours
+            runCatching { tmp.copyTo(target, overwrite = true) }.onFailure { android.util.Log.e("BaseSchema", "atomicWrite: échec écriture $target", it) }
+            runCatching { tmp.delete() }
+        }
     }
 
     @Synchronized
@@ -205,6 +210,10 @@ object BaseSchema {
         if (t.system) return
         saveAll(ctx, all(ctx).filter { it.id != id })
         File(ctx.filesDir, "base_data_$id.json").delete()
+        // Nettoie les références restantes : table par défaut de l'import + profils d'import de la table
+        val prefs = ctx.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE)
+        if (prefs.getString("import_default_table_id", null) == id) prefs.edit().remove("import_default_table_id").apply()
+        runCatching { ImportProfiles2.removeForTable(ctx, id) }
     }
 
     fun addField(ctx: Context, tableId: String, label: String, type: FieldType, key: Boolean = false, lookup: String? = null, computed: String? = null, refTable: String? = null): FieldDef? {
