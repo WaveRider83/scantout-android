@@ -14,6 +14,16 @@ import java.security.MessageDigest
 object ThumbCache {
     private const val MAX_BYTES = 64L * 1024 * 1024 // 64 Mo
 
+    private val mem = object : LinkedHashMap<String, Bitmap>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?) = size > 48
+    }
+
+    @Synchronized
+    private fun memGet(k: String): Bitmap? = mem[k]
+
+    @Synchronized
+    private fun memPut(k: String, b: Bitmap) { mem[k] = b }
+
     private fun dir(context: Context): File =
         File(context.cacheDir, "thumbs").apply { mkdirs() }
 
@@ -25,11 +35,14 @@ object ThumbCache {
 
     fun load(context: Context, file: File, maxDim: Int = 512, rotation: Int? = null): Bitmap? {
         val rot = ((rotation ?: OcrSelectionStore.loadRotation(context, file.name)) % 360 + 360) % 360
-        val cacheFile = File(dir(context), key(file, maxDim, rot))
+        val cacheKey = key(file, maxDim, rot)
+        memGet(cacheKey)?.let { return it }
+        val cacheFile = File(dir(context), cacheKey)
         if (cacheFile.exists()) {
-            BitmapFactory.decodeFile(cacheFile.absolutePath)?.let { return it }
+            BitmapFactory.decodeFile(cacheFile.absolutePath)?.let { memPut(cacheKey, it); return it }
         }
         val bmp = loadRotatedBitmap(context, file, maxDim, rot) ?: return null
+        memPut(cacheKey, bmp)
         try {
             cacheFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
             prune(dir(context))
