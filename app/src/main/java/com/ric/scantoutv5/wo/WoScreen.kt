@@ -598,6 +598,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     var vatPickerOpen by remember { mutableStateOf(false) }
     var vatPickerQuery by remember { mutableStateOf("") }
     var vatPickerResults by remember { mutableStateOf<List<EntrepriseMatch>?>(null) }
+    var vatBaseResults by remember { mutableStateOf<List<EntrepriseMatch>?>(null) }
     var vatPickerSearching by remember { mutableStateOf(false) }
     var vatInfoOpen by remember { mutableStateOf(false) }
     var viesInfo by remember { mutableStateOf<String?>(null) }
@@ -929,6 +930,31 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         if (q.isBlank()) { vatPickerResults = emptyList(); vatPickerSearching = false; return }
         vatPickerSearching = true
         scope.launch {
+            vatBaseResults = withContext(Dispatchers.IO) {
+                runCatching {
+                    val t = BaseSchema.all(context).firstOrNull { tb -> tb.fields.any { it.key && it.id == "f_c939b745" } }
+                        ?: return@runCatching emptyList()
+                    val norm = q.lowercase()
+                    val toks = norm.split(Regex("[^A-Za-z0-9]+")).filter { it.length >= 3 }
+                    val digits = norm.filter { it.isDigit() }
+                    BaseTable.all(context, t.id).mapNotNull { row ->
+                        val v: Map<String, String> = row.values
+                        val name = listOfNotNull(v["f_2e4af831"], v["f_63bf46dd"]).firstOrNull { it.isNotBlank() }?.trim() ?: return@mapNotNull null
+                        val addr = v["f_b3c15efd"].orEmpty()
+                        val tva = v["f_875f52c8"].orEmpty()
+                        val siren = v["f_siren"].orEmpty()
+                        val siret = v["f_siret"].orEmpty()
+                        var score = 0
+                        if (digits.isNotBlank() && (siren.contains(digits) || siret.contains(digits) || tva.filter { ch -> ch.isDigit() }.contains(digits))) score += 10
+                        val hay = (name + " " + addr).lowercase()
+                        val addrLow = addr.lowercase()
+                        for (k in toks) { if (hay.contains(k)) score += if (addrLow.contains(k)) 4 else 3 }
+                        if (score <= 0) null
+                        else EntrepriseMatch(name, siren, siret, tva.takeIf { it.isNotBlank() }, addr) to score
+                    }.sortedByDescending { pair -> pair.second }
+                     .take(5).map { pair -> pair.first }
+                }.getOrDefault(emptyList())
+            }
             var r = withContext(Dispatchers.IO) { EntrepriseApi.searchAll(q, effAddress.ifBlank { null }) }
             if (r.isEmpty() && hospitalName != null && !q.equals(hospitalName, ignoreCase = true)) {
                 r = withContext(Dispatchers.IO) { EntrepriseApi.searchAll(hospitalName, effAddress.ifBlank { null }) }
@@ -942,10 +968,11 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         vatPickerQuery = effClientName.ifBlank { effAddress.substringBefore(',') }.trim()
         vatPickerOpen = true
         vatPickerResults = null
+        vatBaseResults = null
         runVatSearch(vatPickerQuery)
     }
 
-    fun applyVatChoice(m: EntrepriseMatch) {
+    fun applyVatChoice(m: EntrepriseMatch, fromBase: Boolean = false) {
         val tva = m.tva ?: tvaFrFromSiren(m.siren)
         if (tva != null) { vat = tva; lastAutoVat = tva; lastAutoName = m.nom }
         siren = m.siren
@@ -965,7 +992,9 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         }
         // Écriture dans la base (ligne wo du SN courant) : Customer / SIREN / SIRET / TVA
         val key = sn.trim()
-        if (key.isBlank()) {
+        if (fromBase) {
+            toast = "Valeurs appliquées depuis la base"
+        } else if (key.isBlank()) {
             toast = "SN absent — base non mise à jour (TVA appliquée au document)"
         } else {
             scope.launch {
@@ -1682,6 +1711,27 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             vatPickerSearching -> Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                                 androidx.compose.material3.CircularProgressIndicator()
                             }
+                            else -> {}
+                        }
+                        val baseHits = vatBaseResults.orEmpty()
+                        if (baseHits.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("Depuis la base", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            baseHits.forEach { m ->
+                                androidx.compose.material3.TextButton(onClick = { applyVatChoice(m, fromBase = true) }, modifier = Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(vertical = 2.dp).fillMaxWidth()) {
+                                        Text(m.nom, maxLines = 2, style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Start, modifier = Modifier.fillMaxWidth())
+                                        Text("SIREN ${m.siren.ifBlank { "—" }}  ·  TVA ${m.tva ?: "—"}  · base", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if (m.address.isNotBlank()) Text(m.address, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    }
+                                }
+                            }
+                            if (vatPickerResults?.isNotEmpty() == true || vatPickerSearching) {
+                                androidx.compose.material3.Divider(modifier = Modifier.padding(vertical = 4.dp))
+                                Text("En ligne", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        when {
                             vatPickerResults == null -> Text("Recherche…", style = MaterialTheme.typography.bodySmall)
                             vatPickerResults!!.isEmpty() -> Text("Aucun résultat — modifie la recherche", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             else -> LazyColumn(Modifier.heightIn(max = 380.dp)) {
