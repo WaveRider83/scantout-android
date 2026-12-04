@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.PaddingValues
@@ -2131,7 +2132,7 @@ fun CapturesScreen(onBack: () -> Unit) {
         // Barre basse : uniquement en sélection multiple — petits boutons d'action
         if (selectionMode) {
             Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+                Row(Modifier.fillMaxWidth().navigationBarsPadding().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
                     SmallIconAction(Icons.Default.Description, "Document") {
                         woSource = captures.filter { it.absolutePath in checked }
                             .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
@@ -3057,10 +3058,15 @@ private fun ImportTargetDialog(
 @Composable
 private fun SmallIconAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: androidx.compose.ui.graphics.Color = androidx.compose.material3.LocalContentColor.current, onClick: () -> Unit) {
     val c = if (tint == androidx.compose.material3.LocalContentColor.current) MaterialTheme.colorScheme.onSurface else tint
-    androidx.compose.material3.IconButton(onClick = onClick) {
-        androidx.compose.foundation.layout.Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-            Icon(icon, contentDescription = label, tint = c)
-            Text(label, fontSize = 10.sp, color = c, maxLines = 1)
-        }
+    androidx.compose.foundation.layout.Column(
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+        modifier = Modifier
+            .widthIn(min = 56.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+    ) {
+        Icon(icon, contentDescription = label, tint = c, modifier = Modifier.size(22.dp))
+        Text(label, fontSize = 10.sp, color = c, maxLines = 1, softWrap = false)
     }
 }
