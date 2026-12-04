@@ -358,13 +358,17 @@ object GroupsStore {
         }
     }
 
-    /** Nom proposé pour un nouveau brouillon : <groupe>_<template>_<NN> (index par modèle dans le groupe). */
+    private fun sanitizeNamePart(x: String): String = x.replace(Regex("[^A-Za-z0-9_-]+"), "_").trim('_').ifBlank { "doc" }
+
+    /** Nom de brouillon : <groupe>_<template>_<NN>. */
+    fun draftNameFor(groupName: String, templateName: String, index: Int): String =
+        "%s_%02d".format(sanitizeNamePart(groupName) + "_" + sanitizeNamePart(templateName), index.coerceAtLeast(1))
+
+    /** Nom proposé pour un nouveau brouillon : index = 1 + nb de brouillons existants pour ce modèle. */
     fun nextDraftName(context: Context, groupId: String, groupName: String, templateId: String, templateName: String): String {
         val g = byId(context, groupId)
-        val sanitize: (String) -> String = { it.replace(Regex("[^A-Za-z0-9_-]+"), "_").trim('_').ifBlank { "doc" } }
-        val base = sanitize(groupName) + "_" + sanitize(templateName)
         val idx = (g?.drafts?.count { it.templateId == templateId } ?: 0) + 1
-        return "%s_%02d".format(base, idx)
+        return draftNameFor(groupName, templateName, idx)
     }
 
     @Synchronized

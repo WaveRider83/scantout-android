@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -68,6 +69,11 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.graphics.Color
 import com.ric.scantoutv5.CopyIconButton
+
+private fun normSearch(x: String): String =
+    java.text.Normalizer.normalize(x, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}"), "")
+        .lowercase()
 
 private fun displayName(ctx: Context, uri: Uri): String {
     val fallback = uri.lastPathSegment?.substringAfterLast('/') ?: "modele.docx"
@@ -125,6 +131,12 @@ fun TemplatesScreen(
         return
     }
 
+    var query by remember { mutableStateOf("") }
+    val normQ = remember(query) { normSearch(query) }
+    val shownTemplates = remember(templates, normQ) {
+        if (normQ.isBlank()) templates else templates.filter { normSearch(it.name).contains(normQ) }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
@@ -145,6 +157,16 @@ fun TemplatesScreen(
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            singleLine = true,
+            label = { Text("Rechercher un modèle…") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = if (query.isNotBlank()) ({ IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Effacer") } }) else null,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        )
         Spacer(Modifier.height(8.dp))
         if (templates.isEmpty()) {
             Text(
@@ -153,7 +175,10 @@ fun TemplatesScreen(
                 modifier = Modifier.padding(16.dp),
             )
         }
-        templates.forEach { t ->
+        if (templates.isNotEmpty() && shownTemplates.isEmpty()) {
+            Text("Aucun modèle ne correspond à « $query ».", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(16.dp))
+        }
+        shownTemplates.forEach { t ->
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,

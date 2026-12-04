@@ -483,6 +483,24 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     var draftId by remember { mutableStateOf(initialDraftId) }
     var draftName by remember { mutableStateOf<String?>(null) }
     var draftRestored by remember { mutableStateOf(initialDraftId == null) }
+    var pendingDraftIndex by remember { mutableStateOf<Int?>(null) }
+
+    /** Choisit (ou renomme vers) l'index NN du brouillon courant (Test_Template_NN). */
+    fun applyDraftIndex(i: Int) {
+        pendingDraftIndex = i
+        val gid = sourceGroupId ?: return
+        val t = templates.firstOrNull { it.id == selectedTemplateId } ?: return
+        val gName = com.ric.scantoutv5.GroupsStore.byId(context, gid)?.name ?: "groupe"
+        val id = draftId
+        if (id != null) {
+            val d = com.ric.scantoutv5.GroupsStore.draft(context, gid, id)
+            if (d != null) {
+                val nd = com.ric.scantoutv5.GroupsStore.draftNameFor(gName, t.name, i)
+                com.ric.scantoutv5.GroupsStore.saveDraft(context, gid, d.copy(name = nd))
+                draftName = nd
+            }
+        }
+    }
 
     val draftSnapshot = if (draftRestored && sourceGroupId != null && selectedTemplateId != null) {
         org.json.JSONObject().apply {
@@ -530,6 +548,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         val existing = draftId?.let { com.ric.scantoutv5.GroupsStore.draft(context, gid, it) }
         val gName = com.ric.scantoutv5.GroupsStore.byId(context, gid)?.name ?: "groupe"
         val name = existing?.name
+            ?: pendingDraftIndex?.let { com.ric.scantoutv5.GroupsStore.draftNameFor(gName, t.name, it) }
             ?: com.ric.scantoutv5.GroupsStore.nextDraftName(context, gid, gName, t.id, t.name)
         val id = existing?.id ?: java.util.UUID.randomUUID().toString()
         val ok = com.ric.scantoutv5.GroupsStore.saveDraft(context, gid,
@@ -1363,6 +1382,32 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
 
             // ---- Aperçu du modèle = formulaire rempli dans la mise en page du document ----
             SectionCard(templates.firstOrNull { it.id == selectedTemplateId }?.let { "Aperçu — ${it.name}" } ?: "Aperçu du modèle") {
+                if (sourceGroupId != null) {
+                    val shownIdx = draftName?.let { Regex("_(\\d+)$").find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: pendingDraftIndex
+                    var idxMenu by remember { mutableStateOf(false) }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                        Text(
+                            "Brouillon : " + (draftName ?: "auto (créé à la 1re saisie)"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box {
+                            OutlinedButton(onClick = { idxMenu = true }, modifier = Modifier.height(30.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                                Text("n° " + (shownIdx?.toString()?.padStart(2, '0') ?: "auto") + " ▾", fontSize = 11.sp)
+                            }
+                            androidx.compose.material3.DropdownMenu(expanded = idxMenu, onDismissRequest = { idxMenu = false }, modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                                (1..30).forEach { i ->
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("n° " + "%02d".format(i)) },
+                                        onClick = { applyDraftIndex(i); idxMenu = false },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 val at = templates.firstOrNull { it.id == selectedTemplateId }
                 if (at == null) {
                     Text("Sélectionnez un modèle ci-dessus pour voir son rendu ici.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
