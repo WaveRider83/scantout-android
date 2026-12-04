@@ -346,7 +346,7 @@ fun ImportFlow(onClose: (importedCount: Int) -> Unit, initialUris: List<Uri>? = 
             }
         }
 
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { goNext() }, modifier = Modifier.weight(1f)) { Text("Ignorer ce fichier") }
             Button(onClick = {
                 val t = table ?: return@Button
@@ -457,24 +457,27 @@ private fun ColumnFieldDropdown(table: TableDef?, currentKey: String, onPick: (S
         OutlinedButton(onClick = { filter = ""; expanded = true }, enabled = table != null) {
             Text(currentLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            OutlinedTextField(
-                value = filter, onValueChange = { filter = it }, singleLine = true,
-                placeholder = { Text("Rechercher un champ…") },
-                modifier = Modifier.width(260.dp).padding(horizontal = 8.dp, vertical = 4.dp),
-                    trailingIcon = { CopyIconButton(filter) })
-            DropdownMenuItem(text = { Text("— Ignorer —") }, onClick = { onPick(IGNORE); expanded = false })
-            (table?.fields ?: emptyList()).filter { match(it.label) }.forEach { f ->
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
+                modifier = Modifier.heightIn(max = 380.dp)) {
+            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = filter, onValueChange = { filter = it }, singleLine = true,
+                    placeholder = { Text("Rechercher un champ…") },
+                    modifier = Modifier.width(260.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                        trailingIcon = { CopyIconButton(filter) })
+                DropdownMenuItem(text = { Text("— Ignorer —") }, onClick = { onPick(IGNORE); expanded = false })
+                (table?.fields ?: emptyList()).filter { match(it.label) }.forEach { f ->
+                    DropdownMenuItem(
+                        text = { Text(f.label + if (f.key) " 🔑" else "") },
+                        onClick = { onPick(f.id); expanded = false },
+                    )
+                }
+                HorizontalDivider()
                 DropdownMenuItem(
-                    text = { Text(f.label + if (f.key) " 🔑" else "") },
-                    onClick = { onPick(f.id); expanded = false },
+                    text = { Text("＋ Nouveau champ…", color = MaterialTheme.colorScheme.primary) },
+                    onClick = { onPick("__new__"); expanded = false },
                 )
             }
-            HorizontalDivider()
-            DropdownMenuItem(
-                text = { Text("＋ Nouveau champ…", color = MaterialTheme.colorScheme.primary) },
-                onClick = { onPick("__new__"); expanded = false },
-            )
         }
     }
 }

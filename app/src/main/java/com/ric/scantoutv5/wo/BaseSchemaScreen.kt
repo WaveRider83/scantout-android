@@ -115,7 +115,7 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
         Text("Champs — clé de jointure conseillée : SN (même nom de champ clé dans les tables liées)",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+        LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp).navigationBarsPadding()) {
             items(table.fields, key = { it.id }) { f ->
                 if (locked) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
