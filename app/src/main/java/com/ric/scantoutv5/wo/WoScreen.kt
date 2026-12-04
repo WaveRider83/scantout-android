@@ -591,27 +591,25 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
      *  N'écrase jamais une TVA saisie à la main ; reprend si le champ est vidé. */
     var lastAutoVat by remember { mutableStateOf<String?>(null) }
     var lastAutoName by remember { mutableStateOf("") }
-    // Nom effectif : override du formulaire modèle (OCR inclus) prioritaire sur l'état classique
-    val effClientName = templates.firstOrNull { it.id == selectedTemplateId }
-        ?.tokens?.firstOrNull { t -> templates.first { it.id == selectedTemplateId }.mapping[t] == "clientName" }
-        ?.let { tokenOverrides[it] }?.takeIf { it.isNotBlank() } ?: clientName
-    val effAddress = templates.firstOrNull { it.id == selectedTemplateId }
-        ?.tokens?.firstOrNull { t -> templates.first { it.id == selectedTemplateId }.mapping[t] == "address" }
-        ?.let { tokenOverrides[it] }?.takeIf { it.isNotBlank() } ?: address
-    // Raison sociale (champ Hospital de la table wo) : secours pour la recherche TVA
-    val hospitalName: String? = remember(templates, selectedTemplateId, tokenOverrides, sn) {
-        val at = templates.firstOrNull { it.id == selectedTemplateId } ?: return@remember null
-        val t = at.tokens.firstOrNull { (at.mapping[it] ?: "").endsWith("f_2e4af831") } ?: return@remember null
-        tokenOverrides[t]?.takeIf { it.isNotBlank() }?.let { return@remember it }
-        val src = at.mapping[t].orEmpty()
-        if (!src.startsWith("base:")) return@remember null
-        val p = src.removePrefix("base:").split(":")
-        if (p.size != 2) return@remember null
-        val table = BaseSchema.table(context, p[0]) ?: return@remember null
-        val key = table.fields.firstOrNull { it.key } ?: return@remember null
-        runCatching { BaseTable.all(context, table.id) }.getOrDefault(emptyList())
-            .firstOrNull { it.values[key.id] == sn }?.values?.get(p[1])?.takeIf { it.isNotBlank() }
+    // Ligne wo correspondant au SN courant (lu une fois, calculés inclus) : base de la recherche TVA
+    val woRow: Map<String, String> = remember(sn) {
+        runCatching {
+            val t = BaseSchema.all(context).firstOrNull { it.fields.any { f -> f.key && f.id == "f_c939b745" } }
+                ?: return@runCatching emptyMap()
+            BaseTable.all(context, t.id).firstOrNull { it.values["f_c939b745"] == sn }
+                ?.let { ComputedFields.effectiveValues(t, it.values, context).filterValues { v -> v.isNotBlank() } }
+                ?: emptyMap()
+        }.getOrDefault(emptyMap())
     }
+    // Override (OCR/brouillon) du token du modèle mappé vers un champ donné (par suffixe d'id)
+    fun templateOverrideFor(vararg suffixes: String): String? {
+        val at = templates.firstOrNull { it.id == selectedTemplateId } ?: return null
+        val tok = at.tokens.firstOrNull { tk -> suffixes.any { sf -> at.mapping[tk].orEmpty().endsWith(sf) } } ?: return null
+        return tokenOverrides[tok]?.takeIf { it.isNotBlank() }
+    }
+    val effClientName = templateOverrideFor("f_63bf46dd") ?: woRow["f_63bf46dd"] ?: clientName
+    val effAddress = templateOverrideFor("f_b3c15efd", "f_e3e4bbf3") ?: woRow["f_b3c15efd"] ?: woRow["f_e3e4bbf3"] ?: address
+    val hospitalName: String? = templateOverrideFor("f_2e4af831") ?: woRow["f_2e4af831"]?.takeIf { it.isNotBlank() }
     LaunchedEffect(effClientName) {
         val q = effClientName.trim()
         if (q.length < 3) return@LaunchedEffect
