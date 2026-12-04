@@ -82,6 +82,7 @@ fun TemplateInlineForm(
 
     CompositionLocalProvider(LocalActiveToken provides activeToken) {
         Column(modifier) {
+            scopeBar?.invoke()
             if (doc == null) {
                 Text(
                     "Mise en page illisible — champs listés à plat :",
@@ -126,7 +127,6 @@ fun TemplateInlineForm(
                     }
                 }
             }
-            scopeBar?.invoke()
             activeToken.value?.let { tok ->
                 SuggestionStrip(tok, suggestionsFor(tok), { v -> onChange(tok, v) }, { onReset(tok) })
             }
