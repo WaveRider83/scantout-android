@@ -1065,7 +1065,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             onDismissRequest = { pendingRequired = null },
             title = { Text("Champs obligatoires — ${t.name}") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     Text("Ces jetons doivent être complétés avant génération (* = obligatoire).",
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp))
                     t.required.forEach { tok ->
