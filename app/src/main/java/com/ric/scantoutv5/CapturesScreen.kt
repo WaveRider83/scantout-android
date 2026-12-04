@@ -1372,6 +1372,7 @@ fun CapturesScreen(onBack: () -> Unit) {
     var showWo by remember { mutableStateOf(false) }
     var woSource by remember { mutableStateOf<String?>(null) }
     var woSourceGroup by remember { mutableStateOf<String?>(null) }
+    var woDraftId by remember { mutableStateOf<String?>(null) }
     var woInitialTemplateId by remember { mutableStateOf<String?>(null) }
     var docPickerOpen by remember { mutableStateOf(false) }
     fun groupAllPageNames(g: CaptureGroup): List<String> {
@@ -1429,6 +1430,7 @@ fun CapturesScreen(onBack: () -> Unit) {
             showWo = false
             woSource = null
             woSourceGroup = null
+            woDraftId = null
             clearSelection()
             selectionMode = false
         } else if (selected != null) {
@@ -1467,10 +1469,11 @@ fun CapturesScreen(onBack: () -> Unit) {
 
     val current = selected
     if (showWo) {
-        com.ric.scantoutv5.wo.WoScreen(sourcePath = woSource, sourceGroupId = woSourceGroup, onBack = {
+        com.ric.scantoutv5.wo.WoScreen(sourcePath = woSource, sourceGroupId = woSourceGroup, initialDraftId = woDraftId, onBack = {
             showWo = false
             woSource = null
             woSourceGroup = null
+            woDraftId = null
             woInitialTemplateId = null
             clearSelection()
             selectionMode = false
@@ -1746,6 +1749,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                             if (topGroup != null) "Créer un document depuis « ${topGroup.name} »…" else "Créer un document (cliché le plus ancien)…",
                             enabled = hasPages || checkedGroups.isNotEmpty()) {
                             woSourceGroup = topGroup?.id
+                            woDraftId = null
                             woSource = if (topGroup != null) null else captures.filter { it.absolutePath in selectedPaths() }
                                 .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
                             docPickerOpen = true
@@ -2143,6 +2147,7 @@ fun CapturesScreen(onBack: () -> Unit) {
                     SmallIconAction(Icons.Default.Description, "Document") {
                         val topGroup = topSelectedGroups().firstOrNull()
                         woSourceGroup = topGroup?.id
+                        woDraftId = null
                         woSource = if (topGroup != null) null else captures.filter { it.absolutePath in checked }
                             .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
                         if (woSource == null && woSourceGroup == null) { toast(context, "Sélectionne des captures ou un groupe") } else docPickerOpen = true
@@ -2163,14 +2168,52 @@ fun CapturesScreen(onBack: () -> Unit) {
             title = { Text("Créer un document") },
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    if (woSourceGroup != null) {
+                        val drafts = remember(woSourceGroup, docPickerOpen) {
+                            com.ric.scantoutv5.GroupsStore.draftsOf(context, woSourceGroup)
+                        }
+                        if (drafts.isNotEmpty()) {
+                            var onlyVat by remember { mutableStateOf(false) }
+                            val vatCount = drafts.count { it.vatReview }
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 2.dp)) {
+                                Text("Brouillons du groupe :", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                if (vatCount > 0) {
+                                    FilterChip(
+                                        selected = onlyVat,
+                                        onClick = { onlyVat = !onlyVat },
+                                        label = { Text("TVA à revoir ($vatCount)", fontSize = 11.sp) },
+                                    )
+                                }
+                            }
+                            val shown = if (onlyVat) drafts.filter { it.vatReview } else drafts
+                            shown.sortedByDescending { it.updatedAt }.forEach { d ->
+                                TextButton(onClick = { woDraftId = d.id; docPickerOpen = false; showWo = true },
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(d.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Start)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date(d.updatedAt)),
+                                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            if (d.vatReview) {
+                                                Text("   ⚠ TVA à revoir", style = MaterialTheme.typography.labelSmall,
+                                                    color = androidx.compose.ui.graphics.Color(0xFFB45309))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            androidx.compose.material3.HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                        }
+                    }
                     Text("Choisis le modèle à utiliser :", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp))
-                    TextButton(onClick = { woInitialTemplateId = null; docPickerOpen = false; showWo = true },
+                    TextButton(onClick = { woInitialTemplateId = null; woDraftId = null; docPickerOpen = false; showWo = true },
                         modifier = Modifier.fillMaxWidth()) {
                         Text("Formulaire vide (sans modèle)", modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Start)
                     }
                     docTemplates.forEach { t ->
-                        TextButton(onClick = { woInitialTemplateId = t.id; docPickerOpen = false; showWo = true },
+                        TextButton(onClick = { woInitialTemplateId = t.id; woDraftId = null; docPickerOpen = false; showWo = true },
                             modifier = Modifier.fillMaxWidth()) {
                             Text(t.name, modifier = Modifier.weight(1f), maxLines = 1,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,

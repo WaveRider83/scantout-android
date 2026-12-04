@@ -6,6 +6,18 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
+/** Brouillon de WO en cours d'édition, rattaché à un groupe. */
+data class DocDraft(
+    val id: String,
+    val name: String, // <groupe>_<template>_<NN>
+    val templateId: String,
+    val templateName: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val fields: Map<String, String>, // état du formulaire (dont tokenOverrides en JSON string)
+    val vatReview: Boolean = true // TVA à revoir tant que non validée explicitement
+)
+
 /** Un groupe de captures = un « document » multi-pages. */
 data class CaptureGroup(
     val id: String,
@@ -15,7 +27,8 @@ data class CaptureGroup(
     val cover: String? = null, // page utilisée comme vignette ; null = première page
     val parentId: String? = null, // null = racine ; sinon id du groupe parent (arborescence illimitée)
     val notes: String = "", // notes libres (fiche groupe)
-    val textPage: String? = null // page dont le texte OCR sert de texte de référence du groupe
+    val textPage: String? = null, // page dont le texte OCR sert de texte de référence du groupe
+    val drafts: List<DocDraft> = emptyList() // brouillons de WO rattachés au groupe
 )
 
 /**
@@ -44,7 +57,8 @@ object GroupsStore {
                     cover = o.optString("cover", "").ifBlank { null },
                     parentId = o.optString("parentId", "").ifBlank { null }?.takeUnless { it == "null" },
                     notes = o.optString("notes", ""),
-                    textPage = o.optString("textPage", "").ifBlank { null }
+                    textPage = o.optString("textPage", "").ifBlank { null },
+                    drafts = parseDrafts(o.optJSONArray("drafts"))
                 )
             }
         } catch (e: Exception) {
@@ -61,6 +75,19 @@ object GroupsStore {
                 if (g.parentId != null) put("parentId", g.parentId)
                 if (g.notes.isNotBlank()) put("notes", g.notes)
                 if (g.textPage != null) put("textPage", g.textPage)
+                if (g.drafts.isNotEmpty()) {
+                    put("drafts", JSONArray().apply {
+                        g.drafts.forEach { d ->
+                            put(JSONObject().apply {
+                                put("id", d.id); put("name", d.name)
+                                put("templateId", d.templateId); put("templateName", d.templateName)
+                                put("createdAt", d.createdAt); put("updatedAt", d.updatedAt)
+                                put("vatReview", d.vatReview)
+                                put("fields", JSONObject(d.fields))
+                            })
+                        }
+                    })
+                }
                 put("pages", JSONArray(g.pages))
             })
         }
@@ -308,4 +335,63 @@ object GroupsStore {
     /** Groupes auxquels appartient un fichier. */
     fun groupsOf(context: Context, fileName: String): List<CaptureGroup> =
         load(context).filter { fileName in it.pages }
+
+    private fun parseDrafts(arr: JSONArray?): List<DocDraft> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            try {
+                val o = arr.getJSONObject(i)
+                val fields = o.optJSONObject("fields")?.let { f ->
+                    f.keys().asSequence().associateWith { k -> f.optString(k, "") }
+                } ?: emptyMap()
+                DocDraft(
+                    id = o.getString("id"),
+                    name = o.optString("name", "brouillon"),
+                    templateId = o.optString("templateId", ""),
+                    templateName = o.optString("templateName", ""),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                    fields = fields,
+                    vatReview = o.optBoolean("vatReview", true),
+                )
+            } catch (e: Exception) { null }
+        }
+    }
+
+    /** Nom proposé pour un nouveau brouillon : <groupe>_<template>_<NN> (index par modèle dans le groupe). */
+    fun nextDraftName(context: Context, groupId: String, groupName: String, templateId: String, templateName: String): String {
+        val g = byId(context, groupId)
+        val sanitize: (String) -> String = { it.replace(Regex("[^A-Za-z0-9_-]+"), "_").trim('_').ifBlank { "doc" } }
+        val base = sanitize(groupName) + "_" + sanitize(templateName)
+        val idx = (g?.drafts?.count { it.templateId == templateId } ?: 0) + 1
+        return "%s_%02d".format(base, idx)
+    }
+
+    @Synchronized
+    fun saveDraft(context: Context, groupId: String, draft: DocDraft): Boolean {
+        val (groups, active) = loadRaw(context)
+        var found = false
+        val updated = groups.map { g ->
+            if (g.id != groupId) return@map g
+            found = true
+            val others = g.drafts.filterNot { it.id == draft.id }
+            g.copy(drafts = others + draft.copy(updatedAt = System.currentTimeMillis()))
+        }
+        if (!found) return false
+        persist(context, updated, active)
+        return true
+    }
+
+    @Synchronized
+    fun deleteDraft(context: Context, groupId: String, draftId: String) {
+        val (groups, active) = loadRaw(context)
+        val updated = groups.map { g -> if (g.id == groupId) g.copy(drafts = g.drafts.filterNot { it.id == draftId }) else g }
+        persist(context, updated, active)
+    }
+
+    fun draftsOf(context: Context, groupId: String?): List<DocDraft> =
+        if (groupId == null) emptyList() else byId(context, groupId)?.drafts.orEmpty()
+
+    fun draft(context: Context, groupId: String?, draftId: String?): DocDraft? =
+        if (groupId == null || draftId == null) null else byId(context, groupId)?.drafts?.firstOrNull { it.id == draftId }
 }
