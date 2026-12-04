@@ -101,6 +101,15 @@ object ImportProfiles2 {
         return buildMap { for (k in m.keys()) put(k.toIntOrNull() ?: continue, m.getString(k)) }
     }
 
+    /** Supprime les profils d'import liés à une table (appelé quand la table est supprimée). */
+    fun removeForTable(ctx: Context, tableId: String) {
+        val root = runCatching { JSONObject(file(ctx).readText()) }.getOrNull() ?: return
+        val keys = root.keys().asSequence().filter { it.startsWith("$tableId:") }.toList()
+        if (keys.isEmpty()) return
+        keys.forEach { root.remove(it) }
+        file(ctx).writeText(root.toString())
+    }
+
     fun save(ctx: Context, tableId: String, signature: String, headers: List<String>, mapping: Map<Int, String>) {
         val root = runCatching { JSONObject(file(ctx).readText()) }.getOrElse { JSONObject() }
         val m = JSONObject(); mapping.forEach { (k, v) -> m.put(k.toString(), v) }
