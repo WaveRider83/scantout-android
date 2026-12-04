@@ -319,7 +319,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 2.dp),
             ) {
                 TextButton(
                     onClick = { suggestionScopeId = parentId },
@@ -347,7 +347,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         }
                     }
                 }
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
                 if (children.isNotEmpty()) {
                     Box {
                         TextButton(onClick = { scopeMenuOpen = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
