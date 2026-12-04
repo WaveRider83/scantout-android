@@ -18,20 +18,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.ric.scantoutv5.SuggestionChips
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +44,9 @@ import androidx.compose.ui.unit.sp
 import java.io.File
 
 private val tokenRe = Regex("""\{\{\s*([A-Za-z0-9_.\-]+)\s*\}\}""")
+
+/** Champ actif (token) pour la barre de suggestions sous l'aperçu. */
+internal val LocalActiveToken = staticCompositionLocalOf<androidx.compose.runtime.MutableState<String?>> { error("LocalActiveToken not provided") }
 
 /** Formulaire « dans le document » : les jetons du modèle deviennent des champs
  *  directement dans la mise en page du document (paragraphes et tableaux). */
@@ -62,6 +65,7 @@ fun TemplateInlineForm(
     isVatOf: (String) -> Boolean,
     isSirenOf: (String) -> Boolean,
     modifier: Modifier = Modifier,
+    scopeBar: (@Composable () -> Unit)? = null,
 ) {
     if (template.tokens.isEmpty()) {
         Text("Ce modèle ne contient aucun jeton.", style = MaterialTheme.typography.bodySmall)
@@ -72,53 +76,62 @@ fun TemplateInlineForm(
         if (f.isFile) runCatching { DocPreviewParser.parse(f.readBytes()) }.getOrNull() else null
     }
     val rendered = remember(template.id) { HashSet<String>() }
+    val activeToken = remember { mutableStateOf<String?>(null) }
 
-    if (doc == null) {
-        Text("Mise en page illisible — champs listés à plat :", style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(6.dp))
-        template.tokens.forEach { t ->
-            TokenFieldRow(t, template, valueOf, onChange, onReset, suggestionsFor, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf)
-        }
-        return
-    }
-
-    Surface(
-        color = Color.White,
-        shape = RoundedCornerShape(10.dp),
-        shadowElevation = 1.dp,
-        modifier = modifier,
-    ) {
-    CompositionLocalProvider(LocalContentColor provides Color(0xFF1B1B1F)) {
-    Column(Modifier.padding(10.dp)) {
-        for (block in doc.blocks) {
-            when (block) {
-                is PvBlock.P -> {
-                    InlineParagraph(block.para.runs, template, rendered, valueOf, onChange, onReset, suggestionsFor, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf)
-                    Spacer(Modifier.height(6.dp))
+    CompositionLocalProvider(LocalActiveToken provides activeToken) {
+        Column(modifier) {
+            if (doc == null) {
+                Text(
+                    "Mise en page illisible — champs listés à plat :",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                template.tokens.forEach { t ->
+                    TokenFieldRow(t, template, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf)
                 }
-                is PvBlock.T -> {
-                    InlineTable(block.table, template, rendered, valueOf, onChange, onReset, suggestionsFor, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf)
-                    Spacer(Modifier.height(8.dp))
+            } else {
+                Surface(
+                    color = Color.White,
+                    shape = RoundedCornerShape(10.dp),
+                    shadowElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    CompositionLocalProvider(LocalContentColor provides Color(0xFF1B1B1F)) {
+                        Column(Modifier.padding(10.dp)) {
+                            for (block in doc.blocks) {
+                                when (block) {
+                                    is PvBlock.P -> {
+                                        InlineParagraph(block.para.runs, template, rendered, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf)
+                                        Spacer(Modifier.height(6.dp))
+                                    }
+                                    is PvBlock.T -> {
+                                        InlineTable(block.table, template, rendered, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf)
+                                        Spacer(Modifier.height(8.dp))
+                                    }
+                                }
+                            }
+                            val missing = template.tokens.filter { it !in rendered }
+                            if (missing.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text("Autres champs du modèle (en-tête / pied de page)", style = MaterialTheme.typography.labelMedium, color = Color(0xFF5F6368))
+                                Spacer(Modifier.height(4.dp))
+                                missing.forEach { t ->
+                                    TokenFieldRow(t, template, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf)
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        }
-        // Tokens présents dans le modèle mais pas rendus dans le corps (en-têtes/pieds de page…)
-        val missing = template.tokens.filter { it !in rendered }
-        if (missing.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Text("Autres champs du modèle (en-tête / pied de page)", style = MaterialTheme.typography.labelMedium, color = Color(0xFF5F6368))
-            Spacer(Modifier.height(4.dp))
-            missing.forEach { t ->
-                TokenFieldRow(t, template, valueOf, onChange, onReset, suggestionsFor, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf)
+            scopeBar?.invoke()
+            activeToken.value?.let { tok ->
+                SuggestionStrip(tok, suggestionsFor(tok), { v -> onChange(tok, v) }, { onReset(tok) })
             }
         }
-    }
-    }
     }
 }
 
-@Composable
 private fun statusColor(status: Int): Color = when (status) {
     0 -> Color(0xFF2E7D32)       // auto
     1 -> Color(0xFFE65100)       // modifié
@@ -132,15 +145,13 @@ private fun InlineTokenField(
     required: Boolean,
     value: String,
     status: Int,
-    suggestions: List<String>,
     fontSizeSp: Float,
     fillWidth: Boolean = false,
     lightOnDark: Boolean = false,
     onChange: (String) -> Unit,
     onReset: () -> Unit,
-    onPickSuggestion: (String) -> Unit,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
+    val active = LocalActiveToken.current
     val w = (value.length.coerceIn(3, 24) * 7.2f + 30f).dp
     val color = if (lightOnDark) Color(0xFF9CCC65) else statusColor(status)
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -148,7 +159,8 @@ private fun InlineTokenField(
         Box {
             BasicTextField(
                 value = value,
-                onValueChange = onChange,
+                onValueChange = { onChange(it); active.value = token },
+                modifier = Modifier.onFocusChanged { if (it.isFocused) active.value = token },
                 singleLine = true,
                 textStyle = TextStyle(fontSize = fontSizeSp.sp, color = if (lightOnDark) Color.White else LocalContentColor.current),
                 decorationBox = { inner ->
@@ -162,22 +174,6 @@ private fun InlineTokenField(
                     ) { inner() }
                 },
             )
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                Text("{{$token}}", style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                suggestions.forEach { s ->
-                    DropdownMenuItem(
-                        text = { Text(s, maxLines = 1) },
-                        onClick = { onPickSuggestion(s); menuOpen = false },
-                        trailingIcon = { com.ric.scantoutv5.CopySuggestionIcon(s) },
-                    )
-                }
-                DropdownMenuItem(text = { Text("↺ Valeur auto") }, onClick = { onReset(); menuOpen = false })
-            }
-        }
-        IconButton(onClick = { menuOpen = true }, modifier = Modifier.width(20.dp)) {
-            Text("▾", fontSize = 11.sp, color = color)
         }
     }
 }
@@ -192,7 +188,6 @@ private fun InlineParagraph(
     valueOf: (String) -> Pair<String, Int>,
     onChange: (String, String) -> Unit,
     onReset: (String) -> Unit,
-    suggestionsFor: (String) -> List<String>,
     onVies: (String) -> Unit,
     onSirenSearch: (String) -> Unit,
     sourceOf: (String) -> String,
@@ -221,11 +216,10 @@ private fun InlineParagraph(
                 val req = template.required.contains(token)
                 InlineTokenField(
                     token = token, required = req, value = value, status = status,
-                    suggestions = suggestionsFor(token), fontSizeSp = fs,
+                    fontSizeSp = fs,
                     fillWidth = fillWidth, lightOnDark = lightOnDark,
                     onChange = { v -> onChange(token, v) },
                     onReset = { onReset(token) },
-                    onPickSuggestion = { v -> onChange(token, v) },
                 )
                 val src = sourceOf(token)
                 if (isVatOf(token)) {
@@ -252,7 +246,6 @@ private fun InlineTable(
     valueOf: (String) -> Pair<String, Int>,
     onChange: (String, String) -> Unit,
     onReset: (String) -> Unit,
-    suggestionsFor: (String) -> List<String>,
     onVies: (String) -> Unit,
     onSirenSearch: (String) -> Unit,
     sourceOf: (String) -> String,
@@ -276,7 +269,7 @@ private fun InlineTable(
                         verticalArrangement = if (cell.vCenter) Arrangement.Center else Arrangement.Top,
                     ) {
                         cell.paras.forEach { p ->
-                            InlineParagraph(p.runs, template, rendered, valueOf, onChange, onReset, suggestionsFor, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, lightOnDark = dark, fillWidth = true)
+                            InlineParagraph(p.runs, template, rendered, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, lightOnDark = dark, fillWidth = true)
                         }
                     }
                 }
@@ -293,7 +286,6 @@ private fun TokenFieldRow(
     valueOf: (String) -> Pair<String, Int>,
     onChange: (String, String) -> Unit,
     onReset: (String) -> Unit,
-    suggestionsFor: (String) -> List<String>,
     onVies: (String) -> Unit,
     onSirenSearch: (String) -> Unit,
     sourceOf: (String) -> String,
@@ -308,9 +300,46 @@ private fun TokenFieldRow(
             modifier = Modifier.width(120.dp), style = MaterialTheme.typography.labelMedium,
             maxLines = 2, color = statusColor(status),
         )
-        InlineTokenField(token, false, value, status, suggestionsFor(token), 12f,
-            onChange = { v -> onChange(token, v) }, onReset = { onReset(token) }, onPickSuggestion = { v -> onChange(token, v) })
+        InlineTokenField(token, false, value, status, 12f,
+            onChange = { v -> onChange(token, v) }, onReset = { onReset(token) })
         if (isVatOf(token)) androidx.compose.material3.TextButton(onClick = { onVies(token) }) { Text("VIES") }
         else if (isSirenOf(token)) androidx.compose.material3.TextButton(onClick = { onSirenSearch(token) }) { Text("Chercher") }
+    }
+}
+
+
+/** Barre de suggestions affichée sous l'aperçu pour le champ actif (tap pour appliquer, icône pour copier). */
+@Composable
+private fun SuggestionStrip(
+    token: String,
+    suggestions: List<String>,
+    onApply: (String) -> Unit,
+    onReset: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF152A3A))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "Suggestions — $token",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF9CC8E4),
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onReset, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                Text("↺ Valeur auto", fontSize = 12.sp, color = Color(0xFFB9E2FF))
+            }
+        }
+        if (suggestions.isEmpty()) {
+            Text("Aucune suggestion pour ce champ", fontSize = 12.sp, color = Color(0xFF8CA8B8))
+        } else {
+            SuggestionChips(suggestions, onPick = onApply, modifier = Modifier.padding(top = 4.dp))
+        }
     }
 }

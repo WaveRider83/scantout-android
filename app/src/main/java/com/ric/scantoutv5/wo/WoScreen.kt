@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
@@ -77,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -198,7 +200,6 @@ private fun fieldSuggestions(
     currentSn: String, currentName: String,
 ): List<String> {
     val q = normLoose(query)
-    if (q.length < 2) return emptyList()
     val extractor: (WoClient) -> String = { c ->
         when (field) {
             "sn" -> c.sn; "modele" -> c.modele; "matricule" -> c.sn
@@ -219,10 +220,11 @@ private fun fieldSuggestions(
     }
     return all.asSequence()
         .map { it to extractor(it) }
-        .filter { (_, v) -> v.isNotBlank() && normLoose(v).contains(q) }
+        .filter { (_, v) -> v.isNotBlank() && (q.length < 2 || normLoose(v).contains(q)) }
         .sortedWith(compareByDescending<Pair<WoClient, String>> { bias(it.first) }.thenBy { it.second.length })
         .map { it.second }
         .distinct()
+        .take(15)
 
         .toList()
 }
@@ -253,7 +255,7 @@ private fun syncScantoutRow(ctx: android.content.Context, p: WoProfile) {
 }
 
 @Composable
-fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String? = null, sourceGroupId: String? = null) {
+fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String? = null, sourceGroupId: String? = null, initialDraftId: String? = null) {
     val context = LocalContext.current
     var baseClients by remember { mutableStateOf<List<WoClient>>(emptyList()) }
     LaunchedEffect(Unit) {
@@ -266,8 +268,60 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     val prefs = remember { context.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
-    val ocrTokens = remember(sourceGroupId, sourcePath) { ocrTokensOf(context, sourcePath, sourceGroupId) }
-    val ocrRawText = remember(sourceGroupId, sourcePath) { ocrRawTextOf(context, sourcePath, sourceGroupId) }
+    // Fil d'Ariane des suggestions : racine -> groupe courant (sous-groupes exclus)
+    var suggestionScopeId by remember { mutableStateOf(sourceGroupId) }
+    val ocrTokens = remember(suggestionScopeId, sourcePath) { ocrTokensOf(context, sourcePath, suggestionScopeId) }
+    val ocrRawText = remember(suggestionScopeId, sourcePath) { ocrRawTextOf(context, sourcePath, suggestionScopeId) }
+    val scopeGroups = remember(suggestionScopeId) {
+        if (suggestionScopeId == null) null
+        else {
+            val all = com.ric.scantoutv5.GroupsStore.list(context)
+            val byId = all.associateBy { it.id }
+            val chain = mutableListOf<com.ric.scantoutv5.CaptureGroup>()
+            var cur = byId[suggestionScopeId]; var guard = 0
+            while (cur != null && guard++ < 100) { chain.add(0, cur); cur = cur.parentId?.let { byId[it] } }
+            val children = all.filter { it.parentId == suggestionScopeId }
+            chain to children
+        }
+    }
+    var scopeMenuOpen by remember { mutableStateOf(false) }
+    val scopeBar: (@Composable () -> Unit)? = scopeGroups?.let { (chain, children) ->
+        {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+            ) {
+                Text("OCR :", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(6.dp))
+                chain.forEachIndexed { i, g ->
+                    if (i > 0) Text(" › ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (g.id == suggestionScopeId) {
+                        Text(g.name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.widthIn(min = 0.dp, max = 150.dp))
+                    } else {
+                        TextButton(onClick = { suggestionScopeId = g.id }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                            Text(g.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (children.isNotEmpty()) {
+                    Box {
+                        TextButton(onClick = { scopeMenuOpen = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                            Text("▸ sous-groupes (${children.size})", style = MaterialTheme.typography.labelSmall)
+                        }
+                        androidx.compose.material3.DropdownMenu(expanded = scopeMenuOpen, onDismissRequest = { scopeMenuOpen = false }) {
+                            children.forEach { c ->
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text(c.name, maxLines = 1) },
+                                    onClick = { suggestionScopeId = c.id; scopeMenuOpen = false },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     val snCandidates = remember(ocrTokens) {
         ocrTokens.filter { t -> t.any { it.isDigit() } && t.any { it.isLetter() } }
             .sortedByDescending { it.length }
@@ -421,7 +475,73 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     var namePattern by remember(pendingDoc) { mutableStateOf((prefs.getString("out_name_pattern", "WO-{date}-{heure}") ?: "WO-{date}-{heure}").replace("{${'$'}", "{")) }
     var keepModelPrefix by remember(pendingDoc) { mutableStateOf(prefs.getBoolean("out_keep_model_prefix", false)) }
     val activeTemplate = templates.firstOrNull { it.id == selectedTemplateId }
+
     var tokenOverrides by remember { mutableStateOf(mapOf<String, String>()) }
+
+    // ---- Brouillon automatique du WO (rattaché au groupe) ----
+    var vatConfirmed by remember { mutableStateOf(false) } // TVA validée explicitement ?
+    var draftId by remember { mutableStateOf(initialDraftId) }
+    var draftName by remember { mutableStateOf<String?>(null) }
+    var draftRestored by remember { mutableStateOf(initialDraftId == null) }
+
+    val draftSnapshot = if (draftRestored && sourceGroupId != null && selectedTemplateId != null) {
+        org.json.JSONObject().apply {
+            put("sn", sn); put("matricule", matricule)
+            put("clientName", clientName); put("address", address); put("phone", phone); put("attention", attention)
+            put("vat", vat); put("siren", siren); put("siret", siret)
+            put("contract", contract); put("modele", modele)
+            put("wStart", wStart); put("wEnd", wEnd)
+            put("vatConfirmed", if (vatConfirmed) "1" else "0")
+            put("tokenOverrides", org.json.JSONObject(tokenOverrides).toString())
+        }.toString()
+    } else null
+
+    LaunchedEffect(Unit) {
+        val gid = sourceGroupId ?: return@LaunchedEffect
+        val did = initialDraftId ?: return@LaunchedEffect
+        val d = com.ric.scantoutv5.GroupsStore.draft(context, gid, did)
+        if (d == null) { draftRestored = true; return@LaunchedEffect }
+        fun f(k: String) = d.fields[k].orEmpty()
+        sn = f("sn").ifBlank { sn }
+        matricule = f("matricule"); clientName = f("clientName"); address = f("address")
+        phone = f("phone"); attention = f("attention")
+        vat = f("vat"); siren = f("siren"); siret = f("siret")
+        contract = f("contract").ifBlank { contract }; modele = f("modele")
+        wStart = f("wStart"); wEnd = f("wEnd")
+        vatConfirmed = f("vatConfirmed") == "1"
+        runCatching { org.json.JSONObject(f("tokenOverrides")) }.getOrNull()?.let { o ->
+            tokenOverrides = o.keys().asSequence().associateWith { k -> o.optString(k) }
+        }
+        selectedTemplateId = d.templateId
+        draftId = d.id
+        draftName = d.name
+        draftRestored = true
+    }
+
+    LaunchedEffect(draftSnapshot) {
+        val snap = draftSnapshot ?: return@LaunchedEffect
+        val hasContent = listOf(sn, matricule, clientName, address, phone, attention, vat, siren, siret, wStart, wEnd, modele).any { it.isNotBlank() } || tokenOverrides.isNotEmpty()
+        if (!hasContent && draftId == null) return@LaunchedEffect
+        delay(700)
+        val gid = sourceGroupId ?: return@LaunchedEffect
+        val t = templates.firstOrNull { it.id == selectedTemplateId } ?: return@LaunchedEffect
+        val obj = org.json.JSONObject(snap)
+        val fields = obj.keys().asSequence().associateWith { k -> obj.optString(k) }
+        val existing = draftId?.let { com.ric.scantoutv5.GroupsStore.draft(context, gid, it) }
+        val gName = com.ric.scantoutv5.GroupsStore.byId(context, gid)?.name ?: "groupe"
+        val name = existing?.name
+            ?: com.ric.scantoutv5.GroupsStore.nextDraftName(context, gid, gName, t.id, t.name)
+        val id = existing?.id ?: java.util.UUID.randomUUID().toString()
+        val ok = com.ric.scantoutv5.GroupsStore.saveDraft(context, gid,
+            com.ric.scantoutv5.DocDraft(
+                id = id, name = name, templateId = t.id, templateName = t.name,
+                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                fields = fields,
+                vatReview = !vatConfirmed,
+            ))
+        if (ok) { draftId = id; draftName = name }
+    }
     var pendingRequired by remember { mutableStateOf<TemplateInfo?>(null) }
     var requiredDraft by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     // Clés utilisées par le modèle actif (sources du mapping) — null = tout afficher
@@ -610,12 +730,13 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     /** Valeurs OCR issues de la capture source (ou du groupe sélectionné) et de l'arborescence sous-jacente. */
     fun ocrGroupValues(): Map<String, String> {
         val path = sourcePath
-        if (path == null && sourceGroupId == null) return mapOf("ocr_source" to "", "ocr_group" to "", "ocr_group_path" to "", "ocr_group_count" to "0")
-        if (sourceGroupId != null) {
+        val scope = suggestionScopeId ?: sourceGroupId
+        if (path == null && scope == null) return mapOf("ocr_source" to "", "ocr_group" to "", "ocr_group_path" to "", "ocr_group_count" to "0")
+        if (scope != null) {
             val allGroups = com.ric.scantoutv5.GroupsStore.list(context)
             val byId = allGroups.associateBy { it.id }
             val chain = mutableListOf<com.ric.scantoutv5.CaptureGroup>()
-            var cur = byId[sourceGroupId]; var guard = 0
+            var cur = byId[scope]; var guard = 0
             while (cur != null && guard++ < 100) { chain.add(0, cur); cur = cur.parentId?.let { byId[it] } }
             val texts = mutableListOf<String>()
             var pages = 0
@@ -668,7 +789,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
 
     /** Mémos : évite de relire la base/OCR depuis le disque à chaque recomposition. */
     val baseValsMemo = remember(sn, baseBump) { baseFieldValues() }
-    val ocrValsMemo = remember(sourcePath) { ocrGroupValues() }
+    val ocrValsMemo = remember(sourcePath, suggestionScopeId) { ocrGroupValues() }
 
     fun templateValues(baseOverride: Map<String, String> = emptyMap()): Map<String, String> = mapOf(
         "sn" to sn, "modele" to modele, "matricule" to matricule,
@@ -770,7 +891,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             else -> null
         }
         val out = mutableListOf<String>()
-        if (canonical != null && q.length >= 2) out += sug(canonical, q)
+        if (canonical != null) out += sug(canonical, q)
         val fromBase: List<String> = if (src.startsWith("base:")) {
             val p = src.removePrefix("base:").split(":")
             val t = p.getOrNull(0)?.let { BaseSchema.table(context, it) }
@@ -780,9 +901,12 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         if (fromBase.isNotEmpty()) {
             out += fromBase.filter { q.length < 2 || it.contains(q, ignoreCase = true) }.sorted()
         }
-        if (isBaseKeyField(src) || src == "sn") out += sug("sn", q)
-        if (src.startsWith("ocr_") && q.isNotBlank()) out += ocrTokens.filter { it.contains(q, ignoreCase = true) }
-        return out.distinct()
+        if (isBaseKeyField(src) || src == "sn") out += snCandidates + sug("sn", q)
+        if (src == "clientName") out += nameCandidates
+        if (src.startsWith("ocr_")) {
+            if (q.isBlank()) out += ocrTokens else out += ocrTokens.filter { it.contains(q, ignoreCase = true) }
+        }
+        return out.distinct().take(12)
     }
 
     fun signaturePngBytes(): ByteArray? =
@@ -806,6 +930,11 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             if (res == null) { toast = "Erreur de génération du modèle"; return@launch }
             val vatNote = logs.filter { it.startsWith("TVA ") }.takeIf { it.isNotEmpty() }?.joinToString(" ; ")
             pendingDoc = res.file to t
+            if (draftId != null && sourceGroupId != null) {
+                com.ric.scantoutv5.GroupsStore.deleteDraft(context, sourceGroupId, draftId!!)
+                draftId = null
+                draftName = null
+            }
             toast = listOfNotNull(
                 vatNote,
                 if (res.missing.isNotEmpty()) "Jetons non remplis : ${res.missing.joinToString(", ")}" else null,
@@ -1276,7 +1405,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         suggestionsFor = { t ->
                             val src = tokenSrc(at, t)
                             val v = tokenOverrides[t] ?: tokenAutoValue(at, t)
-                            completions(src, v).filter { it.isNotBlank() && it != v }.distinct().take(3)
+                            completions(src, v).filter { it.isNotBlank() && it != v }.distinct().take(12)
                         },
                         onVies = { t ->
                             val raw = (tokenOverrides[t] ?: tokenAutoValue(at, t)).ifBlank { vat }
@@ -1321,6 +1450,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         sourceOf = { t -> tokenSrc(at, t) },
                         isVatOf = { t -> val src = tokenSrc(at, t); val bf = baseFieldLabelOf(src); src == "vat" || bf.contains("tva") || bf.contains("vat") },
                         isSirenOf = { t -> val src = tokenSrc(at, t); val bf = baseFieldLabelOf(src); src == "siren" || src == "siret" || bf.contains("siren") || bf.contains("siret") },
+                    scopeBar = scopeBar,
                     )
                 }
             }
@@ -1409,7 +1539,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 val vatPattern = Regex("^FR[0-9A-Z]{2}[0-9]{9}$")
                 val vatFormatOk = vatPattern.matches(vatNorm)
                 if (showKey("tva")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Field("N° TVA intracom", vat, { vat = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(13) }, modifier = Modifier.weight(1f), ocrChoices = ocrTokens, baseChoices = sug("vat", vat))
+                    Field("N° TVA intracom", vat, { v -> vat = v.uppercase().filter { c -> c.isLetterOrDigit() }.take(13); vatConfirmed = true }, modifier = Modifier.weight(1f), ocrChoices = ocrTokens, baseChoices = sug("vat", vat))
                     OutlinedButton(onClick = { lookupVatOnline(nameOnly = true) }, enabled = clientName.isNotBlank()) { Text("Chercher TVA") }
                     OutlinedButton(onClick = {
                         vatStatus = 3 to "Vérification VIES…"
@@ -1436,6 +1566,16 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         else -> "Format correct — « Vérifier VIES » pour confirmer" to MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Text(msg, style = MaterialTheme.typography.labelSmall, color = col)
+                    Spacer(Modifier.height(4.dp))
+                    if (vatConfirmed) {
+                        OutlinedButton(onClick = { vatConfirmed = false }, modifier = Modifier.height(30.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp)) {
+                            Text("TVA validée ✓", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color(0xFF2E7D32))
+                        }
+                    } else {
+                        OutlinedButton(onClick = { vatConfirmed = true }, modifier = Modifier.height(30.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp), border = androidx.compose.foundation.BorderStroke(1.5.dp, androidx.compose.ui.graphics.Color(0xFFD97706))) {
+                            Text("⚠ TVA à revoir — toucher pour valider", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color(0xFFB45309))
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
                 }
                 if (showKey("wty_start") || showKey("wty_end")) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
