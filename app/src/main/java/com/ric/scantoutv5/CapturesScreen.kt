@@ -1668,23 +1668,24 @@ fun CapturesScreen(onBack: () -> Unit) {
                 }
             } else {
                 val allChecked = captures.all { it.absolutePath in checked } && groups.all { it.id in checkedGroups } && (captures.isNotEmpty() || groups.isNotEmpty())
-                IconButton(onClick = {
+                val smallBtn = Modifier.size(40.dp)
+                IconButton(modifier = smallBtn, onClick = {
                     val emptyTreeGroups = groups.filter { groupAllPageNames(it).isEmpty() }.map { it.id }.toSet()
                     if (allChecked) { checked = emptySet(); checkedGroups = emptySet() } else { checked = captures.map { it.absolutePath }.toSet(); checkedGroups = groups.map { it.id }.toSet() }
                 }, enabled = captures.isNotEmpty() || groups.isNotEmpty()) {
-                    Icon(Icons.Default.SelectAll, contentDescription = if (allChecked) "Tout désélectionner" else "Tout sélectionner",
+                    Icon(Icons.Default.SelectAll, modifier = Modifier.size(22.dp), contentDescription = if (allChecked) "Tout désélectionner" else "Tout sélectionner",
                         tint = if (allChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                 }
-                IconButton(onClick = { selActionsOpen = true }) {
-                    Icon(Icons.Default.Folder, contentDescription = "Actions sur la sélection",
+                IconButton(modifier = smallBtn, onClick = { selActionsOpen = true }) {
+                    Icon(Icons.Default.Folder, modifier = Modifier.size(22.dp), contentDescription = "Actions sur la sélection",
                         tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(onClick = { confirmDelete = true }) {
-                    Icon(Icons.Default.Delete, contentDescription = "Supprimer la sélection",
+                IconButton(modifier = smallBtn, onClick = { confirmDelete = true }) {
+                    Icon(Icons.Default.Delete, modifier = Modifier.size(22.dp), contentDescription = "Supprimer la sélection",
                         tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(onClick = { selectionMode = false; clearSelection() }) {
-                    Icon(Icons.Default.Close, contentDescription = "Quitter la sélection")
+                IconButton(modifier = smallBtn, onClick = { selectionMode = false; clearSelection() }) {
+                    Icon(Icons.Default.Close, modifier = Modifier.size(22.dp), contentDescription = "Quitter la sélection")
                 }
             }
         }
