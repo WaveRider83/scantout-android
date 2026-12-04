@@ -6,6 +6,8 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,6 +23,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +66,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.SelectAll
@@ -1266,8 +1272,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         dragOverPage = null
         dragOverExit = false
     }
+    var filterText by remember { mutableStateOf("") }
     // Les pages groupées vivent dans leur groupe ; `entries` (ci-dessous) donne l'ordre visuel complet.
-    val entries = remember(captures, groups, orderMode, expandedGroups, manualOrder.value) {
+    val entries = remember(captures, groups, orderMode, expandedGroups, manualOrder.value, filterText) {
         val grouped = groups.flatMap { it.pages }.toSet()
         val childrenOf = groups.groupBy { it.parentId }
         val dir = CapturesStore.scansDir(context)
@@ -1291,7 +1298,14 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 }
             }
         }
-        rec(null, 0)
+        val flat = rec(null, 0)
+        val q = filterText.trim()
+        if (q.isEmpty()) flat else flat.filter { e ->
+            when (e) {
+                is CaptureEntry -> e.file.name.contains(q, ignoreCase = true)
+                is GroupEntry -> e.group.name.contains(q, ignoreCase = true)
+            }
+        }
     }
     val groupTotals = remember(groups) {
         val byParent = groups.groupBy { it.parentId }
@@ -1582,38 +1596,38 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+            IconButton(modifier = Modifier.size(40.dp), onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
             if (selectionMode) {
                 Text("${checked.size + checkedGroups.size}", style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
             } else {
                 Spacer(Modifier.weight(1f))
             }
             if (!selectionMode) {
-                IconButton(onClick = { importLauncher.launch("image/*") }) {
-                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Importer une image",
+                IconButton(modifier = Modifier.size(40.dp), onClick = { importLauncher.launch("image/*") }) {
+                    Icon(Icons.Default.AddPhotoAlternate, modifier = Modifier.size(20.dp), contentDescription = "Importer une image",
                         tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(onClick = { createAtRoot = false; showNewGroupFromSel = true }) {
-                    Icon(Icons.Default.CreateNewFolder, contentDescription = "Nouveau groupe",
+                IconButton(modifier = Modifier.size(40.dp), onClick = { createAtRoot = false; showNewGroupFromSel = true }) {
+                    Icon(Icons.Default.CreateNewFolder, modifier = Modifier.size(20.dp), contentDescription = "Nouveau groupe",
                         tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(onClick = {
+                IconButton(modifier = Modifier.size(40.dp), onClick = {
                     if (exportInFlight) return@IconButton
                     if (Settings.oneDriveTreeUri(context) != null) runOneDriveExport() else oneDrivePicker.launch(null)
                 }) {
-                    Icon(Icons.Default.CloudUpload, contentDescription = "Sauvegarde OneDrive",
+                    Icon(Icons.Default.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = "Sauvegarde OneDrive",
                         tint = if (exportInFlight) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
                 }
                 var viewMenuOpen by remember { mutableStateOf(false) }
                 Box {
-                    IconButton(onClick = { viewMenuOpen = true }) {
+                    IconButton(modifier = Modifier.size(40.dp), onClick = { viewMenuOpen = true }) {
                         val currentIcon = when (viewMode) {
                             ViewMode.GRID -> Icons.Default.GridView
                             ViewMode.LIST -> Icons.Default.ViewList
                             ViewMode.COMPACT -> Icons.Default.List
                             ViewMode.DETAIL -> Icons.Default.ViewAgenda
                         }
-                        Icon(currentIcon, contentDescription = "Mode d'affichage",
+                        Icon(currentIcon, modifier = Modifier.size(20.dp), contentDescription = "Mode d'affichage",
                             tint = MaterialTheme.colorScheme.primary)
                     }
                     DropdownMenu(expanded = viewMenuOpen, onDismissRequest = { viewMenuOpen = false }) {
@@ -1626,25 +1640,25 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             val (label, icon) = info
                             DropdownMenuItem(
                                 text = { Text(label) },
-                                leadingIcon = { Icon(icon, contentDescription = null) },
+                                leadingIcon = { Icon(icon, modifier = Modifier.size(20.dp), contentDescription = null) },
                                 trailingIcon = if (viewMode == mode) {
-                                    { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                    { Icon(Icons.Default.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                                 } else null,
                                 onClick = { viewMode = mode; viewMenuOpen = false }
                             )
                         }
                         DropdownMenuItem(
                             text = { Text("Dossier OneDrive…") },
-                            leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) },
+                            leadingIcon = { Icon(Icons.Default.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = null) },
                             onClick = { viewMenuOpen = false; oneDrivePicker.launch(null) }
                         )
                     }
                 }
-                IconButton(onClick = { selectionMode = true }) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = "Sélection multiple",
+                IconButton(modifier = Modifier.size(40.dp), onClick = { selectionMode = true }) {
+                    Icon(Icons.Default.CheckCircle, modifier = Modifier.size(20.dp), contentDescription = "Sélection multiple",
                         tint = MaterialTheme.colorScheme.onSurface)
                 }
-                IconButton(onClick = {
+                IconButton(modifier = Modifier.size(40.dp), onClick = {
                     orderMode = when (orderMode) {
                         Settings.ORDER_DATE_DESC -> Settings.ORDER_DATE_ASC
                         Settings.ORDER_DATE_ASC -> {
@@ -1665,6 +1679,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             Settings.ORDER_CUSTOM -> Icons.AutoMirrored.Filled.List
                             else -> Icons.Default.KeyboardArrowDown
                         },
+                        modifier = Modifier.size(20.dp),
                         contentDescription = when (orderMode) {
                             Settings.ORDER_DATE_ASC -> "Ordre chronologique (ancien → récent) — toucher pour ordre personnalisé"
                             Settings.ORDER_CUSTOM -> "Ordre personnalisé (glisser-déposer) — toucher pour ordre par date"
@@ -1674,26 +1689,125 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     )
                 }
             } else {
-                val allChecked = captures.all { it.absolutePath in checked } && groups.all { it.id in checkedGroups } && (captures.isNotEmpty() || groups.isNotEmpty())
                 val smallBtn = Modifier.size(40.dp)
-                IconButton(modifier = smallBtn, onClick = {
-                    val emptyTreeGroups = groups.filter { groupAllPageNames(it).isEmpty() }.map { it.id }.toSet()
-                    if (allChecked) { checked = emptySet(); checkedGroups = emptySet() } else { checked = captures.map { it.absolutePath }.toSet(); checkedGroups = groups.map { it.id }.toSet() }
-                }, enabled = captures.isNotEmpty() || groups.isNotEmpty()) {
-                    Icon(Icons.Default.SelectAll, modifier = Modifier.size(22.dp), contentDescription = if (allChecked) "Tout désélectionner" else "Tout sélectionner",
-                        tint = if (allChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                }
                 IconButton(modifier = smallBtn, onClick = { selActionsOpen = true }) {
-                    Icon(Icons.Default.Folder, modifier = Modifier.size(22.dp), contentDescription = "Actions sur la sélection",
+                    Icon(Icons.Default.Folder, modifier = Modifier.size(20.dp), contentDescription = "Actions sur la sélection",
                         tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton(modifier = smallBtn, onClick = { confirmDelete = true }) {
-                    Icon(Icons.Default.Delete, modifier = Modifier.size(22.dp), contentDescription = "Supprimer la sélection",
+                    Icon(Icons.Default.Delete, modifier = Modifier.size(20.dp), contentDescription = "Supprimer la sélection",
                         tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton(modifier = smallBtn, onClick = { selectionMode = false; clearSelection() }) {
-                    Icon(Icons.Default.Close, modifier = Modifier.size(22.dp), contentDescription = "Quitter la sélection")
+                    Icon(Icons.Default.Close, modifier = Modifier.size(20.dp), contentDescription = "Quitter la sélection")
                 }
+            }
+        }
+
+        // Ligne haute permanente : sélection globale (tri-state) + filtre par nom + compteur
+        val visibleCaptures = entries.filterIsInstance<CaptureEntry>().map { it.file.absolutePath }
+        val visibleGroupIds = entries.filterIsInstance<GroupEntry>().map { it.group.id }
+        val totalVisible = visibleCaptures.size + visibleGroupIds.size
+        val selVisible = visibleCaptures.count { it in checked } + visibleGroupIds.count { it in checkedGroups }
+        val allVisibleChecked = totalVisible > 0 && selVisible == totalVisible
+        val headerCheckState = when {
+            allVisibleChecked -> ToggleableState.On
+            selVisible > 0 -> ToggleableState.Indeterminate
+            else -> ToggleableState.Off
+        }
+        val filterFocus = remember { FocusRequester() }
+        fun toggleSelectAll() {
+            selectionMode = true
+            if (allVisibleChecked) {
+                val newChecked = checked - visibleCaptures.toSet()
+                val newGroups = checkedGroups - visibleGroupIds.toSet()
+                checked = newChecked
+                checkedGroups = newGroups
+                if (newChecked.isEmpty() && newGroups.isEmpty()) selectionMode = false
+            } else {
+                checked = checked + visibleCaptures
+                checkedGroups = checkedGroups + visibleGroupIds
+            }
+        }
+        val selGroupCount = checkedGroups.size
+        val selCaptureCount = remember(checked, checkedGroups, groups) {
+            checked.size + groups.filter { it.id in checkedGroups }.sumOf { groupAllPageNames(it).size }
+        }
+        val selTotal = selGroupCount + checked.size
+        Row(
+            Modifier.fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                .padding(horizontal = 8.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TriStateCheckbox(
+                state = headerCheckState,
+                enabled = totalVisible > 0,
+                onClick = { toggleSelectAll() }
+            )
+            Text(
+                "Tout",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clickable(onClickLabel = if (allVisibleChecked) "Tout désélectionner" else "Tout sélectionner") { toggleSelectAll() }
+                    .padding(start = 2.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+            )
+            BasicTextField(
+                value = filterText,
+                onValueChange = { filterText = it },
+                singleLine = true,
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .focusRequester(filterFocus)
+                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 10.dp),
+                decorationBox = { innerTextField ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxSize()) {
+                        Icon(Icons.Default.Search, contentDescription = "Filtrer", tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(14.dp)).clickable { filterFocus.requestFocus() }.padding(5.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Box(Modifier.weight(1f)) {
+                            if (filterText.isEmpty()) {
+                                Text("Filtrer…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            innerTextField()
+                        }
+                        if (filterText.isNotEmpty()) {
+                            IconButton(onClick = { filterText = "" }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Effacer le filtre", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            )
+            Spacer(Modifier.width(6.dp))
+            if (selTotal > 0) {
+                Text(
+                    text = buildString {
+                        if (selGroupCount > 0) append("$selGroupCount groupe").let { if (selGroupCount > 1) append("s") }.let { append(" · ") }
+                        append("$selCaptureCount capture")
+                        if (selCaptureCount > 1) append("s")
+                    }.trimEnd(' ', '·').trim(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                IconButton(modifier = Modifier.size(32.dp), onClick = {
+                    checked = emptySet(); checkedGroups = emptySet(); selectionMode = false
+                }) {
+                    Icon(Icons.Default.ClearAll, contentDescription = "Tout désélectionner", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                }
+            } else {
+                Text(
+                    text = if (totalVisible > 1) "$totalVisible éléments" else "$totalVisible élément",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
             }
         }
 
@@ -2139,6 +2253,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             }
         }
     }
+    }
 
         // Barre basse : uniquement en sélection multiple — petits boutons d'action
         if (selectionMode) {
@@ -2159,7 +2274,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 }
             }
         }
-    }
 
     if (docPickerOpen) {
         val docTemplates = com.ric.scantoutv5.wo.TemplateStore.list(context)
