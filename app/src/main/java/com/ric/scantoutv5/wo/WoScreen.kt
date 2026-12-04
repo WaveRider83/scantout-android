@@ -519,7 +519,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             outDirUri = uri.toString()
         }
     }
-    var namePattern by remember(pendingDoc) { mutableStateOf((prefs.getString("out_name_pattern", "WO-{date}-{heure}") ?: "WO-{date}-{heure}").replace("{${'$'}", "{")) }
+    var namePattern by remember(pendingDoc) { mutableStateOf(pendingDoc?.second?.outPattern?.takeIf { it.isNotBlank() } ?: (prefs.getString("out_name_pattern", "WO-{date}-{heure}") ?: "WO-{date}-{heure}").replace("{${'$'}", "{")) }
     var keepModelPrefix by remember(pendingDoc) { mutableStateOf(prefs.getBoolean("out_keep_model_prefix", false)) }
     val activeTemplate = templates.firstOrNull { it.id == selectedTemplateId }
 
@@ -2139,7 +2139,11 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         val values = effectiveValues(tpl)
         val missing = tpl.tokens.count { t -> (tpl.mapping[t]?.let { src -> values[src] }).isNullOrBlank() }
         AlertDialog(
-            onDismissRequest = { pendingDoc = null },
+            onDismissRequest = {
+                prefs.edit().putString("out_name_pattern", namePattern).putBoolean("out_keep_model_prefix", keepModelPrefix).apply()
+                TemplateStore.setOutPattern(context, tpl.id, namePattern)
+                pendingDoc = null
+            },
             title = { Text("Document généré") },
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
@@ -2175,6 +2179,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     Spacer(Modifier.height(6.dp))
                     OutlinedButton(onClick = {
                         prefs.edit().putString("out_name_pattern", namePattern).putBoolean("out_keep_model_prefix", keepModelPrefix).apply()
+                        TemplateStore.setOutPattern(context, tpl.id, namePattern)
                         val name = resolveNamePattern(namePattern, tpl) + ".docx"
                         val ok = outDirUri?.let { saveDocToFolder(it, doc, name) } ?: saveDocToDefault(doc, name)
                         toast = if (ok) "Enregistré : $name" else "Échec de l'enregistrement"
@@ -2187,7 +2192,11 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { pendingDoc = null }) { Text("Fermer") } },
+            dismissButton = { TextButton(onClick = {
+                prefs.edit().putString("out_name_pattern", namePattern).putBoolean("out_keep_model_prefix", keepModelPrefix).apply()
+                TemplateStore.setOutPattern(context, tpl.id, namePattern)
+                pendingDoc = null
+            }) { Text("Fermer") } },
         )
     }
 
