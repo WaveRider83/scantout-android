@@ -136,20 +136,9 @@ private fun sanitizeFileName(raw: String): String {
 
 private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 
-/** Suggestions classées par pertinence (fréquence d'apparition, groupes pondérés ×3). */
-private fun shareSuggestions(context: android.content.Context, @Suppress("UNUSED_PARAMETER") files: List<File>, groupIds: List<String> = emptyList()): List<String> {
-    // index persistant (groupes + OCR) : tout est déjà agrégé, pas de relecture des fichiers
-    val base = SuggestIndex.suggest(context)
-    val direct = GroupsStore.list(context).filter { it.id in groupIds }.flatMap { g ->
-        listOf(g.name.trim()) + g.notes.lines().map { it.trim() }.filter { it.isNotBlank() }.map { it.take(60) }
-    }
-    val seen = LinkedHashSet<String>()
-    return (direct + base)
-        .map { it.trim() }
-        .filter { it.isNotBlank() }
-        .filter { seen.add(it.uppercase()) }
-        .toList()
-}
+/** Suggestions hiérarchisées : capture ancre/pages proches → élément choisi → sous-groupes → index global. */
+private fun shareSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList(), anchor: File? = null): List<String> =
+    Suggestions.ranked(context, anchor = anchor, files = files, groupIds = groupIds)
 
 private data class ShareSection(val title: String?, val notes: String?, val files: List<File>)
 
@@ -2214,7 +2203,7 @@ fun CapturesScreen(onBack: () -> Unit) {
 
     renameGroup?.let { g ->
         val pages = groupPages(g)
-        val suggestions = remember(g.id, pages.size) { shareSuggestions(context, pages) }
+        val suggestions = remember(g.id, pages.size) { shareSuggestions(context, pages, groupIds = listOf(g.id)) }
         SuggestNameDialog(
             title = "Renommer le groupe",
             initial = g.name,
@@ -2848,10 +2837,9 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     if (renameDialog) {
         // Suggestions = textes OCR validés de TOUTES les captures du groupe du fichier, sinon du fichier seul
         val groupForFile = GroupsStore.groupsOf(context, file.name).firstOrNull()
-        val suggestionFiles = groupForFile?.pages?.map { File(CapturesStore.scansDir(context), it) } ?: listOf(file)
         RenameCaptureDialog(
             file = file,
-            suggestions = shareSuggestions(context, suggestionFiles),
+            suggestions = shareSuggestions(context, listOf(file), groupIds = listOfNotNull(groupForFile?.id), anchor = file),
             onDismiss = { renameDialog = false },
             onRenamed = { newFile -> renameDialog = false; onRenamed(newFile) }
         )

@@ -96,28 +96,17 @@ fun GroupEditScreen(groupId: String, onClose: () -> Unit) {
             walk(group.id)
             pages
         }
-        val descendantTexts = remember(subtree) {
-            subtree.mapNotNull { p -> OcrSelectionStore.loadText(context, p)?.takeIf { it.isNotBlank() } }
-        }
         val generic = Regex("""(?i)^(scan|img|pxl|photo|screenshot|capture|image|dsc)[-_ ]?\d+.*""")
         val captureNames = remember(subtree) {
             (captures.map { it.nameWithoutExtension } + subtree.map { it.substringBeforeLast('.') })
                 .map { it.trim() }.filter { it.length >= 4 && !generic.matches(it) }
                 .distinct()
         }
-        val nameSuggestionsInner = remember(reload, validated.size, descendantTexts.size) {
-            val toks = (validated.map { it.second } + descendantTexts).flatMap { t ->
-                Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]").findAll(t)
-                    .map { it.value.trim('-', '_', '.', '/') }.toList()
-            }
-            toks.filter { it.length in 5..20 && it.any { c -> c.isLetter() } && it.any { c -> c.isDigit() } }
-                .groupingBy { it.uppercase() }.eachCount().entries
-                .sortedByDescending { it.value }.map { it.key }
+        // hiérarchie : pages du groupe → nom/notes du groupe → sous-groupes → index global (+ noms de fichiers)
+        val allSuggestions = remember(reload, captures, subtree) {
+            (Suggestions.ranked(context, files = captures, groupIds = listOf(group.id)) + captureNames)
+                .distinctBy { it.uppercase() }
         }
-        // essentiel d'abord : jetons type SN (lettres+chiffres) triés par fréquence, puis le reste
-        val snLike = { t: String -> t.any { it.isLetter() } && t.any { it.isDigit() } }
-        val allSuggestions = ((nameSuggestionsInner.filter(snLike)) + (nameSuggestionsInner.filterNot(snLike)) + captureNames)
-            .distinct()
         var batchRunning by remember { mutableStateOf(false) }
         var batchMode by remember { mutableStateOf("all") }
         var bannerDismissed by remember(reload) { mutableStateOf(false) }
