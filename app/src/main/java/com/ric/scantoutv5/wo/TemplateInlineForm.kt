@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -98,10 +100,12 @@ fun TemplateInlineForm(
                     color = Color.White,
                     shape = RoundedCornerShape(10.dp),
                     shadowElevation = 1.dp,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
                 ) {
                     CompositionLocalProvider(LocalContentColor provides Color(0xFF1B1B1F)) {
-                        Column(Modifier.padding(10.dp)) {
+                        Column(Modifier.padding(10.dp).verticalScroll(rememberScrollState())) {
                             for (block in doc.blocks) {
                                 when (block) {
                                     is PvBlock.P -> {

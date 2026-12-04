@@ -419,6 +419,8 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         if (c.sn.isNotBlank()) sn = c.sn
         if (c.wStart.isNotBlank()) wStart = c.wStart
         if (c.wEnd.isNotBlank()) wEnd = c.wEnd
+        if (vat.isBlank() && c.siren.isNotBlank()) tvaFrFromSiren(c.siren)?.let { vat = it }
+        if (vat.isBlank() && siren.isNotBlank()) tvaFrFromSiren(siren)?.let { vat = it }
         lastAutoFill = formSnapshot()
     }
 
@@ -447,11 +449,13 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 } else if (vat.isBlank() && match.vat.isNotBlank()) {
                     // TVA vide alors que le SN est connu : compléter la TVA sans toucher au reste.
                     vat = match.vat
+                } else if (vat.isBlank() && match.siren.length == 9) {
+                    tvaFrFromSiren(match.siren)?.let { vat = it }
                 }
                 if (vat.isBlank() && match.vat.isBlank() && match.name.isNotBlank()) {
                     val m = withContext(Dispatchers.IO) { EntrepriseApi.search(match.name, match.address) }
                     if (m != null) {
-                        if (vat.isBlank()) vat = m.tva ?: vat
+                        if (vat.isBlank()) vat = m.tva ?: tvaFrFromSiren(m.siren) ?: vat
                         if (siren.isBlank()) siren = m.siren
                         if (siret.isBlank()) siret = m.siret
                         lastAutoFill = formSnapshot()
@@ -464,7 +468,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         if (vat.isBlank() && clientName.trim().length >= 3) {
             val m = withContext(Dispatchers.IO) { EntrepriseApi.search(clientName.trim(), address.trim().ifBlank { null }) }
             if (m != null) {
-                if (vat.isBlank()) vat = m.tva ?: vat
+                if (vat.isBlank()) vat = m.tva ?: tvaFrFromSiren(m.siren) ?: vat
                 if (siren.isBlank()) siren = m.siren
                 if (siret.isBlank()) siret = m.siret
                 lastAutoFill = formSnapshot()
