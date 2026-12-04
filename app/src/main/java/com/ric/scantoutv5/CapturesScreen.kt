@@ -2291,7 +2291,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     if (woSourceGroup != null) {
-                        val drafts = remember(woSourceGroup, docPickerOpen) {
+                        var draftBump by remember { mutableStateOf(0) }
+                        var draftToDelete by remember { mutableStateOf<com.ric.scantoutv5.DocDraft?>(null) }
+                        val drafts = remember(woSourceGroup, docPickerOpen, draftBump) {
                             com.ric.scantoutv5.GroupsStore.draftsOf(context, woSourceGroup)
                         }
                         if (drafts.isNotEmpty()) {
@@ -2309,21 +2311,42 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             }
                             val shown = if (onlyVat) drafts.filter { it.vatReview } else drafts
                             shown.sortedByDescending { it.updatedAt }.forEach { d ->
-                                TextButton(onClick = { woDraftId = d.id; docPickerOpen = false; showWo = true },
-                                    modifier = Modifier.fillMaxWidth()) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(d.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                            textAlign = androidx.compose.ui.text.style.TextAlign.Start)
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date(d.updatedAt)),
-                                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            if (d.vatReview) {
-                                                Text("   ⚠ TVA à revoir", style = MaterialTheme.typography.labelSmall,
-                                                    color = androidx.compose.ui.graphics.Color(0xFFB45309))
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    TextButton(onClick = { woDraftId = d.id; docPickerOpen = false; showWo = true },
+                                        modifier = Modifier.weight(1f)) {
+                                        Column(Modifier.fillMaxWidth()) {
+                                            Text(d.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Start)
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date(d.updatedAt)),
+                                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                if (d.vatReview) {
+                                                    Text("   ⚠ TVA à revoir", style = MaterialTheme.typography.labelSmall,
+                                                        color = androidx.compose.ui.graphics.Color(0xFFB45309))
+                                                }
                                             }
                                         }
                                     }
+                                    IconButton(onClick = { draftToDelete = d }) {
+                                        Icon(androidx.compose.material.icons.Icons.Filled.Delete, contentDescription = "Supprimer ce brouillon",
+                                            tint = MaterialTheme.colorScheme.error)
+                                    }
                                 }
+                            }
+                            if (draftToDelete != null) {
+                                AlertDialog(
+                                    onDismissRequest = { draftToDelete = null },
+                                    title = { Text("Supprimer le brouillon ?") },
+                                    text = { Text(draftToDelete!!.name) },
+                                    confirmButton = {
+                                        TextButton(onClick = {
+                                            com.ric.scantoutv5.GroupsStore.deleteDraft(context, woSourceGroup ?: return@TextButton, draftToDelete!!.id)
+                                            draftToDelete = null
+                                            draftBump++
+                                        }) { Text("Supprimer", color = MaterialTheme.colorScheme.error) }
+                                    },
+                                    dismissButton = { TextButton(onClick = { draftToDelete = null }) { Text("Annuler") } },
+                                )
                             }
                             androidx.compose.material3.HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                         }

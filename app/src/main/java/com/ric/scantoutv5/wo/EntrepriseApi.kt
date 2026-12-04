@@ -14,6 +14,7 @@ data class EntrepriseMatch(
     val siren: String,
     val siret: String,
     val tva: String?,
+    val address: String = "",
 )
 
 /**
@@ -42,12 +43,39 @@ object EntrepriseApi {
             .toSet()
 
     suspend fun search(name: String, address: String? = null): EntrepriseMatch? = withContext(Dispatchers.IO) {
+        searchScored(name, address).firstOrNull()?.first
+    }
+
+    /** Tous les résultats triés par score (meilleur en tête) — pour la sélection interactive. */
+    suspend fun searchAll(name: String, address: String? = null): List<EntrepriseMatch> = withContext(Dispatchers.IO) {
+        searchScored(name, address).map { it.first }
+    }
+
+    private fun matchOf(r: JSONObject): EntrepriseMatch {
+        val siege = r.optJSONObject("siege")
+        val addr = listOfNotNull(
+            siege?.optString("adresse_ligne_1")?.takeIf { it.isNotBlank() },
+            siege?.optString("adresse_ligne_2")?.takeIf { it.isNotBlank() },
+            listOfNotNull(siege?.optString("code_postal")?.takeIf { it.isNotBlank() }, siege?.optString("libelle_commune")?.takeIf { it.isNotBlank() })
+                .joinToString(" ").takeIf { it.isNotBlank() },
+        ).joinToString(", ")
+        val siren = r.optString("siren")
+        return EntrepriseMatch(
+            nom = r.optString("nom_raison_sociale").ifBlank { r.optString("nom_complet") },
+            siren = siren,
+            siret = siege?.optString("siret").orEmpty(),
+            tva = tvaFrFromSiren(siren),
+            address = addr,
+        )
+    }
+
+    private suspend fun searchScored(name: String, address: String?): List<Pair<EntrepriseMatch, Int>> {
         try {
             // Requête plein-texte sur le NOM uniquement + code postal en paramètre (l'adresse
             // complète dans q tue les résultats). Fallbacks : nom sans tokens courts, terme le plus long.
             val cp = address?.let { Regex("\\b(\\d{5})\\b").find(it)?.value }
             val q = name.trim().split(' ', '\t', '\n').filter { it.isNotBlank() }.joinToString(" ").take(250)
-            if (q.isBlank()) return@withContext null
+            if (q.isBlank()) return@searchScored emptyList()
             val nameTokens = q.split(' ')
             val queries = buildList {
                 add(q)
@@ -76,12 +104,11 @@ object EntrepriseApi {
                 }
                 if (results != null) break
             }
-            if (results == null) return@withContext null
+            if (results == null) return@searchScored emptyList()
             val nq = norm(name)
             val terms = nq.split(' ').filter { it.length > 2 }.toSet()
             val addrToks = address?.takeIf { it.isNotBlank() }?.let { addressTokens(it) } ?: emptySet()
-            var best: JSONObject? = null
-            var bestScore = 0
+            val scored = mutableListOf<Pair<JSONObject, Int>>()
             for (i in 0 until results.length()) {
                 val r = results.getJSONObject(i)
                 if (r.optString("etat_administratif") == "C") continue // cessée
@@ -104,21 +131,13 @@ object EntrepriseApi {
                 } else if (nameHit == 0) {
                     continue
                 }
-                if (score > bestScore) { bestScore = score; best = r }
+                if (score > 0) scored.add(r to score)
             }
-            val r = best ?: return@withContext null
-            if (bestScore == 0) return@withContext null
-            val siren = r.optString("siren")
-            val siret = r.optJSONObject("siege")?.optString("siret").orEmpty()
-            EntrepriseMatch(
-                nom = r.optString("nom_raison_sociale").ifBlank { r.optString("nom_complet") },
-                siren = siren,
-                siret = siret,
-                tva = tvaFrFromSiren(siren),
-            )
+            scored.sortByDescending { it.second }
+            return scored.map { matchOf(it.first) to it.second }
         } catch (e: Exception) {
             Log.e("SearchAPI", "search failed: ${e.javaClass.simpleName}: ${e.message}")
-            null
+            return emptyList()
         }
     }
 
@@ -150,12 +169,7 @@ object EntrepriseApi {
                 val siren = r.optString("siren")
                 val siret = r.optJSONObject("siege")?.optString("siret").orEmpty()
                 if (siren == siren9 || siret == digits || siren == digits) {
-                    return@withContext EntrepriseMatch(
-                        nom = r.optString("nom_raison_sociale").ifBlank { r.optString("nom_complet") },
-                        siren = siren,
-                        siret = siret,
-                        tva = tvaFrFromSiren(siren),
-                    )
+                    return@withContext matchOf(r)
                 }
             }
             null
