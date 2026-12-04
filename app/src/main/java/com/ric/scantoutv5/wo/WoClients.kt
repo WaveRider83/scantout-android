@@ -151,10 +151,7 @@ object WoClients {
         val (legacy, fromMigrated) = readLegacy(ctx)
         var table = clientsTable(ctx)
         if (table == null) {
-            if (legacy.isEmpty() || (fromMigrated && prefs(ctx).getBoolean(PREF_DONE, false))) {
-                // rien à récupérer, ou l'utilisateur a supprimé la table après migration -> on respecte son choix
-                return
-            }
+            // Table absente (supprimée ou jamais créée) : on (re)crée la table Clients et on réimporte l'ancien fichier s'il existe.
             table = BaseSchema.ensureClients(ctx)
             prefs(ctx).edit().putString(PREF_TABLE, table.id).apply()
         } else if (prefs(ctx).getBoolean(PREF_DONE, false) && legacy.isEmpty()) {
