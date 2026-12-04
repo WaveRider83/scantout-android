@@ -1166,16 +1166,97 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 }
             }
 
-            // ---- Aperçu fidèle du modèle (jetons résolus via le mapping) ----
-            SectionCard("Aperçu du modèle") {
+            // ---- Aperçu du modèle = formulaire rempli dans la mise en page du document ----
+            SectionCard(templates.firstOrNull { it.id == selectedTemplateId }?.let { "Aperçu — ${it.name}" } ?: "Aperçu du modèle") {
                 val at = templates.firstOrNull { it.id == selectedTemplateId }
                 if (at == null) {
                     Text("Sélectionnez un modèle ci-dessus pour voir son rendu ici.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    val ev = effectiveValues(at)
-                    DocPreview(context, at.id, at.mapping, ev, modifier = Modifier.fillMaxWidth())
-                    val missingCount = at.tokens.count { t -> val src = at.mapping[t]; if (src.isNullOrBlank()) ev[t].isNullOrBlank() else ev[src].isNullOrBlank() }
-                    if (missingCount > 0) Text("$missingCount jeton(s) non rempli(s) — affichés en orange.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    val snTok = at.tokens.firstOrNull { tokenSrc -> tokenSrc == "sn" || isBaseKeyField(at.mapping[tokenSrc].orEmpty()) }
+                    if (snTok != null && snCandidates.isNotEmpty()) {
+                        Text("Jetons détectés dans le scan :", style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            snCandidates.take(4).forEach { t ->
+                                androidx.compose.material3.AssistChip(onClick = {
+                                    tokenOverrides = tokenOverrides.toMutableMap().apply { put(snTok, t) }
+                                    sn = t
+                                }, label = { Text(t, maxLines = 1) })
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Text("Formulaire dans la mise en page du modèle. Vert = auto-rempli · orange = modifié · rouge = à compléter. « ▾ » = suggestions / valeur auto.",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    TemplateInlineForm(
+                        context = context,
+                        template = at,
+                        valueOf = { t ->
+                            val src = tokenSrc(at, t)
+                            val over = tokenOverrides[t]
+                            val auto = tokenAutoValue(at, t)
+                            (over ?: auto) to (if (over != null) 1 else if (auto.isNotBlank()) 0 else 2)
+                        },
+                        onChange = { t, v ->
+                            tokenOverrides = tokenOverrides.toMutableMap().apply { put(t, v) }
+                            val src = tokenSrc(at, t)
+                            if (src == "sn" || isBaseKeyField(src)) sn = v
+                        },
+                        onReset = { t ->
+                            tokenOverrides = tokenOverrides - t
+                            val src = tokenSrc(at, t)
+                            if (src == "sn" || isBaseKeyField(src)) sn = tokenAutoValue(at, t)
+                        },
+                        suggestionsFor = { t ->
+                            val src = tokenSrc(at, t)
+                            val v = tokenOverrides[t] ?: tokenAutoValue(at, t)
+                            completions(src, v).filter { it.isNotBlank() && it != v }.distinct().take(3)
+                        },
+                        onVies = { t ->
+                            val raw = (tokenOverrides[t] ?: tokenAutoValue(at, t)).ifBlank { vat }
+                            val digits = raw.filter(Char::isDigit)
+                            scope.launch {
+                                val ok = if (digits.length >= 9) withContext(Dispatchers.IO) { viesCheck(digits.takeLast(9)) } else null
+                                val msg = when (ok) {
+                                    true -> "TVA valide ✓"
+                                    false -> "TVA invalide (VIES)"
+                                    null -> if (digits.isEmpty()) "Aucune TVA renseignée" else "Format attendu : TVA FR… ou SIREN (9 chiffres)"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        onSirenSearch = { t ->
+                            val q = (tokenOverrides[t] ?: tokenAutoValue(at, t)).ifBlank { clientName.ifBlank { clientName } }
+                            val query = q.ifBlank { clientName }
+                            if (query.isBlank()) { Toast.makeText(context, "Renseignez d'abord le client", Toast.LENGTH_SHORT).show() } else
+                            scope.launch {
+                                val m = withContext(Dispatchers.IO) { EntrepriseApi.search(query, address.ifBlank { null }) }
+                                if (m == null) {
+                                    Toast.makeText(context, "Entreprise introuvable", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val patch = tokenOverrides.toMutableMap()
+                                    at.tokens.forEach { t2 ->
+                                        when (at.mapping[t2].orEmpty()) {
+                                            "siren" -> patch[t2] = m.siren
+                                            "siret" -> if (m.siret.isNotBlank()) patch[t2] = m.siret
+                                            "vat" -> m.tva?.let { v -> patch[t2] = v }
+                                            "clientName" -> patch[t2] = m.nom
+                                        }
+                                    }
+                                    tokenOverrides = patch
+                                    siren = m.siren
+                                    if (m.siret.isNotBlank()) siret = m.siret
+                                    m.tva?.let { vat = it }
+                                    clientName = m.nom
+                                    Toast.makeText(context, "✔ " + m.nom, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        sourceOf = { t -> tokenSrc(at, t) },
+                        isVatOf = { t -> val src = tokenSrc(at, t); val bf = baseFieldLabelOf(src); src == "vat" || bf.contains("tva") || bf.contains("vat") },
+                        isSirenOf = { t -> val src = tokenSrc(at, t); val bf = baseFieldLabelOf(src); src == "siren" || src == "siret" || bf.contains("siren") || bf.contains("siret") },
+                    )
                 }
             }
 
@@ -1207,148 +1288,8 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 }
             }
 
-            // ---- Machine — remplacée par le formulaire du modèle si un modèle est chargé ----
             }
-            val modelTok = activeTemplate
-            if (modelTok != null) {
-                SectionCard("Formulaire — ${modelTok.name}") {
-                    Text(
-                        "Un champ par jeton du modèle, auto-rempli depuis la base / le scan / le profil (vert = auto, orange = modifié à la main, rouge = à compléter). Touchez une suggestion pour remplacer, ↺ pour revenir à l'auto.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    val snTok = modelTok.tokens.firstOrNull { tokenSrc -> tokenSrc == "sn" || isBaseKeyField(modelTok.mapping[tokenSrc].orEmpty()) }
-                    if (snTok != null && snCandidates.isNotEmpty()) {
-                        Text("Jetons détectés dans le scan :", style = MaterialTheme.typography.labelSmall)
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            snCandidates.take(4).forEach { t ->
-                                androidx.compose.material3.AssistChip(onClick = {
-                                    tokenOverrides = tokenOverrides.toMutableMap().apply { put(snTok, t) }
-                                    sn = t
-                                }, label = { Text(t, maxLines = 1) })
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    modelTok.tokens.forEach { token ->
-                        key(token) {
-                            val src = tokenSrc(modelTok, token)
-                            val overridden = tokenOverrides.containsKey(token)
-                            val auto = tokenAutoValue(modelTok, token)
-                            val value = tokenOverrides[token] ?: auto
-                            val fullLabel = if (src.isBlank()) "$token (non lié)" else TemplateSources.label(context, src)
-                            val label = fullLabel.substringAfterLast(" · ").ifBlank { fullLabel }
-                            val srcLower = src.lowercase()
-                            val baseField = baseFieldLabelOf(src)
-                            val isReq = modelTok.required.contains(token)
-                            val isLong = token.contains("panne", true) || token.contains("objet", true) || token.contains("desc", true) ||
-                                srcLower.contains("adresse") || srcLower.contains("address") || isLongTypeLabel(baseField)
-                            val isVat = src == "vat" || baseField.contains("tva") || baseField.contains("vat")
-                            val isSiren = src == "siren" || src == "siret" || baseField.contains("siren") || baseField.contains("siret")
-                            var menuOpen by remember { mutableStateOf(false) }
-                            val choices = if (menuOpen) completions(src, value) else emptyList()
-                            val suggestions = remember(src, value) { completions(src, value).filter { it.isNotBlank() && it != value }.distinct().take(3) }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(bottom = if (suggestions.isEmpty()) 8.dp else 0.dp)) {
-                                Column(Modifier.width(104.dp)) {
-                                    Text((if (isReq) "* " else "") + label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp, color = if (isReq) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-                                    val statusText = if (overridden) "● modifié" else if (auto.isNotBlank()) "● auto-rempli" else "○ à compléter"
-                                    val statusColor = if (overridden) MaterialTheme.colorScheme.tertiary else if (auto.isNotBlank()) androidx.compose.ui.graphics.Color(0xFF2E7D32) else MaterialTheme.colorScheme.error
-                                    Text("{{$token}}  $statusText", style = MaterialTheme.typography.labelSmall, color = statusColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                Box(Modifier.weight(1f)) {
-                                    OutlinedTextField(
-                                        value = value,
-                                        onValueChange = { v ->
-                                            tokenOverrides = tokenOverrides.toMutableMap().apply { put(token, v) }
-                                            if (src == "sn" || isBaseKeyField(src)) sn = v
-                                        },
-                                        singleLine = !isLong,
-                                        maxLines = if (isLong) 3 else 1,
-                                        textStyle = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        trailingIcon = {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                TextButton(onClick = { menuOpen = !menuOpen }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("▾") }
-                                                if (overridden) {
-                                                    IconButton(onClick = {
-                                                        tokenOverrides = tokenOverrides - token
-                                                        if (src == "sn" || isBaseKeyField(src)) sn = tokenAutoValue(modelTok, token)
-                                                    }, modifier = Modifier.size(36.dp)) { Text("↺", style = MaterialTheme.typography.titleMedium) }
-                                                }
-                                            }
-                                        },
-                                    )
-                                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                        choices.forEach { c ->
-                                            DropdownMenuItem(text = { Text(c, maxLines = 1, overflow = TextOverflow.Ellipsis) }, onClick = {
-                                                tokenOverrides = tokenOverrides.toMutableMap().apply { put(token, c) }
-                                                if (src == "sn" || isBaseKeyField(src)) sn = c
-                                                menuOpen = false
-                                            })
-                                        }
-                                    }
-                                }
-                                if (isVat) {
-                                    TextButton(onClick = {
-                                        val raw = value.ifBlank { vat }
-                                        val digits = raw.filter(Char::isDigit)
-                                        scope.launch {
-                                            val ok = if (digits.length >= 9) withContext(Dispatchers.IO) { viesCheck(digits.takeLast(9)) } else null
-                                            val msg = when (ok) {
-                                                true -> "TVA valide ✓"
-                                                false -> "TVA invalide (VIES)"
-                                                null -> if (digits.isEmpty()) "Aucune TVA renseignée" else "Format attendu : TVA FR… ou SIREN (9 chiffres)"
-                                            }
-                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                        }
-                                    }) { Text("VIES") }
-                                } else if (isSiren) {
-                                    TextButton(onClick = {
-                                        val q = clientName.ifBlank { value }
-                                        if (q.isBlank()) { Toast.makeText(context, "Renseignez d'abord le client", Toast.LENGTH_SHORT).show() } else
-                                        scope.launch {
-                                            val m = withContext(Dispatchers.IO) { EntrepriseApi.search(q, address.ifBlank { null }) }
-                                            if (m == null) {
-                                                Toast.makeText(context, "Entreprise introuvable", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                val patch = tokenOverrides.toMutableMap()
-                                                modelTok.tokens.forEach { t2 ->
-                                                    when (modelTok.mapping[t2].orEmpty()) {
-                                                        "siren" -> patch[t2] = m.siren
-                                                        "siret" -> if (m.siret.isNotBlank()) patch[t2] = m.siret
-                                                        "vat" -> m.tva?.let { v -> patch[t2] = v }
-                                                        "clientName" -> patch[t2] = m.nom
-                                                    }
-                                                }
-                                                tokenOverrides = patch
-                                                siren = m.siren
-                                                if (m.siret.isNotBlank()) siret = m.siret
-                                                m.tva?.let { vat = it }
-                                                clientName = m.nom
-                                                Toast.makeText(context, "✔ " + m.nom, Toast.LENGTH_LONG).show()
-                                            }
-                                        }
-                                    }) { Text("Chercher") }
-                                }
-                            }
-                            if (suggestions.isNotEmpty()) {
-                                Row(Modifier.fillMaxWidth().padding(start = 110.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    suggestions.forEach { sugg ->
-                                        androidx.compose.material3.AssistChip(onClick = {
-                                            tokenOverrides = tokenOverrides.toMutableMap().apply { put(token, sugg) }
-                                            if (src == "sn" || isBaseKeyField(src)) sn = sugg
-                                        }, label = { Text(sugg, maxLines = 1, overflow = TextOverflow.Ellipsis) })
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (modelTok.tokens.isEmpty()) Text("Ce modèle ne contient aucun jeton.", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            if (modelTok == null) {
+            if (activeTemplate == null) {
             if (anyShow(listOf("sn", "modele", "matricule"))) SectionCard("Machine (cliché source)") {
                 if (showKey("sn") && snCandidates.isNotEmpty()) {
                     Text("Jetons détectés dans le scan :", style = MaterialTheme.typography.labelSmall)
