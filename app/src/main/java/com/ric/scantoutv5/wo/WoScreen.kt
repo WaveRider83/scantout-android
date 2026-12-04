@@ -380,6 +380,29 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit) {
     /** Statut TVA client : (kind, message) — kind 0=info, 1=ok, 2=erreur, 3=chargement. */
     var vatStatus by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
+    /** TVA auto : dès que le nom client se stabilise (débounce), recherche en ligne.
+     *  N'écrase jamais une TVA saisie à la main ; reprend si le champ est vidé. */
+    var lastAutoVat by remember { mutableStateOf<String?>(null) }
+    var lastAutoName by remember { mutableStateOf("") }
+    LaunchedEffect(clientName) {
+        val q = clientName.trim()
+        if (q.length < 3) return@LaunchedEffect
+        if (vat.isNotBlank() && vat != lastAutoVat) return@LaunchedEffect
+        kotlinx.coroutines.delay(900)
+        if (q != clientName.trim()) return@LaunchedEffect
+        if (vat.isNotBlank() && vat != lastAutoVat) return@LaunchedEffect
+        if (q == lastAutoName && vat.isNotBlank()) return@LaunchedEffect
+        vatStatus = 3 to "Recherche de « $q »…"
+        val m = withContext(Dispatchers.IO) { EntrepriseApi.search(q, address.ifBlank { null }) }
+        lastAutoName = q
+        if (m == null) { vatStatus = 2 to "Entreprise introuvable pour « $q »"; return@LaunchedEffect }
+        if (vat.isBlank() || vat == lastAutoVat) {
+            m.tva?.let { vat = it; lastAutoVat = it }
+            if (siren.isBlank()) siren = m.siren
+            if (siret.isBlank() || siret.take(9) != m.siren) siret = m.siret.ifBlank { siret }
+            vatStatus = m.tva?.let { 1 to "✔ ${m.nom} — TVA $it (auto)" } ?: (0 to "✔ ${m.nom} — TVA introuvable")
+        }
+    }
 
     LaunchedEffect(toast) {
         if (toast != null) {
