@@ -68,6 +68,7 @@ fun TemplateInlineForm(
     isSirenOf: (String) -> Boolean,
     vatConfirmed: Boolean = false,
     onVatValidate: (() -> Unit)? = null,
+    onVatInfo: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     scopeBar: (@Composable () -> Unit)? = null,
 ) {
@@ -93,7 +94,7 @@ fun TemplateInlineForm(
                 )
                 Spacer(Modifier.height(6.dp))
                 template.tokens.forEach { t ->
-                    TokenFieldRow(t, template, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, vatConfirmed, onVatValidate)
+                    TokenFieldRow(t, template, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, vatConfirmed = vatConfirmed, onVatValidate = onVatValidate, onVatInfo = onVatInfo)
                 }
             } else {
                 Surface(
@@ -109,11 +110,11 @@ fun TemplateInlineForm(
                             for (block in doc.blocks) {
                                 when (block) {
                                     is PvBlock.P -> {
-                                        InlineParagraph(block.para.runs, template, rendered, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, vatConfirmed = vatConfirmed, onVatValidate = onVatValidate)
+                                        InlineParagraph(block.para.runs, template, rendered, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, vatConfirmed = vatConfirmed, onVatValidate = onVatValidate, onVatInfo = onVatInfo)
                                         Spacer(Modifier.height(6.dp))
                                     }
                                     is PvBlock.T -> {
-                                        InlineTable(block.table, template, rendered, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, vatConfirmed = vatConfirmed, onVatValidate = onVatValidate)
+                                        InlineTable(block.table, template, rendered, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, vatConfirmed = vatConfirmed, onVatValidate = onVatValidate, onVatInfo = onVatInfo)
                                         Spacer(Modifier.height(8.dp))
                                     }
                                 }
@@ -124,7 +125,7 @@ fun TemplateInlineForm(
                                 Text("Autres champs du modèle (en-tête / pied de page)", style = MaterialTheme.typography.labelMedium, color = Color(0xFF5F6368))
                                 Spacer(Modifier.height(4.dp))
                                 missing.forEach { t ->
-                                    TokenFieldRow(t, template, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, vatConfirmed, onVatValidate)
+                                    TokenFieldRow(t, template, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, vatConfirmed = vatConfirmed, onVatValidate = onVatValidate, onVatInfo = onVatInfo)
                                 }
                             }
                         }
@@ -203,6 +204,7 @@ private fun InlineParagraph(
     fillWidth: Boolean = false,
     vatConfirmed: Boolean = false,
     onVatValidate: (() -> Unit)? = null,
+    onVatInfo: (String) -> Unit = {},
 ) {
     FlowRow(
         modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
@@ -232,6 +234,7 @@ private fun InlineParagraph(
                 val src = sourceOf(token)
                 if (isVatOf(token)) {
                     androidx.compose.material3.TextButton(onClick = { onVies(token) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)) { Text("Chercher TVA", fontSize = 11.sp, color = if (lightOnDark) Color.White else androidx.compose.material3.MaterialTheme.colorScheme.primary) }
+                    androidx.compose.material3.TextButton(onClick = { onVatInfo(token) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp)) { Text("ⓘ", fontSize = 13.sp, color = if (lightOnDark) Color.White else androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (vatConfirmed) {
                         Text("\u2713TVA", fontSize = 10.sp, color = if (lightOnDark) Color(0xFF81C784) else Color(0xFF2E7D32), modifier = Modifier.padding(horizontal = 2.dp), fontWeight = FontWeight.Bold)
                     } else if (onVatValidate != null) {
@@ -266,6 +269,7 @@ private fun InlineTable(
     isSirenOf: (String) -> Boolean,
     vatConfirmed: Boolean = false,
     onVatValidate: (() -> Unit)? = null,
+    onVatInfo: (String) -> Unit = {},
 ) {
     val total = table.gridWidths.sum().coerceAtLeast(1)
     Column(Modifier.fillMaxWidth()) {
@@ -284,7 +288,7 @@ private fun InlineTable(
                         verticalArrangement = if (cell.vCenter) Arrangement.Center else Arrangement.Top,
                     ) {
                         cell.paras.forEach { p ->
-                            InlineParagraph(p.runs, template, rendered, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, lightOnDark = dark, fillWidth = true, vatConfirmed = vatConfirmed, onVatValidate = onVatValidate)
+                            InlineParagraph(p.runs, template, rendered, valueOf, onChange, onReset, onVies, onSirenSearch, sourceOf, isVatOf, isSirenOf, lightOnDark = dark, fillWidth = true, vatConfirmed = vatConfirmed, onVatValidate = onVatValidate, onVatInfo = onVatInfo)
                         }
                     }
                 }
@@ -308,6 +312,7 @@ private fun TokenFieldRow(
     isSirenOf: (String) -> Boolean,
     vatConfirmed: Boolean = false,
     onVatValidate: (() -> Unit)? = null,
+    onVatInfo: (String) -> Unit = {},
 ) {
     val (value, status) = valueOf(token)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -321,6 +326,7 @@ private fun TokenFieldRow(
             onChange = { v -> onChange(token, v) }, onReset = { onReset(token) })
         if (isVatOf(token)) {
             androidx.compose.material3.TextButton(onClick = { onVies(token) }) { Text("Chercher TVA") }
+            androidx.compose.material3.TextButton(onClick = { onVatInfo(token) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)) { Text("ⓘ", fontSize = 13.sp) }
             if (vatConfirmed) Text("\u2713", color = Color(0xFF2E7D32), fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 2.dp))
             else if (onVatValidate != null) androidx.compose.material3.TextButton(onClick = { onVatValidate() }) { Text("Valider", color = Color(0xFFE65100), fontWeight = FontWeight.Bold) }
         }
