@@ -1397,7 +1397,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             OutlinedButton(onClick = { idxMenu = true }, modifier = Modifier.height(30.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
                                 Text("n° " + (shownIdx?.toString()?.padStart(2, '0') ?: "auto") + " ▾", fontSize = 11.sp)
                             }
-                            androidx.compose.material3.DropdownMenu(expanded = idxMenu, onDismissRequest = { idxMenu = false }, modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                            androidx.compose.material3.DropdownMenu(expanded = idxMenu, onDismissRequest = { idxMenu = false }, modifier = Modifier.height(320.dp).verticalScroll(rememberScrollState())) {
                                 (1..30).forEach { i ->
                                     androidx.compose.material3.DropdownMenuItem(
                                         text = { Text("n° " + "%02d".format(i)) },
