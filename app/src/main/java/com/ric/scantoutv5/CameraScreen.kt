@@ -16,8 +16,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
@@ -44,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -151,6 +165,9 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     var confirmClear by remember { mutableStateOf(false) }
     var lastCaptured by remember { mutableStateOf<File?>(null) }
     var capturing by remember { mutableStateOf(false) }
+    var rootSize by remember { mutableStateOf(IntSize.Zero) }
+    var secondShutterPos by remember { mutableStateOf(Settings.secondShutterPos(context)) }
+    val haptics = LocalHapticFeedback.current
     val executor = remember { Executors.newSingleThreadExecutor() }
     val previewHolder = remember { object { var view: PreviewView? = null } }
 
@@ -169,10 +186,91 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
         cropped.recycle(); bmp.recycle()
     }
 
+    // Post-traitement commun (capture simple et rafale) : recadrage, compression, analyse, groupe, historique.
+    fun processCaptured(out: File) {
+        val pv = previewHolder.view
+        if (pv != null) cropToPreviewView(out, pv.width, pv.height)
+        if (Settings.autoCompress(context)) {
+            Thread { CapturesStore.ensureCompressed(context, out) }.start()
+        }
+        if (Settings.autoAnalyze(context)) {
+            autoScope.launch {
+                kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    runCatching {
+                        val bmp = loadRotatedBitmap(context, out, 1600) ?: return@runCatching
+                        val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context) || Settings.snBarcodePair(context))
+                        val text = zones.joinToString("\n") { it.text }.trim()
+                        if (text.isNotBlank()) {
+                            OcrSelectionStore.save(context, out.name, zones.map { it.text })
+                            OcrSelectionStore.saveText(context, out.name, text)
+                        }
+                    }
+                }
+            }
+        }
+        activeGroupId?.let { gid ->
+            GroupsStore.addPage(context, gid, out.name)
+            ContextCompat.getMainExecutor(context).execute {
+                groups = GroupsStore.list(context)
+                val gname = groups.firstOrNull { it.id == gid }?.name ?: "groupe"
+                Toast.makeText(context, "Ajoutée à « $gname »", Toast.LENGTH_SHORT).show()
+            }
+        }
+        lastCaptured = out
+    }
+
+    // Prise de vue unique asynchrone (pour la rafale).
+    suspend fun takePhotoOnce(): File? = suspendCancellableCoroutine { cont ->
+        (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
+            imageCapture.targetRotation = it
+        }
+        val out = CapturesStore.newCaptureFile(context)
+        imageCapture.takePicture(
+            ImageCapture.OutputFileOptions.Builder(out).build(),
+            executor,
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    if (cont.isActive) cont.resume(out)
+                }
+                override fun onError(exc: ImageCaptureException) {
+                    out.delete()
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+        )
+    }
+
+    // Rafale « meilleure image » : 4 frames sur ~0,8 s, netteté = variance du Laplacien, on garde la meilleure.
+    fun burstCapture() {
+        if (capturing) return
+        capturing = true
+        autoScope.launch {
+            val shots = mutableListOf<File>()
+            repeat(4) { i ->
+                takePhotoOnce()?.let { shots.add(it) }
+                if (i < 3) kotlinx.coroutines.delay(220)
+            }
+            if (shots.isEmpty()) {
+                capturing = false
+                Toast.makeText(context, "Échec rafale", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val best = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                shots.maxByOrNull { f ->
+                    CapturesStore.decodeBitmap(f, 512)?.let { BlurDetector.variance(it) } ?: -1.0
+                } ?: shots.first()
+            }
+            shots.filter { it != best }.forEach { it.delete() }
+            processCaptured(best)
+            capturing = false
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onGloballyPositioned { rootSize = it.size }
             .pointerInput(Unit) {
                 detectTransformGestures { _, _, zoomChange, _ ->
                     val cam = camera ?: return@detectTransformGestures
@@ -321,36 +419,8 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                         executor,
                         object : ImageCapture.OnImageSavedCallback {
                             override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                                val pv = previewHolder.view
-                                if (pv != null) cropToPreviewView(out, pv.width, pv.height)
-                                if (Settings.autoCompress(context)) {
-                                    Thread { CapturesStore.ensureCompressed(context, out) }.start()
-                                }
-                                if (Settings.autoAnalyze(context)) {
-                                    autoScope.launch {
-                                        kotlinx.coroutines.withContext(Dispatchers.Default) {
-                                            runCatching {
-                                                val bmp = loadRotatedBitmap(context, out, 1600) ?: return@runCatching
-                                                val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context) || Settings.snBarcodePair(context))
-                                                val text = zones.joinToString("\n") { it.text }.trim()
-                                                if (text.isNotBlank()) {
-                                                    OcrSelectionStore.save(context, out.name, zones.map { it.text })
-                                                    OcrSelectionStore.saveText(context, out.name, text)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                activeGroupId?.let { gid ->
-                                    GroupsStore.addPage(context, gid, out.name)
-                                    ContextCompat.getMainExecutor(context).execute {
-                                        groups = GroupsStore.list(context)
-                                        val gname = groups.firstOrNull { it.id == gid }?.name ?: "groupe"
-                                        Toast.makeText(context, "Ajoutée à « $gname »", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
+                                processCaptured(out)
                                 capturing = false
-                                lastCaptured = out
                             }
                             override fun onError(exc: ImageCaptureException) {
                                 capturing = false
@@ -465,6 +535,94 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                 }
             }
         }
+        // 2e déclencheur : petit, semi-transparent, position libre (drag), tap = photo, maintien = rafale
+        if (rootSize.width > 0 && rootSize.height > 0) {
+            val btnPx = with(androidx.compose.ui.platform.LocalDensity.current) { 52.dp.toPx() }
+            val maxX = (rootSize.width - btnPx).coerceAtLeast(1f)
+            val maxY = (rootSize.height - btnPx).coerceAtLeast(1f)
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset((secondShutterPos.first * maxX).roundToInt(), (secondShutterPos.second * maxY).roundToInt()) }
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x55FFFFFF))
+                    .border(1.dp, Color(0x99FFFFFF), CircleShape)
+                    .pointerInput(rootSize) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var frac = secondShutterPos
+                            var totalDrag = androidx.compose.ui.geometry.Offset.Zero
+                            var isDrag = false
+                            var longFired = false
+                            var last = down.position
+                            val t0 = System.currentTimeMillis()
+                            while (true) {
+                                val remaining = 300L - (System.currentTimeMillis() - t0)
+                                val event = if (!longFired && !isDrag) {
+                                    withTimeoutOrNull(remaining.coerceAtLeast(1L)) { awaitPointerEvent() }
+                                } else awaitPointerEvent()
+                                if (event == null) {
+                                    longFired = true
+                                    if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    burstCapture()
+                                    continue
+                                }
+                                val ch = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) {
+                                    if (!isDrag && !longFired) {
+                                        if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (!capturing) {
+                                            capturing = true
+                                            (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
+                                                imageCapture.targetRotation = it
+                                            }
+                                            val out = CapturesStore.newCaptureFile(context)
+                                            imageCapture.takePicture(
+                                                ImageCapture.OutputFileOptions.Builder(out).build(),
+                                                executor,
+                                                object : ImageCapture.OnImageSavedCallback {
+                                                    override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                                                        processCaptured(out)
+                                                        capturing = false
+                                                    }
+                                                    override fun onError(exc: ImageCaptureException) {
+                                                        capturing = false
+                                                        ContextCompat.getMainExecutor(context).execute {
+                                                            Toast.makeText(context, "Échec capture: ${exc.message}", Toast.LENGTH_LONG).show()
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                    if (isDrag) Settings.setSecondShutterPos(context, frac.first, frac.second)
+                                    break
+                                }
+                                val delta = ch.position - last
+                                last = ch.position
+                                totalDrag += delta
+                                if (!isDrag && totalDrag.getDistance() > viewConfiguration.touchSlop) isDrag = true
+                                if (isDrag) {
+                                    ch.consume()
+                                    val nx = ((frac.first * maxX + delta.x) / maxX).coerceIn(0f, 1f)
+                                    val ny = ((frac.second * maxY + delta.y) / maxY).coerceIn(0f, 1f)
+                                    frac = nx to ny
+                                    secondShutterPos = frac
+                                }
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.PhotoCamera,
+                    contentDescription = "2e déclencheur (tap : photo, maintien : rafale)",
+                    tint = Color(0xCCFFFFFF),
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+
         // Bulle de progression de la compression en masse (barre + %)
         compressProgress?.let { (done, total) ->
             Box(
