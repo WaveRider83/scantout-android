@@ -60,6 +60,7 @@ fun App() {
         MaterialTheme(colorScheme = scheme) {
         androidx.compose.material3.Surface(color = scheme.background, contentColor = scheme.onBackground) {
         var screen by rememberSaveable { mutableStateOf(Screen.Camera) }
+        androidx.compose.runtime.LaunchedEffect(screen) { if (screen != Screen.Camera) TorchController.off() }
         var capturesFocus by remember { mutableStateOf<String?>(null) }
         BackHandler(enabled = screen != Screen.Camera) { screen = Screen.Camera }
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {

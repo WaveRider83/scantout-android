@@ -1428,6 +1428,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var woDraftId by remember { mutableStateOf<String?>(null) }
     var woInitialTemplateId by remember { mutableStateOf<String?>(null) }
     var docPickerOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(selected, editGroupId, showWo) {
+        if (selected != null || editGroupId != null || showWo) TorchController.off()
+    }
     fun groupAllPageNames(g: CaptureGroup): List<String> {
         val byParent = groups.groupBy { it.parentId }
         val out = mutableListOf<String>()

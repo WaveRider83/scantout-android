@@ -496,10 +496,37 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
     }
 
+    // Torche : extinction après 30 s sans toucher l'écran
+    val lastTouch = remember { androidx.compose.runtime.mutableStateOf(System.currentTimeMillis()) }
+    DisposableEffect(Unit) {
+        TorchController.onOff = { if (flashStep == 3) flashStep = 2 }
+        onDispose { TorchController.onOff = null; TorchController.attach(null) }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(5_000)
+            if (flashStep == 3 && System.currentTimeMillis() - lastTouch.value > 30_000) {
+                camera?.cameraControl?.enableTorch(false)
+                flashStep = 2
+            }
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .pointerInput(Unit) {
+                while (true) {
+                    awaitEachGesture {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            lastTouch.value = System.currentTimeMillis()
+                            if (ev.changes.all { !it.pressed }) break
+                        }
+                    }
+                }
+            }
             .onGloballyPositioned { rootSize = it.size }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -573,6 +600,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             preview,
                             imageCapture
                         )
+                        TorchController.attach(camera?.cameraControl)
                     } catch (e: Exception) {
                         Toast.makeText(ctx, "Caméra indisponible: ${e.message}", Toast.LENGTH_LONG).show()
                     }
@@ -602,7 +630,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         activeGroupId = id
                         GroupsStore.setActiveGroupId(context, id)
                     },
-                    onEdit = { id -> groupMenuOpen = false; editGroupId = id },
+                    onEdit = { id -> groupMenuOpen = false; editGroupId = id; TorchController.off() },
                     onDeleteRequest = { id -> groupMenuOpen = false; deleteGroupId = id },
                     onNewSubgroup = { parentId ->
                         groupMenuOpen = false
