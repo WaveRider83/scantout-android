@@ -41,6 +41,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.FlashAuto
+import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.BurstMode
@@ -126,7 +127,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     var camera by remember { mutableStateOf<Camera?>(null) }
     var zoomRatio by remember { mutableStateOf(1f) }
 
-    var flashMode by remember { mutableStateOf(ImageCapture.FLASH_MODE_OFF) }
+    var flashStep by remember { mutableStateOf(0) } // 0=off 1=on 2=auto 3=torche
     var menuOpen by remember { mutableStateOf(false) }
     var activeGroupId by remember { mutableStateOf(GroupsStore.activeGroupId(context)) }
     var groupMenuOpen by remember { mutableStateOf(false) }
@@ -552,24 +553,26 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
             }
         }
 
-        // Flash (haut droite, sous les toggles)
+        // Flash / torche (haut droite, sous les toggles)
         IconButton(
             onClick = {
-                flashMode = when (flashMode) {
-                    ImageCapture.FLASH_MODE_OFF -> ImageCapture.FLASH_MODE_ON
-                    ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_AUTO
+                flashStep = (flashStep + 1) % 4
+                imageCapture.flashMode = when (flashStep) {
+                    1 -> ImageCapture.FLASH_MODE_ON
+                    2 -> ImageCapture.FLASH_MODE_AUTO
                     else -> ImageCapture.FLASH_MODE_OFF
                 }
-                imageCapture.flashMode = flashMode
+                camera?.cameraControl?.enableTorch(flashStep == 3)
             },
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(top = 56.dp, end = 8.dp)
         ) {
             Icon(
-                when (flashMode) {
-                    ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
-                    ImageCapture.FLASH_MODE_AUTO -> Icons.Default.FlashAuto
+                when (flashStep) {
+                    1 -> Icons.Default.FlashOn
+                    2 -> Icons.Default.FlashAuto
+                    3 -> Icons.Default.Highlight
                     else -> Icons.Default.FlashOff
                 },
                 contentDescription = "Flash",
