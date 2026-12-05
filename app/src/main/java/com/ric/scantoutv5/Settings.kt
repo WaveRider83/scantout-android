@@ -123,7 +123,7 @@ object Settings {
 
     /** Qualité JPEG des dérivés compressés (60–95, pas de 5). Défaut 75 (reco OCR étendue t_115279ee). */
     fun optQuality(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_OPT_QUALITY, 75)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_OPT_QUALITY, 75).coerceIn(60, 85)
 
     /** Qualité utilisée pour générer le scans_opt courant (-1 = inconnue/legacy). */
     fun builtOptQuality(context: Context): Int =
@@ -133,7 +133,7 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OPT_BUILT_QUALITY, value).apply()
 
     fun setOptQuality(context: Context, value: Int) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OPT_QUALITY, value.coerceIn(60, 95)).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OPT_QUALITY, value.coerceIn(60, 85)).apply()
 
     fun autoAnalyze(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_ANALYZE, false)
