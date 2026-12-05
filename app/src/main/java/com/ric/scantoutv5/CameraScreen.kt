@@ -196,6 +196,8 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
     var stabAutoOn by remember { mutableStateOf(Settings.stabAuto(context)) }
     var burstOn by remember { mutableStateOf(Settings.burstEnabled(context)) }
+    var burstCount by remember { mutableStateOf(Settings.burstCount(context)) }
+    var stabTimeoutMs by remember { mutableStateOf(Settings.stabTimeoutMs(context)) }
     val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(holdingShutter) {
         if (holdingShutter) {
@@ -284,10 +286,11 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
         capturing = true
         autoScope.launch {
             val shots = mutableListOf<File>()
-            repeat(4) { i ->
+            val total = Settings.burstCount(context)
+            repeat(total) { i ->
                 burstStep = i + 1
                 takePhotoOnce()?.let { shots.add(it) }
-                if (i < 3) kotlinx.coroutines.delay(220)
+                if (i < total - 1) kotlinx.coroutines.delay(220)
             }
             burstStep = null
             if (shots.isEmpty()) {
@@ -384,7 +387,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
         }
         autoScope.launch {
             sm.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME)
-            val stable = kotlinx.coroutines.withTimeoutOrNull(2000) { stableAt.await() } != null
+            val stable = kotlinx.coroutines.withTimeoutOrNull(Settings.stabTimeoutMs(context)) { stableAt.await() } != null
             sm.unregisterListener(listener)
             stabilizing = false
             if (stable) {
@@ -518,6 +521,8 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                 )
             }
         }
+
+        // (les réglages rafale/stabilisation sont dans le menu ⚙)
 
         // Toggles focus / stab auto / rafale (haut droite)
         Row(
@@ -718,6 +723,24 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                         }
                     )
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.BurstMode, contentDescription = null) },
+                        text = { Text("Rafale : $burstCount images") },
+                        onClick = {
+                            burstCount = if (burstCount >= 8) 2 else burstCount + 1
+                            Settings.setBurstCount(context, burstCount)
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.MotionPhotosOn, contentDescription = null) },
+                        text = { Text("Stab. auto : ${stabTimeoutMs / 1000.0} s max") },
+                        onClick = {
+                            val steps = listOf(1000L, 1500L, 2000L, 3000L, 4000L, 5000L)
+                            val i = steps.indexOf(stabTimeoutMs)
+                            stabTimeoutMs = steps[(i + 1) % steps.size]
+                            Settings.setStabTimeoutMs(context, stabTimeoutMs)
+                        }
+                    )
+                    DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Brightness6, contentDescription = null) },
                         text = { Text(if (Settings.darkTheme(context)) "Thème : sombre" else "Thème : clair") },
                         onClick = {
@@ -905,7 +928,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
                 Text(
-                    "RAFALE $step/4",
+                    "RAFALE $step/${Settings.burstCount(context)}",
                     color = Color(0xFF00E5FF),
                     style = MaterialTheme.typography.labelLarge
                 )

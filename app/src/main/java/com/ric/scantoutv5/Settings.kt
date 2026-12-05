@@ -28,6 +28,8 @@ object Settings {
     private const val KEY_TAP_FOCUS = "tap_focus"
     private const val KEY_STAB_AUTO = "stab_auto"
     private const val KEY_BURST = "burst_mode"
+    private const val KEY_BURST_COUNT = "burst_count"
+    private const val KEY_STAB_TIMEOUT = "stab_timeout_ms"
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -128,6 +130,18 @@ object Settings {
 
     fun setBurstEnabled(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BURST, value).apply()
+
+    fun burstCount(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_BURST_COUNT, 4).coerceIn(2, 8)
+
+    fun setBurstCount(context: Context, value: Int) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_BURST_COUNT, value.coerceIn(2, 8)).apply()
+
+    fun stabTimeoutMs(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_STAB_TIMEOUT, 2000L).coerceIn(500L, 5000L)
+
+    fun setStabTimeoutMs(context: Context, value: Long) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_STAB_TIMEOUT, value.coerceIn(500L, 5000L)).apply()
 
     fun oneDriveTreeUri(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ONEDRIVE_URI, null)
