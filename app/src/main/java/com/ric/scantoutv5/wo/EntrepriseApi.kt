@@ -91,16 +91,20 @@ object EntrepriseApi {
                     val url = "https://recherche-entreprises.api.gouv.fr/search?q=" +
                         URLEncoder.encode(attempt, "UTF-8") + "&per_page=5" +
                         (withCp?.let { "&code_postal=$it" } ?: "")
-                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 8000
-                        readTimeout = 8000
-                        setRequestProperty("Accept", "application/json")
+                    try {
+                        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 8000
+                            readTimeout = 8000
+                            setRequestProperty("Accept", "application/json")
+                        }
+                        val body = conn.inputStream.bufferedReader().readText()
+                        conn.disconnect()
+                        val r = JSONObject(body).optJSONArray("results")
+                        Log.d("SearchAPI", "attempt='$attempt' cp=$withCp n=${r?.length() ?: -1}")
+                        if (r != null && r.length() > 0) { results = r; break }
+                    } catch (e: Exception) {
+                        Log.w("SearchAPI", "attempt='$attempt' cp=$withCp KO: ${e.message}")
                     }
-                    val body = conn.inputStream.bufferedReader().readText()
-                    conn.disconnect()
-                    val r = JSONObject(body).optJSONArray("results")
-                    Log.d("SearchAPI", "attempt='$attempt' cp=$withCp n=${r?.length() ?: -1}")
-                    if (r != null && r.length() > 0) { results = r; break }
                 }
                 if (results != null) break
             }
