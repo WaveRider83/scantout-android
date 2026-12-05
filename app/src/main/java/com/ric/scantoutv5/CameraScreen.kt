@@ -92,7 +92,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 
 private const val HOLD_MS = 650L
-private const val FIXED_FOCUS_INFINITY = true
 
 @Composable
 fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
@@ -122,13 +121,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         return
     }
 
-    val imageCapture = remember {
+    var focusMode by remember { mutableStateOf(Settings.focusMode(context)) }
+    val imageCapture = remember(focusMode) {
         val builder = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
-        Camera2Interop.Extender(builder)
-            .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-            .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 0.0f)
+        if (focusMode == "infinity") {
+            Camera2Interop.Extender(builder)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 0.0f)
+        }
         builder.build()
     }
     var camera by remember { mutableStateOf<Camera?>(null) }
@@ -491,7 +493,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         if (pressed.isEmpty()) {
                             if (!pinching && totalPan.getDistance() < viewConfiguration.touchSlop &&
                                 System.currentTimeMillis() - downTime < 300) {
-                                if (Settings.tapFocus(context) && !FIXED_FOCUS_INFINITY) focusAtPoint(down.position)
+                                if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
                             }
                             break
                         }
@@ -518,6 +520,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
             }
     ) {
+        key(focusMode) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -530,9 +533,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     val provider = future.get()
                     val previewBuilder = Preview.Builder()
                         .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
-                    Camera2Interop.Extender(previewBuilder)
-                        .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                        .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 0.0f)
+                    if (focusMode == "infinity") {
+                        Camera2Interop.Extender(previewBuilder)
+                            .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                            .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 0.0f)
+                    }
                     val preview = previewBuilder.build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
@@ -551,6 +556,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 previewView
             }
         )
+        } // key(focusMode)
 
         // Sélecteur de groupe (haut gauche)
         Box(modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
@@ -592,7 +598,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (!FIXED_FOCUS_INFINITY) {
+            if (focusMode == "spot") {
                 IconButton(onClick = {
                     tapFocusOn = !tapFocusOn
                     Settings.setTapFocus(context, tapFocusOn)
@@ -820,6 +826,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             val i = steps.indexOf(stabTimeoutMs)
                             stabTimeoutMs = steps[(i + 1) % steps.size]
                             Settings.setStabTimeoutMs(context, stabTimeoutMs)
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.CenterFocusStrong, contentDescription = null) },
+                        text = { Text(if (focusMode == "infinity") "Focus : infini (sans AF)" else "Focus : SPOT (tap)") },
+                        onClick = {
+                            focusMode = if (focusMode == "infinity") "spot" else "infinity"
+                            Settings.setFocusMode(context, focusMode)
                         }
                     )
                     DropdownMenuItem(
