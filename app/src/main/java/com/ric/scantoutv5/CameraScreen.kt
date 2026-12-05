@@ -29,6 +29,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import androidx.compose.foundation.layout.*
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.FlashAuto
@@ -60,6 +65,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import android.widget.Toast
@@ -67,6 +73,8 @@ import java.io.File
 import java.util.concurrent.Executors
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+
+private const val HOLD_MS = 650L
 
 @Composable
 fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
@@ -167,6 +175,17 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     var capturing by remember { mutableStateOf(false) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     var secondShutterPos by remember { mutableStateOf(Settings.secondShutterPos(context)) }
+    var holdingShutter by remember { mutableStateOf(false) }
+    var burstStep by remember { mutableStateOf<Int?>(null) }
+    val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(holdingShutter) {
+        if (holdingShutter) {
+            holdProgress.snapTo(0f)
+            holdProgress.animateTo(1f, androidx.compose.animation.core.tween(HOLD_MS.toInt(), easing = androidx.compose.animation.core.LinearEasing))
+        } else {
+            holdProgress.snapTo(0f)
+        }
+    }
     val haptics = LocalHapticFeedback.current
     val executor = remember { Executors.newSingleThreadExecutor() }
     val previewHolder = remember { object { var view: PreviewView? = null } }
@@ -247,9 +266,11 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
         autoScope.launch {
             val shots = mutableListOf<File>()
             repeat(4) { i ->
+                burstStep = i + 1
                 takePhotoOnce()?.let { shots.add(it) }
                 if (i < 3) kotlinx.coroutines.delay(220)
             }
+            burstStep = null
             if (shots.isEmpty()) {
                 capturing = false
                 Toast.makeText(context, "Échec rafale", Toast.LENGTH_SHORT).show()
@@ -550,6 +571,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                     .pointerInput(rootSize) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            holdingShutter = true
                             var frac = secondShutterPos
                             var totalDrag = androidx.compose.ui.geometry.Offset.Zero
                             var isDrag = false
@@ -557,18 +579,20 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                             var last = down.position
                             val t0 = System.currentTimeMillis()
                             while (true) {
-                                val remaining = 300L - (System.currentTimeMillis() - t0)
+                                val remaining = HOLD_MS - (System.currentTimeMillis() - t0)
                                 val event = if (!longFired && !isDrag) {
                                     withTimeoutOrNull(remaining.coerceAtLeast(1L)) { awaitPointerEvent() }
                                 } else awaitPointerEvent()
                                 if (event == null) {
                                     longFired = true
+                                    holdingShutter = false
                                     if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     burstCapture()
                                     continue
                                 }
                                 val ch = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!ch.pressed) {
+                                    holdingShutter = false
                                     if (!isDrag && !longFired) {
                                         if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         if (!capturing) {
@@ -601,7 +625,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                                 val delta = ch.position - last
                                 last = ch.position
                                 totalDrag += delta
-                                if (!isDrag && totalDrag.getDistance() > viewConfiguration.touchSlop) isDrag = true
+                                if (!isDrag && totalDrag.getDistance() > viewConfiguration.touchSlop) { isDrag = true; holdingShutter = false }
                                 if (isDrag) {
                                     ch.consume()
                                     val nx = ((frac.first * maxX + delta.x) / maxX).coerceIn(0f, 1f)
@@ -614,11 +638,68 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                     },
                 contentAlignment = Alignment.Center
             ) {
+                if (holdingShutter) {
+                    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                        val stroke = 3.dp.toPx()
+                        drawArc(
+                            color = Color(0xFF00E5FF),
+                            startAngle = -90f,
+                            sweepAngle = 360f * holdProgress.value,
+                            useCenter = false,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                        )
+                    }
+                }
                 Icon(
                     Icons.Default.PhotoCamera,
                     contentDescription = "2e déclencheur (tap : photo, maintien : rafale)",
-                    tint = Color(0xCCFFFFFF),
+                    tint = if (holdingShutter) Color(0xFF00E5FF) else Color(0xCCFFFFFF),
                     modifier = Modifier.size(26.dp)
+                )
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 2.dp, y = (-2).dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC05070F)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("4", color = Color(0xFF00E5FF), fontSize = 9.sp, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+
+        // Indicateur de rafale (maintien du 2e déclencheur)
+        burstStep?.let { step ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 56.dp)
+                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    "RAFALE $step/4",
+                    color = Color(0xFF00E5FF),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+
+        // Overlay RAFALE n/4 pendant la rafale
+        burstStep?.let { step ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 56.dp)
+                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    "RAFALE $step/4",
+                    color = Color(0xFF00E5FF),
+                    style = MaterialTheme.typography.labelLarge
                 )
             }
         }
