@@ -30,6 +30,7 @@ object Settings {
     private const val KEY_BURST = "burst_mode"
     private const val KEY_BURST_COUNT = "burst_count"
     private const val KEY_STAB_TIMEOUT = "stab_timeout_ms"
+    private const val KEY_FOCUS_MODE = "focus_mode"
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -136,6 +137,13 @@ object Settings {
 
     fun setBurstCount(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_BURST_COUNT, value.coerceIn(2, 8)).apply()
+
+    // "infinity" = focus fixe infini (AF off) | "spot" = AF sur tap (AF ponctuel)
+    fun focusMode(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FOCUS_MODE, "infinity") ?: "infinity"
+
+    fun setFocusMode(context: Context, value: String) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_FOCUS_MODE, value).apply()
 
     fun stabTimeoutMs(context: Context): Long =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_STAB_TIMEOUT, 2000L).coerceIn(500L, 5000L)
