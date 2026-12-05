@@ -83,6 +83,7 @@ object CapturesStore {
 
     fun deleteAll(context: Context) {
         scansDir(context).listFiles()?.forEach { it.delete() }
+        optDir(context).listFiles()?.forEach { it.delete() }
     }
 
     /** Copie une image choisie (URI) dans le dossier des scans. Retourne le fichier créé. */
@@ -102,4 +103,66 @@ object CapturesStore {
         scansDir(context).listFiles { f -> f.isFile && f.extension == "jpg" }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
+
+    // --- Compression auto (option) : dérivé JPEG q80 dans filesDir/scans_opt/, original conservé ---
+
+    private const val OPT_QUALITY = 80
+
+    fun optDir(context: Context): File =
+        File(context.filesDir, "scans_opt").apply { mkdirs() }
+
+    fun optFile(context: Context, file: File): File = File(optDir(context), file.name)
+
+    /** Fichier à utiliser pour l'affichage/OCR : dérivé compressé si l'option est active et le dérivé existe, sinon l'original. */
+    fun displayFile(context: Context, file: File): File {
+        if (!Settings.autoCompress(context)) return file
+        val opt = optFile(context, file)
+        return if (opt.exists() && opt.length() > 0) opt else file
+    }
+
+    /** Génère (ou régénère) le dérivé compressé d'un scan. L'original n'est jamais modifié. EXIF date conservée, orientation normalisée. */
+    fun ensureCompressed(context: Context, file: File): Boolean {
+        return try {
+            val exif = androidx.exifinterface.media.ExifInterface(file.absolutePath)
+            val dt = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?: exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME)
+            val bmp = decodeBitmap(file, 10000) ?: return false
+            val opt = optFile(context, file)
+            val tmp = File(optDir(context), opt.name + ".tmp")
+            java.io.FileOutputStream(tmp).use { out ->
+                if (!bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, OPT_QUALITY, out)) {
+                    bmp.recycle(); tmp.delete(); return false
+                }
+            }
+            bmp.recycle()
+            tmp.renameTo(opt)
+            // EXIF : pixels déjà orientés -> orientation NORMAL, date de prise conservée
+            val outExif = androidx.exifinterface.media.ExifInterface(opt.absolutePath)
+            outExif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL.toString())
+            if (!dt.isNullOrBlank()) outExif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL, dt)
+            outExif.saveAttributes()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** Génère les dérivés manquants pour tous les scans existants. À appeler hors thread UI. */
+    fun backfillCompressed(context: Context): Int {
+        var n = 0
+        for (f in list(context)) {
+            val opt = optFile(context, f)
+            if (!opt.exists() || opt.lastModified() < f.lastModified()) {
+                if (ensureCompressed(context, f)) n++
+            }
+        }
+        return n
+    }
+
+    /** Supprime un scan et son dérivé éventuel. */
+    fun deleteScan(context: Context, file: File) {
+        file.delete()
+        optFile(context, file).delete()
+    }
 }

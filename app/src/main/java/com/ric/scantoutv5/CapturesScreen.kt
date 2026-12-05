@@ -559,7 +559,7 @@ private fun fmtSize(f: File): String {
 }
 
 fun loadRotatedBitmap(context: android.content.Context, file: java.io.File, maxDim: Int = 1600, rotation: Int? = null): android.graphics.Bitmap? {
-    val b = CapturesStore.decodeBitmap(file, maxDim) ?: return null
+    val b = CapturesStore.decodeBitmap(CapturesStore.displayFile(context, file), maxDim) ?: return null
     val rot = rotation ?: OcrSelectionStore.loadRotation(context, file.name)
     return if (rot % 360 == 0) b else rotateBitmapTop(b, rot.toFloat())
 }
@@ -1448,6 +1448,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     ) { uri ->
         if (uri != null) {
             val f = CapturesStore.importFromUri(context, uri)
+            if (f != null && Settings.autoCompress(context)) {
+                Thread { CapturesStore.ensureCompressed(context, f) }.start()
+            }
             captures = CapturesStore.list(context)
             if (f != null) importPending = f
         }
@@ -2420,7 +2423,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     captures.filter { it.absolutePath in checked }.forEach {
                         GroupsStore.removePageEverywhere(context, it.name)
                         OcrSelectionStore.remove(context, it.name)
-                        it.delete()
+                        CapturesStore.deleteScan(context, it)
                     }
                     topSelectedGroups().forEach { g -> groupAllPageNames(g).forEach { n -> SuggestIndex.removeCapture(context, n) } }
                     topSelectedGroups().forEach { g -> GroupsStore.delete(context, g.id, deletePages = true) }
@@ -3105,7 +3108,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                     deleteConfirm = false
                     GroupsStore.removePageEverywhere(context, file.name)
                     OcrSelectionStore.remove(context, file.name)
-                    file.delete()
+                    CapturesStore.deleteScan(context, file)
                     onBack()
                 }) { Text("Supprimer", color = MaterialTheme.colorScheme.error) }
             },

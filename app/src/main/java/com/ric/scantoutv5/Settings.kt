@@ -20,6 +20,7 @@ object Settings {
     private const val KEY_MANUAL_ORDER = "manual_order"
     private const val KEY_HAPTICS = "haptics_enabled"
     private const val KEY_ONEDRIVE_URI = "onedrive_tree_uri"
+    private const val KEY_AUTO_COMPRESS = "auto_compress"
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -111,6 +112,12 @@ object Settings {
             if (value == null) remove(KEY_ONEDRIVE_URI) else putString(KEY_ONEDRIVE_URI, value)
         }.apply()
     }
+
+    fun autoCompress(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_COMPRESS, false)
+
+    fun setAutoCompress(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_AUTO_COMPRESS, value).apply()
 
     fun autoAnalyze(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_ANALYZE, false)
