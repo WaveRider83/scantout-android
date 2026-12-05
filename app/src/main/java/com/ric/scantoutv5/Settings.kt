@@ -25,6 +25,9 @@ object Settings {
     private const val KEY_OPT_BUILT_QUALITY = "opt_built_quality"
     private const val KEY_SECOND_SHUTTER_X = "second_shutter_x"
     private const val KEY_SECOND_SHUTTER_Y = "second_shutter_y"
+    private const val KEY_TAP_FOCUS = "tap_focus"
+    private const val KEY_STAB_AUTO = "stab_auto"
+    private const val KEY_BURST = "burst_mode"
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -107,6 +110,24 @@ object Settings {
 
     fun setHapticsEnabled(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_HAPTICS, value).apply()
+
+    fun tapFocus(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_TAP_FOCUS, true)
+
+    fun setTapFocus(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_TAP_FOCUS, value).apply()
+
+    fun stabAuto(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_STAB_AUTO, true)
+
+    fun setStabAuto(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_STAB_AUTO, value).apply()
+
+    fun burstEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BURST, true)
+
+    fun setBurstEnabled(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BURST, value).apply()
 
     fun oneDriveTreeUri(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ONEDRIVE_URI, null)
