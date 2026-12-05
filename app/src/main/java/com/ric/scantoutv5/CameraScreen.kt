@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.getValue
@@ -120,6 +121,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     val subCounts = remember(groups) { groups.groupBy { it.parentId }.mapValues { it.value.size } }
     var barcodesOn by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
     var autoAnalyze by remember { mutableStateOf(Settings.autoAnalyze(context)) }
+    var autoCompress by remember { mutableStateOf(Settings.autoCompress(context)) }
     val autoScope = rememberCoroutineScope()
     var hapticsOn by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
     var showAbout by remember { mutableStateOf(false) }
@@ -298,6 +300,9 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                             override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                                 val pv = previewHolder.view
                                 if (pv != null) cropToPreviewView(out, pv.width, pv.height)
+                                if (Settings.autoCompress(context)) {
+                                    Thread { CapturesStore.ensureCompressed(context, out) }.start()
+                                }
                                 if (Settings.autoAnalyze(context)) {
                                     autoScope.launch {
                                         kotlinx.coroutines.withContext(Dispatchers.Default) {
@@ -355,6 +360,22 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                         onClick = {
                             autoAnalyze = !autoAnalyze
                             Settings.setAutoAnalyze(context, autoAnalyze)
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.PhotoSizeSelectSmall, contentDescription = null) },
+                        text = { Text(if (autoCompress) "Compression auto (dérivé q80, original conservé) : ON" else "Compression auto : OFF") },
+                        onClick = {
+                            autoCompress = !autoCompress
+                            Settings.setAutoCompress(context, autoCompress)
+                            if (autoCompress) {
+                                Thread {
+                                    val n = CapturesStore.backfillCompressed(context)
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        Toast.makeText(context, "Compression : $n scan(s) optimisé(s)", Toast.LENGTH_LONG).show()
+                                    }
+                                }.start()
+                            }
                         }
                     )
                     DropdownMenuItem(

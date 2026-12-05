@@ -305,7 +305,7 @@ object GroupsStore {
         val target = groups.find { it.id == groupId } ?: return
         if (deletePages) {
             val dir = CapturesStore.scansDir(context)
-            target.pages.forEach { name -> File(dir, name).delete(); SuggestIndex.removeCapture(context, name) }
+            target.pages.forEach { name -> CapturesStore.deleteScan(context, File(dir, name)); SuggestIndex.removeCapture(context, name) }
         }
         // les sous-groupes remontent au niveau du groupe supprimé (jamais perdus, jamais supprimés en cascade)
         val promoted = groups.map { g -> if (g.parentId == groupId) g.copy(parentId = target.parentId) else g }
