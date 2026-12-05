@@ -10,6 +10,9 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.camera.core.FocusMeteringAction
+import androidx.compose.ui.geometry.Offset
+import java.util.concurrent.TimeUnit
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
@@ -17,7 +20,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +32,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import androidx.compose.foundation.layout.*
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -67,6 +70,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -184,6 +188,8 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     var holdingShutter by remember { mutableStateOf(false) }
     var burstStep by remember { mutableStateOf<Int?>(null) }
     var stabilizing by remember { mutableStateOf(false) }
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var focusTick by remember { mutableStateOf(0) }
     val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(holdingShutter) {
         if (holdingShutter) {
@@ -294,6 +300,43 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
         }
     }
 
+    fun focusAtPoint(pos: Offset) {
+        val cam = camera ?: return
+        val view = previewHolder.view ?: return
+        val point = view.meteringPointFactory.createPoint(pos.x, pos.y)
+        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
+            .setAutoCancelDuration(4, TimeUnit.SECONDS)
+            .build()
+        cam.cameraControl.startFocusAndMetering(action)
+        focusPoint = pos
+        focusTick++
+    }
+
+    fun triggerMainCapture() {
+        if (capturing) return
+        capturing = true
+        (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
+            imageCapture.targetRotation = it
+        }
+        val out = CapturesStore.newCaptureFile(context)
+        imageCapture.takePicture(
+            ImageCapture.OutputFileOptions.Builder(out).build(),
+            executor,
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    processCaptured(out)
+                    capturing = false
+                }
+                override fun onError(exc: ImageCaptureException) {
+                    capturing = false
+                    ContextCompat.getMainExecutor(context).execute {
+                        Toast.makeText(context, "Échec capture: ${exc.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+
     // Hybride : attente d'une fenêtre stable (gyro) -> tir unique ; sinon repli sur la rafale.
     fun stableCaptureOrBurst() {
         if (capturing) return
@@ -339,12 +382,44 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
             .background(Color.Black)
             .onGloballyPositioned { rootSize = it.size }
             .pointerInput(Unit) {
-                detectTransformGestures { _, _, zoomChange, _ ->
-                    val cam = camera ?: return@detectTransformGestures
-                    val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 5f
-                    val newZoom = (zoomRatio * zoomChange).coerceIn(1f, maxZoom)
-                    zoomRatio = newZoom
-                    cam.cameraControl.setZoomRatio(newZoom)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downTime = System.currentTimeMillis()
+                    var totalPan = Offset.Zero
+                    var last = down.position
+                    var prevSpread = 0f
+                    var pinching = false
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val pressed = ev.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) {
+                            if (!pinching && totalPan.getDistance() < viewConfiguration.touchSlop &&
+                                System.currentTimeMillis() - downTime < 300) {
+                                focusAtPoint(down.position)
+                            }
+                            break
+                        }
+                        if (pressed.size >= 2) {
+                            pinching = true
+                            val d = (pressed[0].position - pressed[1].position).getDistance()
+                            if (prevSpread > 0f && d > 0f) {
+                                val cam = camera
+                                if (cam != null) {
+                                    val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 5f
+                                    zoomRatio = (zoomRatio * (d / prevSpread)).coerceIn(1f, maxZoom)
+                                    cam.cameraControl.setZoomRatio(zoomRatio)
+                                }
+                            }
+                            prevSpread = d
+                            pressed.forEach { it.consume() }
+                        } else {
+                            prevSpread = 0f
+                            val ch = pressed[0]
+                            totalPan += ch.position - last
+                            last = ch.position
+                            ch.consume()
+                        }
+                    }
                 }
             }
     ) {
@@ -473,34 +548,45 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
             IconButton(onClick = onOpenCaptures) {
                 Icon(Icons.Default.History, contentDescription = "Historique", tint = Color(0xFF00E5FF))
             }
-            Button(
-                onClick = {
-                    if (capturing) return@Button
-                    capturing = true
-                    (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
-                        imageCapture.targetRotation = it
-                    }
-                    val out = CapturesStore.newCaptureFile(context)
-                    imageCapture.takePicture(
-                        ImageCapture.OutputFileOptions.Builder(out).build(),
-                        executor,
-                        object : ImageCapture.OnImageSavedCallback {
-                            override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                                processCaptured(out)
-                                capturing = false
-                            }
-                            override fun onError(exc: ImageCaptureException) {
-                                capturing = false
-                                ContextCompat.getMainExecutor(context).execute {
-                                    Toast.makeText(context, "Échec capture: ${exc.message}", Toast.LENGTH_LONG).show()
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val t0 = System.currentTimeMillis()
+                            var fired = false
+                            while (true) {
+                                val remaining = HOLD_MS - (System.currentTimeMillis() - t0)
+                                val revt = if (!fired) withTimeoutOrNull(remaining.coerceAtLeast(1L)) { awaitPointerEvent() } else awaitPointerEvent()
+                                if (revt == null) {
+                                    fired = true
+                                    holdingShutter = true
+                                    if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    stableCaptureOrBurst()
+                                    holdingShutter = false
+                                    continue
+                                }
+                                val ch = revt.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) {
+                                    if (!fired) {
+                                        if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        triggerMainCapture()
+                                    }
+                                    break
                                 }
                             }
                         }
-                    )
-                },
-                enabled = !capturing,
-                modifier = Modifier.size(64.dp)
-            ) { Text(if (capturing) "…" else "●", style = MaterialTheme.typography.headlineSmall) }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (holdingShutter) {
+                    Box(Modifier.fillMaxSize().border(2.dp, Color(0xFF00E5FF).copy(alpha = 0.4f + 0.6f * holdProgress.value), CircleShape))
+                }
+                Text(if (capturing) "…" else "●", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.headlineSmall)
+            }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(Icons.Default.Settings, contentDescription = "Options", tint = Color(0xFF00E5FF))
@@ -602,6 +688,26 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                 }
             }
         }
+        // Anneau de mise au point (tap-to-focus)
+        val density = LocalDensity.current
+        val ringHalf = with(density) { 40.dp.toPx().roundToInt() }
+        focusPoint?.let { fp ->
+            val anim = remember(focusTick) { Animatable(1f) }
+            LaunchedEffect(focusTick) {
+                anim.snapTo(1f)
+                anim.animateTo(0f, androidx.compose.animation.core.tween(1500))
+                focusPoint = null
+            }
+            if (anim.value > 0.02f) {
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset((fp.x - ringHalf).roundToInt(), (fp.y - ringHalf).roundToInt()) }
+                        .size(80.dp)
+                        .border(2.dp, Color(0xFF00E5FF).copy(alpha = anim.value), CircleShape)
+                )
+            }
+        }
+
         // 2e déclencheur : petit, semi-transparent, position libre (drag), tap = photo, maintien = rafale
         if (rootSize.width > 0 && rootSize.height > 0) {
             val btnPx = with(androidx.compose.ui.platform.LocalDensity.current) { 52.dp.toPx() }
