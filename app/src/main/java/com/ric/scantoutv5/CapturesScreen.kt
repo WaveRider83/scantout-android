@@ -979,7 +979,7 @@ private fun rememberThumb(context: Context, file: java.io.File, rotation: Int, m
 }
 
 @Composable
-fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, onOpenBase: (() -> Unit)? = null) {
+fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, onOpenBase: (() -> Unit)? = null, focusName: String? = null) {
     val context = LocalContext.current
     var captures by remember { mutableStateOf(CapturesStore.list(context)) }
     var orderMode by remember { mutableStateOf(Settings.orderMode(context)) }
@@ -1375,6 +1375,27 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             detailState.scrollToItem(idx)
         }
     }
+    // Deep-link « dernière capture » : déplier les groupes, se positionner, ouvrir la capture
+    var focusHandled by remember(focusName) { mutableStateOf(false) }
+    LaunchedEffect(focusName, entries) {
+        val name = focusName ?: return@LaunchedEffect
+        if (focusHandled) return@LaunchedEffect
+        if (filterText.isNotEmpty()) { filterText = ""; return@LaunchedEffect }
+        val missing = groups.filter { it.pages.contains(name) }
+            .flatMap { g -> generateSequence(g) { g2 -> g2.parentId?.let { p -> groups.firstOrNull { x -> x.id == p } } }.map { it.id } }
+            .filter { it !in expandedGroups }
+            .toSet()
+        if (missing.isNotEmpty()) { expandedGroups = expandedGroups + missing; return@LaunchedEffect }
+        val idx = entries.indexOfFirst { it is CaptureEntry && it.file.name == name }
+        if (idx >= 0) {
+            gridState.scrollToItem(idx)
+            listState.scrollToItem(idx)
+            detailState.scrollToItem(idx)
+        }
+        captures.firstOrNull { it.name == name }?.let { selected = it }
+        focusHandled = true
+    }
+
     // Après dépliage d'un groupe bas d'écran : amener le groupe en haut pour voir ses enfants
     LaunchedEffect(entries, expandScrollTarget) {
         val target = expandScrollTarget ?: return@LaunchedEffect
