@@ -2875,7 +2875,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 IconButton(onClick = { showOriginal = !showOriginal }) {
                     Icon(
                         if (showOriginal) Icons.Default.PhotoSizeSelectActual else Icons.Default.PhotoSizeSelectSmall,
-                        contentDescription = if (showOriginal) "Affichage original — toucher pour voir le dérivé q80" else "Affichage q80 compressé — toucher pour voir l'original",
+                        contentDescription = if (showOriginal) "Affichage original — toucher pour voir le dérivé q${Settings.optQuality(context)}" else "Affichage q${Settings.optQuality(context)} compressé — toucher pour voir l'original",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
