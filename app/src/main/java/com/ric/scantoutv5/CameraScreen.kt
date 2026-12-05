@@ -687,22 +687,6 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
             }
         }
 
-        // Overlay RAFALE n/4 pendant la rafale
-        burstStep?.let { step ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 56.dp)
-                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    "RAFALE $step/4",
-                    color = Color(0xFF00E5FF),
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-        }
 
         // Bulle de progression de la compression en masse (barre + %)
         compressProgress?.let { (done, total) ->
