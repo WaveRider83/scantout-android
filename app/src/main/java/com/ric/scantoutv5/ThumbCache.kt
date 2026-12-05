@@ -44,7 +44,7 @@ object ThumbCache {
         val bmp = loadRotatedBitmap(context, file, maxDim, rot) ?: return null
         memPut(cacheKey, bmp)
         try {
-            cacheFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+            cacheFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 50, it) }
             prune(dir(context))
         } catch (_: Exception) { /* cache best-effort */ }
         return bmp
