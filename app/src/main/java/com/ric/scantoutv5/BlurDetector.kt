@@ -35,4 +35,22 @@ object BlurDetector {
 
     fun isBlurry(src: Bitmap, threshold: Double = DEFAULT_THRESHOLD): Boolean =
         variance(src) < threshold
+
+    /** Score de netteté sur la zone centrale (le document), normalisé par la luminosité moyenne. */
+    fun varianceCentered(src: Bitmap, frac: Double = 0.6): Double {
+        val w = src.width; val h = src.height
+        val cw = (w * frac).toInt().coerceAtLeast(8)
+        val ch = (h * frac).toInt().coerceAtLeast(8)
+        val crop = Bitmap.createBitmap(src, (w - cw) / 2, (h - ch) / 2, cw, ch)
+        // Normalisation simple : variance relative à l'énergie moyenne -> équitable entre expositions
+        val scale = MAX_DIM.toFloat() / maxOf(crop.width, crop.height).coerceAtLeast(1)
+        val small = Bitmap.createScaledBitmap(crop, maxOf(1, (crop.width * scale).toInt()), maxOf(1, (crop.height * scale).toInt()), true)
+        val px = IntArray(small.width * small.height)
+        small.getPixels(px, 0, small.width, 0, 0, small.width, small.height)
+        var sum = 0.0
+        for (c in px) sum += Color.red(c) * 0.299 + Color.green(c) * 0.587 + Color.blue(c) * 0.114
+        val mean = sum / px.size
+        val v = variance(crop)
+        return v / (mean * mean + 1.0)
+    }
 }

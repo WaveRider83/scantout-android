@@ -1,6 +1,7 @@
 package com.ric.scantoutv5
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -66,6 +67,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import kotlin.math.sqrt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import android.widget.Toast
@@ -177,6 +183,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     var secondShutterPos by remember { mutableStateOf(Settings.secondShutterPos(context)) }
     var holdingShutter by remember { mutableStateOf(false) }
     var burstStep by remember { mutableStateOf<Int?>(null) }
+    var stabilizing by remember { mutableStateOf(false) }
     val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(holdingShutter) {
         if (holdingShutter) {
@@ -278,12 +285,51 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
             }
             val best = kotlinx.coroutines.withContext(Dispatchers.Default) {
                 shots.maxByOrNull { f ->
-                    CapturesStore.decodeBitmap(f, 512)?.let { BlurDetector.variance(it) } ?: -1.0
+                    CapturesStore.decodeBitmap(f, 512)?.let { BlurDetector.varianceCentered(it) } ?: -1.0
                 } ?: shots.first()
             }
             shots.filter { it != best }.forEach { it.delete() }
             processCaptured(best)
             capturing = false
+        }
+    }
+
+    // Hybride : attente d'une fenêtre stable (gyro) -> tir unique ; sinon repli sur la rafale.
+    fun stableCaptureOrBurst() {
+        if (capturing) return
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        if (sm == null || gyro == null) { burstCapture(); return }
+        stabilizing = true
+        val stableAt = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var stableSince = 0L
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) {
+                val mag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                val now = System.currentTimeMillis()
+                if (mag < 0.25f) {
+                    if (stableSince == 0L) stableSince = now
+                    if (now - stableSince >= 250L) stableAt.complete(Unit)
+                } else stableSince = 0L
+            }
+            override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
+        }
+        autoScope.launch {
+            sm.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME)
+            val stable = kotlinx.coroutines.withTimeoutOrNull(2000) { stableAt.await() } != null
+            sm.unregisterListener(listener)
+            stabilizing = false
+            if (stable) {
+                capturing = true
+                val f = takePhotoOnce()
+                capturing = false
+                if (f != null) {
+                    if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    processCaptured(f)
+                } else Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+            } else {
+                burstCapture()
+            }
         }
     }
 
@@ -587,7 +633,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                                     longFired = true
                                     holdingShutter = false
                                     if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    burstCapture()
+                                    stableCaptureOrBurst()
                                     continue
                                 }
                                 val ch = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -667,6 +713,19 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                 ) {
                     Text("4", color = Color(0xFF00E5FF), fontSize = 9.sp, style = MaterialTheme.typography.labelSmall)
                 }
+            }
+        }
+
+        // Indicateur de stabilisation (maintien du 2e déclencheur)
+        if (stabilizing) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 56.dp)
+                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+            ) {
+                Text("STABILISATION…", color = Color(0xFFFFD54A), style = MaterialTheme.typography.labelLarge)
             }
         }
 
