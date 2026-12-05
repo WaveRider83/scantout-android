@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material3.*
+import kotlin.math.roundToInt
 import androidx.compose.runtime.*
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -122,6 +123,20 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     var barcodesOn by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
     var autoAnalyze by remember { mutableStateOf(Settings.autoAnalyze(context)) }
     var autoCompress by remember { mutableStateOf(Settings.autoCompress(context)) }
+    var compressProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var optQuality by remember { mutableStateOf(Settings.optQuality(context)) }
+    val launchBackfill: () -> Unit = {
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        Thread {
+            val n = CapturesStore.backfillCompressed(context) { done, total ->
+                main.post { compressProgress = done to total }
+            }
+            main.post {
+                compressProgress = null
+                Toast.makeText(context, "Compression : $n scan(s) optimisé(s)", Toast.LENGTH_LONG).show()
+            }
+        }.start()
+    }
     val autoScope = rememberCoroutineScope()
     var hapticsOn by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
     var showAbout by remember { mutableStateOf(false) }
@@ -364,19 +379,31 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.PhotoSizeSelectSmall, contentDescription = null) },
-                        text = { Text(if (autoCompress) "Compression auto (dérivé q80, original conservé) : ON" else "Compression auto : OFF") },
+                        text = { Text(if (autoCompress) "Compression auto (dérivé q$optQuality, original conservé) : ON" else "Compression auto : OFF") },
                         onClick = {
                             autoCompress = !autoCompress
                             Settings.setAutoCompress(context, autoCompress)
-                            if (autoCompress) {
-                                Thread {
-                                    val n = CapturesStore.backfillCompressed(context)
-                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                        Toast.makeText(context, "Compression : $n scan(s) optimisé(s)", Toast.LENGTH_LONG).show()
-                                    }
-                                }.start()
-                            }
+                            if (autoCompress) launchBackfill()
                         }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.PhotoSizeSelectSmall, contentDescription = null) },
+                        text = {
+                            Column {
+                                Text("Qualité compression : q$optQuality")
+                                Slider(
+                                    value = optQuality.toFloat(),
+                                    onValueChange = { optQuality = (it / 5f).roundToInt() * 5 },
+                                    onValueChangeFinished = {
+                                        Settings.setOptQuality(context, optQuality)
+                                        if (autoCompress) launchBackfill()
+                                    },
+                                    valueRange = 60f..95f,
+                                    steps = 6
+                                )
+                            }
+                        },
+                        onClick = {}
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Vibration, contentDescription = null) },
@@ -413,6 +440,31 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                     DropdownMenuItem(
                         text = { Text("Effacer l'historique…") },
                         onClick = { menuOpen = false; confirmClear = true }
+                    )
+                }
+            }
+        }
+        // Bulle de progression de la compression en masse (barre + %)
+        compressProgress?.let { (done, total) ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 56.dp)
+                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        if (total > 0) "Compression… $done/$total (${done * 100 / total}%)" else "Compression…",
+                        color = Color(0xFF00E5FF),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { if (total > 0) done.toFloat() / total else 0f },
+                        modifier = Modifier.width(220.dp),
+                        color = Color(0xFF00E5FF),
+                        trackColor = Color(0x33FFFFFF)
                     )
                 }
             }
