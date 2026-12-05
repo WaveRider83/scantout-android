@@ -558,8 +558,9 @@ private fun fmtSize(f: File): String {
     return if (kb < 1024) "%.0f Ko".format(kb) else "%.1f Mo".format(kb / 1024.0)
 }
 
-fun loadRotatedBitmap(context: android.content.Context, file: java.io.File, maxDim: Int = 1600, rotation: Int? = null): android.graphics.Bitmap? {
-    val b = CapturesStore.decodeBitmap(CapturesStore.displayFile(context, file), maxDim) ?: return null
+fun loadRotatedBitmap(context: android.content.Context, file: java.io.File, maxDim: Int = 1600, rotation: Int? = null, forceOriginal: Boolean = false): android.graphics.Bitmap? {
+    val src = if (forceOriginal) file else CapturesStore.displayFile(context, file)
+    val b = CapturesStore.decodeBitmap(src, maxDim) ?: return null
     val rot = rotation ?: OcrSelectionStore.loadRotation(context, file.name)
     return if (rot % 360 == 0) b else rotateBitmapTop(b, rot.toFloat())
 }
@@ -2620,7 +2621,9 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    var bitmap by remember(file.absolutePath, OcrSelectionStore.loadRotation(context, file.name)) { mutableStateOf(loadRotatedBitmap(context, file)) }
+    var showOriginal by remember(file.absolutePath) { mutableStateOf(false) }
+    val hasOpt = remember(file.absolutePath) { CapturesStore.optFile(context, file).exists() }
+    var bitmap by remember(file.absolutePath, OcrSelectionStore.loadRotation(context, file.name), showOriginal) { mutableStateOf(loadRotatedBitmap(context, file, forceOriginal = showOriginal)) }
     val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
 
 
@@ -2866,6 +2869,11 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             TextButton(onClick = onBack) { Text("← Retour") }
             Spacer(Modifier.width(8.dp))
             Text(file.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, modifier = Modifier.weight(1f))
+            if (hasOpt) {
+                TextButton(onClick = { showOriginal = !showOriginal }) {
+                    Text(if (showOriginal) "ORIGINAL" else "q80", maxLines = 1)
+                }
+            }
             IconButton(onClick = {
                 OcrSelectionStore.saveText(context, file.name, editedText)
                 shareDetailDialog = true
