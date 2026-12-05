@@ -399,8 +399,9 @@ private fun shareCaptures(context: android.content.Context, files: List<File>, a
     val cacheDir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
     val uris = ArrayList(files.mapIndexed { i, f ->
         val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
+        val src = CapturesStore.displayFile(context, f)
         val dest = java.io.File(cacheDir, name)
-        val ok = runCatching { f.copyTo(dest, overwrite = true) }.isSuccess
+        val ok = runCatching { src.copyTo(dest, overwrite = true) }.isSuccess
         FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", if (ok) dest else f)
     })
     val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
