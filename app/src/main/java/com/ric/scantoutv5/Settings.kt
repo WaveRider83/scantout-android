@@ -23,6 +23,8 @@ object Settings {
     private const val KEY_AUTO_COMPRESS = "auto_compress"
     private const val KEY_OPT_QUALITY = "opt_quality"
     private const val KEY_OPT_BUILT_QUALITY = "opt_built_quality"
+    private const val KEY_SECOND_SHUTTER_X = "second_shutter_x"
+    private const val KEY_SECOND_SHUTTER_Y = "second_shutter_y"
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -131,6 +133,18 @@ object Settings {
 
     fun setBuiltOptQuality(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OPT_BUILT_QUALITY, value).apply()
+
+    /** Position du 2e déclencheur (fractions 0..1 de l'écran). Défaut : droite, au-dessus de la barre. */
+    fun secondShutterPos(context: Context): Pair<Float, Float> {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return (p.getFloat(KEY_SECOND_SHUTTER_X, 0.82f)) to (p.getFloat(KEY_SECOND_SHUTTER_Y, 0.62f))
+    }
+
+    fun setSecondShutterPos(context: Context, x: Float, y: Float) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat(KEY_SECOND_SHUTTER_X, x.coerceIn(0f, 1f))
+            .putFloat(KEY_SECOND_SHUTTER_Y, y.coerceIn(0f, 1f))
+            .apply()
 
     fun setOptQuality(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OPT_QUALITY, value.coerceIn(60, 85)).apply()
