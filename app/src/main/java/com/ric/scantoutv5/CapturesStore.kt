@@ -104,9 +104,7 @@ object CapturesStore {
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
 
-    // --- Compression auto (option) : dérivé JPEG q80 dans filesDir/scans_opt/, original conservé ---
-
-    private const val OPT_QUALITY = 80
+    // --- Compression auto (option) : dérivé JPEG dans filesDir/scans_opt/, original conservé ---
 
     fun optDir(context: Context): File =
         File(context.filesDir, "scans_opt").apply { mkdirs() }
@@ -130,7 +128,7 @@ object CapturesStore {
             val opt = optFile(context, file)
             val tmp = File(optDir(context), opt.name + ".tmp")
             java.io.FileOutputStream(tmp).use { out ->
-                if (!bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, OPT_QUALITY, out)) {
+                if (!bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, Settings.optQuality(context), out)) {
                     bmp.recycle(); tmp.delete(); return false
                 }
             }
@@ -149,15 +147,30 @@ object CapturesStore {
     }
 
     /** Génère les dérivés manquants pour tous les scans existants. À appeler hors thread UI. */
-    fun backfillCompressed(context: Context): Int {
+    fun backfillCompressed(context: Context, onProgress: ((done: Int, total: Int) -> Unit)? = null): Int {
+        // Migration : si les dérivés ont été générés avec une autre qualité (ou legacy), on les régénère tous.
+        val q = Settings.optQuality(context)
+        if (Settings.builtOptQuality(context) != q) {
+            clearOpt(context)
+            Settings.setBuiltOptQuality(context, q)
+        }
         var n = 0
-        for (f in list(context)) {
+        val targets = list(context).filter { f ->
             val opt = optFile(context, f)
-            if (!opt.exists() || opt.lastModified() < f.lastModified()) {
-                if (ensureCompressed(context, f)) n++
-            }
+            !opt.exists() || opt.lastModified() < f.lastModified()
+        }
+        val total = targets.size
+        onProgress?.invoke(0, total)
+        targets.forEachIndexed { i, f ->
+            if (ensureCompressed(context, f)) n++
+            onProgress?.invoke(i + 1, total)
         }
         return n
+    }
+
+    /** Supprime tous les dérivés (les originaux ne sont jamais touchés). */
+    fun clearOpt(context: Context) {
+        optDir(context).listFiles()?.forEach { it.delete() }
     }
 
     /** Supprime un scan et son dérivé éventuel. */
