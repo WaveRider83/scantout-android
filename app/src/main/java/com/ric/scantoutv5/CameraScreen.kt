@@ -406,16 +406,21 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.PhotoSizeSelectSmall, contentDescription = null) },
                         text = {
-                            Column {
-                                Text("Qualité compression : q$optQuality")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "q$optQuality",
+                                    modifier = Modifier.widthIn(min = 34.dp),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
                                 Slider(
-                                    value = optQuality.toFloat(),
+                                    value = optQuality.toFloat().coerceIn(60f, 85f),
                                     onValueChange = { optQuality = (it / 5f).roundToInt() * 5 },
                                     onValueChangeFinished = {
                                         if (optQuality != Settings.optQuality(context)) pendingOptQuality = optQuality
                                     },
-                                    valueRange = 60f..95f,
-                                    steps = 6
+                                    valueRange = 60f..85f,
+                                    steps = 4,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         },
