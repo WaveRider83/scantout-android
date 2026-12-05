@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.LocalFlorist
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.BurstMode
@@ -126,10 +127,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         val builder = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
-        if (focusMode == "infinity") {
+        if (focusMode == "macro") {
             Camera2Interop.Extender(builder)
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 0.0f)
+                .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 2.5f) // ~40 cm
         }
         builder.build()
     }
@@ -533,10 +534,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     val provider = future.get()
                     val previewBuilder = Preview.Builder()
                         .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
-                    if (focusMode == "infinity") {
+                    if (focusMode == "macro") {
                         Camera2Interop.Extender(previewBuilder)
                             .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                            .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 0.0f)
+                            .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 2.5f) // ~40 cm
                     }
                     val preview = previewBuilder.build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
@@ -598,6 +599,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(onClick = {
+                focusMode = if (focusMode == "spot") "macro" else "spot"
+                Settings.setFocusMode(context, focusMode)
+            }) {
+                Icon(Icons.Default.LocalFlorist, contentDescription = "Mode macro (focus fixe ~40 cm)",
+                    tint = if (focusMode == "macro") Color(0xFF00E5FF) else Color(0x55FFFFFF))
+            }
             if (focusMode == "spot") {
                 IconButton(onClick = {
                     tapFocusOn = !tapFocusOn
@@ -826,14 +834,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             val i = steps.indexOf(stabTimeoutMs)
                             stabTimeoutMs = steps[(i + 1) % steps.size]
                             Settings.setStabTimeoutMs(context, stabTimeoutMs)
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.CenterFocusStrong, contentDescription = null) },
-                        text = { Text(if (focusMode == "infinity") "Focus : infini (sans AF)" else "Focus : SPOT (tap)") },
-                        onClick = {
-                            focusMode = if (focusMode == "infinity") "spot" else "infinity"
-                            Settings.setFocusMode(context, focusMode)
                         }
                     )
                     DropdownMenuItem(

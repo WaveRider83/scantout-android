@@ -139,8 +139,10 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_BURST_COUNT, value.coerceIn(2, 8)).apply()
 
     // "infinity" = focus fixe infini (AF off) | "spot" = AF sur tap (AF ponctuel)
-    fun focusMode(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FOCUS_MODE, "infinity") ?: "infinity"
+    fun focusMode(context: Context): String {
+        val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FOCUS_MODE, "spot") ?: "spot"
+        return if (v == "infinity") "spot" else v // legacy: infinity -> spot (défaut AF+tap)
+    }
 
     fun setFocusMode(context: Context, value: String) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_FOCUS_MODE, value).apply()
