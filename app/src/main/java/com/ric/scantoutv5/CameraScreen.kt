@@ -127,6 +127,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     val backfillRunning = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     var optQuality by remember { mutableStateOf(Settings.optQuality(context)) }
     var pendingOptQuality by remember { mutableStateOf<Int?>(null) }
+    val optStats = remember(autoCompress, compressProgress == null, optQuality) { CapturesStore.optStats(context) }
     val launchBackfill: () -> Unit = {
       if (backfillRunning.compareAndSet(false, true)) {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -386,7 +387,16 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.PhotoSizeSelectSmall, contentDescription = null) },
-                        text = { Text(if (autoCompress) "Compression q$optQuality : ON" else "Compression : OFF") },
+                        text = {
+                            Column {
+                                Text(if (autoCompress) "Compression q$optQuality : ON" else "Compression : OFF")
+                                Text(
+                                    "${optStats.optCount}/${optStats.total} dérivés · ${optStats.origBytes / 1_000_000} Mo → ${optStats.optBytes / 1_000_000} Mo (-${optStats.gainPct} %)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
                         onClick = {
                             autoCompress = !autoCompress
                             Settings.setAutoCompress(context, autoCompress)

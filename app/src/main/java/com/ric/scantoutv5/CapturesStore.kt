@@ -111,6 +111,23 @@ object CapturesStore {
 
     fun optFile(context: Context, file: File): File = File(optDir(context), file.name)
 
+    data class OptStats(val total: Int, val optCount: Int, val origBytes: Long, val optBytes: Long) {
+        val gainPct: Int get() = if (origBytes > 0) ((1.0 - optBytes.toDouble() / origBytes) * 100).toInt() else 0
+    }
+
+    /** Statistiques originaux vs dérivés (scans_opt), pour affichage menu. */
+    fun optStats(context: Context): OptStats {
+        val orig = list(context)
+        val optDirF = optDir(context)
+        var optBytes = 0L
+        var optCount = 0
+        orig.forEach { f ->
+            val o = File(optDirF, f.name)
+            if (o.exists()) { optBytes += o.length(); optCount++ }
+        }
+        return OptStats(orig.size, optCount, orig.sumOf { it.length() }, optBytes)
+    }
+
     /** Fichier à utiliser pour l'affichage/OCR : dérivé compressé si l'option est active et le dérivé existe, sinon l'original. */
     fun displayFile(context: Context, file: File): File {
         if (!Settings.autoCompress(context)) return file
