@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.BurstMode
@@ -192,6 +193,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var holdingShutter by remember { mutableStateOf(false) }
     var burstStep by remember { mutableStateOf<Int?>(null) }
     var stabilizing by remember { mutableStateOf(false) }
+    var stabQuality by remember { mutableStateOf(0f) }
+    var showValidated by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var focusTick by remember { mutableStateOf(0) }
     var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
@@ -258,6 +261,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
         }
         lastCaptured = out
+        showValidated = true
     }
 
     // Prise de vue unique asynchrone (pour la rafale).
@@ -411,12 +415,21 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             return
         }
         stabilizing = true
+        stabQuality = 0f
         val stableAt = kotlinx.coroutines.CompletableDeferred<Unit>()
         var stableSince = 0L
+        var lastTier = 0
         val listener = object : SensorEventListener {
             override fun onSensorChanged(e: SensorEvent) {
                 val mag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
                 val now = System.currentTimeMillis()
+                val target = ((0.9f - mag) / 0.9f).coerceIn(0f, 1f)
+                if (kotlin.math.abs(target - stabQuality) > 0.05f) stabQuality = target
+                val tier = (target * 4f).toInt().coerceIn(0, 4)
+                if (tier > lastTier && tier >= 2) {
+                    if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    lastTier = tier
+                } else if (tier < lastTier) lastTier = tier
                 if (mag < 0.25f) {
                     if (stableSince == 0L) stableSince = now
                     if (now - stableSince >= 250L) stableAt.complete(Unit)
@@ -429,6 +442,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val stable = kotlinx.coroutines.withTimeoutOrNull(Settings.stabTimeoutMs(context)) { stableAt.await() } != null
             sm.unregisterListener(listener)
             stabilizing = false
+            stabQuality = 0f
             if (stable) {
                 if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 captureBestOfStable()
@@ -686,6 +700,21 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 if (holdingShutter) {
                     Box(Modifier.fillMaxSize().border(2.dp, Color(0xFF00E5FF).copy(alpha = 0.4f + 0.6f * holdProgress.value), CircleShape))
                 }
+                if (stabilizing) {
+                    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                        val c = if (stabQuality < 0.5f)
+                            androidx.compose.ui.graphics.lerp(Color(0xFFFF5252), Color(0xFFFFD54A), stabQuality / 0.5f)
+                        else
+                            androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (stabQuality - 0.5f) / 0.5f)
+                        drawArc(
+                            color = c,
+                            startAngle = -90f,
+                            sweepAngle = 360f * stabQuality,
+                            useCenter = false,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                        )
+                    }
+                }
                 Text(if (capturing) "…" else "●", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.headlineSmall)
             }
             Box {
@@ -936,7 +965,29 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         .background(Color(0xCC05070F)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("4", color = Color(0xFF00E5FF), fontSize = 9.sp, style = MaterialTheme.typography.labelSmall)
+                    Text("${Settings.burstCount(context)}", color = Color(0xFF00E5FF), fontSize = 9.sp, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+
+        // Capture validée (feedback bref)
+        LaunchedEffect(showValidated) { if (showValidated) { kotlinx.coroutines.delay(1200); showValidated = false } }
+        if (showValidated) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 140.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = "Capture validée", tint = Color(0xFF00E676), modifier = Modifier.size(28.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("VALIDÉE", color = Color(0xFF00E676), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -950,7 +1001,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
-                Text("STABILISATION…", color = Color(0xFFFFD54A), style = MaterialTheme.typography.labelLarge)
+                Text("STABILISATION… ${(stabQuality * 100).toInt()}%", color = Color(0xFFFFD54A), style = MaterialTheme.typography.labelLarge)
             }
         }
 
