@@ -177,7 +177,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val launchBackfill: () -> Unit = {
       if (backfillRunning.compareAndSet(false, true)) {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
-        Thread {
+        BackgroundWork.submit("backfill") {
             try {
                 val n = CapturesStore.backfillCompressed(context) { done, total ->
                     main.post { compressProgress = done to total }
@@ -188,7 +188,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             } finally {
                 main.post { compressProgress = null; backfillRunning.set(false) }
             }
-        }.start()
+        }
       }
     }
     val autoScope = rememberCoroutineScope()
@@ -244,10 +244,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         val pv = previewHolder.view
         if (pv != null) cropToPreviewView(out, pv.width, pv.height)
         if (Settings.autoCompress(context)) {
-            Thread { CapturesStore.ensureCompressed(context, out) }.start()
+            BackgroundWork.submit("compress") { CapturesStore.ensureCompressed(context, out) }
         }
         if (Settings.autoAnalyze(context)) {
             autoScope.launch {
+                val t0 = System.currentTimeMillis()
+                BackgroundWork.begin("ocr")
+                try {
                 kotlinx.coroutines.withContext(Dispatchers.Default) {
                     runCatching {
                         val bmp = loadRotatedBitmap(context, out, 1600) ?: return@runCatching
@@ -259,6 +262,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         }
                     }
                 }
+                } finally { BackgroundWork.end("ocr", System.currentTimeMillis() - t0) }
             }
         }
         val gid = GroupsStore.activeGroupId(context)
@@ -562,8 +566,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         )
         } // key(focusMode)
 
-        // Sélecteur de groupe (haut gauche)
-        Box(modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
+        // Sélecteur de groupe (haut gauche) + badge traitement de fond
+        Row(modifier = Modifier.align(Alignment.TopStart).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box {
             TextButton(
                 onClick = { groups = GroupsStore.list(context); groupMenuOpen = true },
                 colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF00E5FF)),
@@ -593,6 +598,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     onDismiss = { groupMenuOpen = false }
                 )
             }
+        }
+        Spacer(Modifier.size(8.dp))
+        BackgroundWorkBadge()
         }
 
         // (les réglages rafale/stabilisation sont dans le menu ⚙)

@@ -1339,7 +1339,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "GRID"))
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "LIST"))
     val detailState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "DETAIL"))
-    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { com.ric.scantoutv5.wo.OcrCapturesSync.sync(context) } } }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { BackgroundWork.run("ocr-sync") { runCatching { com.ric.scantoutv5.wo.OcrCapturesSync.sync(context) } } } }
     LaunchedEffect(viewMode) { Settings.setViewMode(context, viewMode.name) }
     LaunchedEffect(edgeScroll) {
         if (edgeScroll == 0) return@LaunchedEffect
@@ -1474,7 +1474,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         if (uri != null) {
             val f = CapturesStore.importFromUri(context, uri)
             if (f != null && Settings.autoCompress(context)) {
-                Thread { CapturesStore.ensureCompressed(context, f) }.start()
+                BackgroundWork.submit("import-compress") { CapturesStore.ensureCompressed(context, f) }
             }
             captures = CapturesStore.list(context)
             if (f != null) importPending = f
@@ -1639,6 +1639,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(modifier = Modifier.size(40.dp), onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+            BackgroundWorkBadge()
             if (selectionMode) {
                 Text("${checked.size + checkedGroups.size}", style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
             } else {

@@ -138,10 +138,13 @@ object CapturesStore {
     /** Génère (ou régénère) le dérivé compressé d'un scan. L'original n'est jamais modifié. EXIF date conservée, orientation normalisée. */
     fun ensureCompressed(context: Context, file: File): Boolean {
         return try {
+            val t0 = System.currentTimeMillis()
             val exif = androidx.exifinterface.media.ExifInterface(file.absolutePath)
             val dt = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL)
                 ?: exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME)
-            val bmp = decodeBitmap(file, 10000) ?: return false
+            val tDec = System.currentTimeMillis()
+            val bmp = decodeBitmap(file, 4096) ?: return false
+            val decodeMs = System.currentTimeMillis() - tDec
             val opt = optFile(context, file)
             val tmp = File(optDir(context), opt.name + ".tmp")
             java.io.FileOutputStream(tmp).use { out ->
@@ -157,6 +160,7 @@ object CapturesStore {
                 androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL.toString())
             if (!dt.isNullOrBlank()) outExif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL, dt)
             outExif.saveAttributes()
+            android.util.Log.i("ScantoutWork", "ensureCompressed ${file.name}: decode=${decodeMs}ms compress=${System.currentTimeMillis() - t0 - decodeMs}ms")
             true
         } catch (e: Exception) {
             false
