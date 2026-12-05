@@ -91,7 +91,7 @@ import kotlinx.coroutines.Dispatchers
 private const val HOLD_MS = 650L
 
 @Composable
-fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
+fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
     val context = LocalContext.current
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -598,7 +598,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                         .size(64.dp)
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                         .border(1.5.dp, Color(0xFF00E5FF), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                        .clickable { onOpenCaptures() }
+                        .clickable { onOpenCaptures(file.name) }
                 )
             }
         }
@@ -613,7 +613,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = onOpenCaptures) {
+            IconButton(onClick = { onOpenCaptures(null) }) {
                 Icon(Icons.Default.History, contentDescription = "Historique", tint = Color(0xFF00E5FF))
             }
             Box(
