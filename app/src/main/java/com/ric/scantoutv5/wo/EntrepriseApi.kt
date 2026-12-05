@@ -87,7 +87,7 @@ object EntrepriseApi {
             var results: org.json.JSONArray? = null
             Log.d("SearchAPI", "search(q='$q', cp=$cp) queries=$queries")
             for (attempt in queries) {
-                for (withCp in listOfNotNull(cp, null)) {
+                for (withCp in listOf(cp, null)) {
                     val url = "https://recherche-entreprises.api.gouv.fr/search?q=" +
                         URLEncoder.encode(attempt, "UTF-8") + "&per_page=5" +
                         (withCp?.let { "&code_postal=$it" } ?: "")
