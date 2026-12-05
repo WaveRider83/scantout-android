@@ -943,7 +943,8 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         val v: Map<String, String> = row.values
                         val name = listOfNotNull(v["f_2e4af831"], v["f_63bf46dd"]).firstOrNull { it.isNotBlank() }?.trim() ?: return@mapNotNull null
                         val addr = v["f_b3c15efd"].orEmpty()
-                        val tva = v["f_875f52c8"].orEmpty()
+                        val tva = v["f_875f52c8"].orEmpty().trim()
+                        if (tva.isBlank()) return@mapNotNull null // pas de ligne TVA vide suggérée depuis la base
                         val siren = v["f_siren"].orEmpty()
                         val siret = v["f_siret"].orEmpty()
                         var score = 0
@@ -1798,7 +1799,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         if (vatPickerOpen) {
             AlertDialog(
                 onDismissRequest = { vatPickerOpen = false },
-                title = { Text("Choisir l'entreprise") },
+                title = { Text("Rechercher une société") },
                 text = {
                     Column {
                         OutlinedTextField(
@@ -2039,7 +2040,10 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                if (showKey("client_nom")) Field("Nom du client", clientName, { clientName = it }, suggestions = sug("clientName", clientName), ocrChoices = (nameCandidates + ocrTokens).distinct(), baseChoices = sug("clientName", clientName))
+                if (showKey("client_nom")) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Field("Nom du client", clientName, { clientName = it }, modifier = Modifier.weight(1f), suggestions = sug("clientName", clientName), ocrChoices = (nameCandidates + ocrTokens).distinct(), baseChoices = sug("clientName", clientName))
+                    OutlinedButton(onClick = { openVatPicker() }) { Text("Chercher société") }
+                }
                 if (showKey("client_nom")) Spacer(Modifier.height(8.dp))
                 if (showKey("adresse")) Field("Adresse", address, { address = it }, singleLine = false, suggestions = sug("address", address), ocrChoices = ocrTokens, baseChoices = sug("address", address))
                 if (showKey("adresse")) Spacer(Modifier.height(8.dp))
