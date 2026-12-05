@@ -31,6 +31,7 @@ object Settings {
     private const val KEY_BURST_COUNT = "burst_count"
     private const val KEY_STAB_TIMEOUT = "stab_timeout_ms"
     private const val KEY_FOCUS_MODE = "focus_mode"
+    private const val KEY_FLASH = "flash_step"
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -127,7 +128,7 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_STAB_AUTO, value).apply()
 
     fun burstEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BURST, true)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BURST, false)
 
     fun setBurstEnabled(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BURST, value).apply()
@@ -146,6 +147,12 @@ object Settings {
 
     fun setFocusMode(context: Context, value: String) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_FOCUS_MODE, value).apply()
+
+    fun flashStep(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_FLASH, 2).coerceIn(0, 3)
+
+    fun setFlashStep(context: Context, value: Int) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_FLASH, value.coerceIn(0, 3)).apply()
 
     fun stabTimeoutMs(context: Context): Long =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_STAB_TIMEOUT, 2000L).coerceIn(500L, 5000L)
