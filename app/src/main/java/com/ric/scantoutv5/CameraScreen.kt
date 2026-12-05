@@ -573,7 +573,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             preview,
                             imageCapture
                         )
-                        if (Settings.flashStep(ctx) == 3) camera?.cameraControl?.enableTorch(true)
                     } catch (e: Exception) {
                         Toast.makeText(ctx, "Caméra indisponible: ${e.message}", Toast.LENGTH_LONG).show()
                     }
@@ -663,7 +662,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         IconButton(
             onClick = {
                 flashStep = (flashStep + 1) % 4
-                Settings.setFlashStep(context, flashStep)
+                // La torche n'est pas mémorisée : au prochain lancement on repart sur flash auto
+                Settings.setFlashStep(context, if (flashStep == 3) 2 else flashStep)
                 imageCapture.flashMode = when (flashStep) {
                     1 -> ImageCapture.FLASH_MODE_ON
                     2 -> ImageCapture.FLASH_MODE_AUTO

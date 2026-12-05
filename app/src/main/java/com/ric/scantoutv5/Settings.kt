@@ -148,11 +148,13 @@ object Settings {
     fun setFocusMode(context: Context, value: String) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_FOCUS_MODE, value).apply()
 
-    fun flashStep(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_FLASH, 2).coerceIn(0, 3)
+    fun flashStep(context: Context): Int {
+        val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_FLASH, 2).coerceIn(0, 3)
+        return if (v == 3) 2 else v // la torche n'est pas mémorisée : retour flash auto
+    }
 
     fun setFlashStep(context: Context, value: Int) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_FLASH, value.coerceIn(0, 3)).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_FLASH, (if (value == 3) 2 else value).coerceIn(0, 3)).apply()
 
     fun stabTimeoutMs(context: Context): Long =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_STAB_TIMEOUT, 2000L).coerceIn(500L, 5000L)
