@@ -124,18 +124,25 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     var autoAnalyze by remember { mutableStateOf(Settings.autoAnalyze(context)) }
     var autoCompress by remember { mutableStateOf(Settings.autoCompress(context)) }
     var compressProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    val backfillRunning = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     var optQuality by remember { mutableStateOf(Settings.optQuality(context)) }
+    var pendingOptQuality by remember { mutableStateOf<Int?>(null) }
     val launchBackfill: () -> Unit = {
+      if (backfillRunning.compareAndSet(false, true)) {
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         Thread {
-            val n = CapturesStore.backfillCompressed(context) { done, total ->
-                main.post { compressProgress = done to total }
-            }
-            main.post {
-                compressProgress = null
-                Toast.makeText(context, "Compression : $n scan(s) optimisé(s)", Toast.LENGTH_LONG).show()
+            try {
+                val n = CapturesStore.backfillCompressed(context) { done, total ->
+                    main.post { compressProgress = done to total }
+                }
+                main.post { Toast.makeText(context, "Compression : $n scan(s) optimisé(s)", Toast.LENGTH_LONG).show() }
+            } catch (e: Exception) {
+                main.post { Toast.makeText(context, "Échec compression : ${e.message}", Toast.LENGTH_LONG).show() }
+            } finally {
+                main.post { compressProgress = null; backfillRunning.set(false) }
             }
         }.start()
+      }
     }
     val autoScope = rememberCoroutineScope()
     var hapticsOn by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
@@ -395,8 +402,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                                     value = optQuality.toFloat(),
                                     onValueChange = { optQuality = (it / 5f).roundToInt() * 5 },
                                     onValueChangeFinished = {
-                                        Settings.setOptQuality(context, optQuality)
-                                        if (autoCompress) launchBackfill()
+                                        if (optQuality != Settings.optQuality(context)) pendingOptQuality = optQuality
                                     },
                                     valueRange = 60f..95f,
                                     steps = 6
@@ -469,6 +475,25 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                 }
             }
         }
+    }
+
+    if (pendingOptQuality != null) {
+        val target = pendingOptQuality!!
+        AlertDialog(
+            onDismissRequest = { optQuality = Settings.optQuality(context); pendingOptQuality = null },
+            title = { Text("Recalculer les dérivés ?") },
+            text = { Text("Passer les dérivés en q$target ? Tous les fichiers de scans_opt seront effacés puis régénérés (originaux conservés). Les annotations OCR ne sont pas perdues.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    Settings.setOptQuality(context, target)
+                    pendingOptQuality = null
+                    if (autoCompress) launchBackfill()
+                }) { Text("Recalculer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { optQuality = Settings.optQuality(context); pendingOptQuality = null }) { Text("Annuler") }
+            }
+        )
     }
 
     if (showAbout) {
