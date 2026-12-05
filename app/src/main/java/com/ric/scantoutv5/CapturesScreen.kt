@@ -48,6 +48,8 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoSizeSelectActual
+import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -2870,8 +2872,12 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             Spacer(Modifier.width(8.dp))
             Text(file.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, modifier = Modifier.weight(1f))
             if (hasOpt) {
-                TextButton(onClick = { showOriginal = !showOriginal }) {
-                    Text(if (showOriginal) "ORIGINAL" else "q80", maxLines = 1)
+                IconButton(onClick = { showOriginal = !showOriginal }) {
+                    Icon(
+                        if (showOriginal) Icons.Default.PhotoSizeSelectActual else Icons.Default.PhotoSizeSelectSmall,
+                        contentDescription = if (showOriginal) "Affichage original — toucher pour voir le dérivé q80" else "Affichage q80 compressé — toucher pour voir l'original",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
             IconButton(onClick = {
