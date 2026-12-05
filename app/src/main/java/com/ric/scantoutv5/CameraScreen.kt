@@ -41,6 +41,9 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.FlashAuto
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.MotionPhotosOn
+import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.History
@@ -190,6 +193,9 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     var stabilizing by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var focusTick by remember { mutableStateOf(0) }
+    var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
+    var stabAutoOn by remember { mutableStateOf(Settings.stabAuto(context)) }
+    var burstOn by remember { mutableStateOf(Settings.burstEnabled(context)) }
     val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(holdingShutter) {
         if (holdingShutter) {
@@ -340,9 +346,28 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
     // Hybride : attente d'une fenêtre stable (gyro) -> tir unique ; sinon repli sur la rafale.
     fun stableCaptureOrBurst() {
         if (capturing) return
+        val stab = Settings.stabAuto(context)
+        val burst = Settings.burstEnabled(context)
+        if (!stab && !burst) {
+            capturing = true
+            autoScope.launch {
+                val shot = takePhotoOnce()
+                capturing = false
+                if (shot != null) processCaptured(shot) else Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        if (!stab) { burstCapture(); return }
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-        if (sm == null || gyro == null) { burstCapture(); return }
+        if (sm == null || gyro == null) {
+            if (burst) burstCapture()
+            else {
+                capturing = true
+                autoScope.launch { val f = takePhotoOnce(); capturing = false; if (f != null) processCaptured(f) }
+            }
+            return
+        }
         stabilizing = true
         val stableAt = kotlinx.coroutines.CompletableDeferred<Unit>()
         var stableSince = 0L
@@ -370,8 +395,14 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                     if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     processCaptured(f)
                 } else Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
-            } else {
+            } else if (Settings.burstEnabled(context)) {
                 burstCapture()
+            } else {
+                capturing = true
+                val f = takePhotoOnce()
+                capturing = false
+                Toast.makeText(context, "Pas stabilisé — cliché quand même", Toast.LENGTH_SHORT).show()
+                if (f != null) processCaptured(f)
             }
         }
     }
@@ -383,19 +414,21 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
             .onGloballyPositioned { rootSize = it.size }
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                    if (down.isConsumed) return@awaitEachGesture
                     val downTime = System.currentTimeMillis()
                     var totalPan = Offset.Zero
                     var last = down.position
                     var prevSpread = 0f
                     var pinching = false
                     while (true) {
-                        val ev = awaitPointerEvent()
+                        val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                        if (ev.changes.all { it.isConsumed }) break  // un enfant (boutons/vignette…) gère
                         val pressed = ev.changes.filter { it.pressed }
                         if (pressed.isEmpty()) {
                             if (!pinching && totalPan.getDistance() < viewConfiguration.touchSlop &&
                                 System.currentTimeMillis() - downTime < 300) {
-                                focusAtPoint(down.position)
+                                if (Settings.tapFocus(context)) focusAtPoint(down.position)
                             }
                             break
                         }
@@ -417,7 +450,6 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                             val ch = pressed[0]
                             totalPan += ch.position - last
                             last = ch.position
-                            ch.consume()
                         }
                     }
                 }
@@ -487,7 +519,35 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
             }
         }
 
-        // Flash (haut droite, sous la status bar)
+        // Toggles focus / stab auto / rafale (haut droite)
+        Row(
+            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = {
+                tapFocusOn = !tapFocusOn
+                Settings.setTapFocus(context, tapFocusOn)
+            }) {
+                Icon(Icons.Default.CenterFocusStrong, contentDescription = "Mise au point tactile",
+                    tint = if (tapFocusOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+            }
+            IconButton(onClick = {
+                stabAutoOn = !stabAutoOn
+                Settings.setStabAuto(context, stabAutoOn)
+            }) {
+                Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
+                    tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+            }
+            IconButton(onClick = {
+                burstOn = !burstOn
+                Settings.setBurstEnabled(context, burstOn)
+            }) {
+                Icon(Icons.Default.BurstMode, contentDescription = "Rafale au maintien",
+                    tint = if (burstOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+            }
+        }
+
+        // Flash (haut droite, sous les toggles)
         IconButton(
             onClick = {
                 flashMode = when (flashMode) {
@@ -499,7 +559,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
             },
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(8.dp)
+                .padding(top = 56.dp, end = 8.dp)
         ) {
             Icon(
                 when (flashMode) {
