@@ -386,7 +386,7 @@ fun CameraScreen(onOpenCaptures: () -> Unit, onOpenBase: () -> Unit = {}, onOpen
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.PhotoSizeSelectSmall, contentDescription = null) },
-                        text = { Text(if (autoCompress) "Compression auto (dérivé q$optQuality, original conservé) : ON" else "Compression auto : OFF") },
+                        text = { Text(if (autoCompress) "Compression q$optQuality : ON" else "Compression : OFF") },
                         onClick = {
                             autoCompress = !autoCompress
                             Settings.setAutoCompress(context, autoCompress)
