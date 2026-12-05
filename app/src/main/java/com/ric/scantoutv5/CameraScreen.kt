@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
+import androidx.camera.camera2.interop.Camera2Interop
+import android.hardware.camera2.CaptureRequest
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -90,6 +92,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 
 private const val HOLD_MS = 650L
+private const val FIXED_FOCUS_INFINITY = true
 
 @Composable
 fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
@@ -120,10 +123,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
 
     val imageCapture = remember {
-        ImageCapture.Builder()
+        val builder = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
-            .build()
+        Camera2Interop.Extender(builder)
+            .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+            .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 0.0f)
+        builder.build()
     }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var zoomRatio by remember { mutableStateOf(1f) }
@@ -252,12 +258,18 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
             }
         }
-        activeGroupId?.let { gid ->
+        val gid = GroupsStore.activeGroupId(context)
+        if (gid != activeGroupId) activeGroupId = gid
+        if (gid != null) {
             GroupsStore.addPage(context, gid, out.name)
             ContextCompat.getMainExecutor(context).execute {
                 groups = GroupsStore.list(context)
                 val gname = groups.firstOrNull { it.id == gid }?.name ?: "groupe"
                 Toast.makeText(context, "Ajoutée à « $gname »", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            ContextCompat.getMainExecutor(context).execute {
+                Toast.makeText(context, "Capture hors groupe (aucun groupe actif)", Toast.LENGTH_SHORT).show()
             }
         }
         lastCaptured = out
@@ -479,7 +491,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         if (pressed.isEmpty()) {
                             if (!pinching && totalPan.getDistance() < viewConfiguration.touchSlop &&
                                 System.currentTimeMillis() - downTime < 300) {
-                                if (Settings.tapFocus(context)) focusAtPoint(down.position)
+                                if (Settings.tapFocus(context) && !FIXED_FOCUS_INFINITY) focusAtPoint(down.position)
                             }
                             break
                         }
@@ -516,9 +528,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 val future = ProcessCameraProvider.getInstance(ctx)
                 future.addListener({
                     val provider = future.get()
-                    val preview = Preview.Builder()
+                    val previewBuilder = Preview.Builder()
                         .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
-                        .build().also {
+                    Camera2Interop.Extender(previewBuilder)
+                        .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                        .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 0.0f)
+                    val preview = previewBuilder.build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
                     try {
@@ -577,12 +592,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = {
-                tapFocusOn = !tapFocusOn
-                Settings.setTapFocus(context, tapFocusOn)
-            }) {
-                Icon(Icons.Default.CenterFocusStrong, contentDescription = "Mise au point tactile",
-                    tint = if (tapFocusOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+            if (!FIXED_FOCUS_INFINITY) {
+                IconButton(onClick = {
+                    tapFocusOn = !tapFocusOn
+                    Settings.setTapFocus(context, tapFocusOn)
+                }) {
+                    Icon(Icons.Default.CenterFocusStrong, contentDescription = "Mise au point tactile",
+                        tint = if (tapFocusOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+                }
             }
             IconButton(onClick = {
                 stabAutoOn = !stabAutoOn
