@@ -280,6 +280,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
 
     // Prise de vue unique asynchrone (pour la rafale).
+    var lastCaptureError: String? = null
     suspend fun takePhotoOnce(): File? = suspendCancellableCoroutine { cont ->
         (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
             imageCapture.targetRotation = it
@@ -294,6 +295,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
                 override fun onError(exc: ImageCaptureException) {
                     out.delete()
+                    lastCaptureError = "${exc.imageCaptureError}: ${exc.message}"
+                    android.util.Log.w("ScantoutCam", "capture échouée", exc)
                     if (cont.isActive) cont.resume(null)
                 }
             }
@@ -337,11 +340,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val shots = mutableListOf<File>()
             repeat(3) { i ->
                 takePhotoOnce()?.let { shots.add(it) }
-                if (i < 2) kotlinx.coroutines.delay(140)
+                if (i < 2) kotlinx.coroutines.delay(250)
             }
             if (shots.isEmpty()) {
                 capturing = false
-                Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""), Toast.LENGTH_LONG).show()
                 return@launch
             }
             var scored = kotlinx.coroutines.withContext(Dispatchers.Default) {
