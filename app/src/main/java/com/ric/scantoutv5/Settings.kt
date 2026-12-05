@@ -121,9 +121,9 @@ object Settings {
     fun setAutoCompress(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_AUTO_COMPRESS, value).apply()
 
-    /** Qualité JPEG des dérivés compressés (60–95, pas de 5). Défaut 70. */
+    /** Qualité JPEG des dérivés compressés (60–95, pas de 5). Défaut 75 (reco OCR étendue t_115279ee). */
     fun optQuality(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_OPT_QUALITY, 70)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_OPT_QUALITY, 75)
 
     /** Qualité utilisée pour générer le scans_opt courant (-1 = inconnue/legacy). */
     fun builtOptQuality(context: Context): Int =
