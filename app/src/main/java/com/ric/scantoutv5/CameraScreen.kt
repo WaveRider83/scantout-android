@@ -310,6 +310,44 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
     }
 
+    // Stab assistée OCR : 3 clichés, top-2 par netteté, départage par richesse OCR (chars + bonus code-barres)
+    fun captureBestOfStable() {
+        if (capturing) return
+        capturing = true
+        autoScope.launch {
+            val shots = mutableListOf<File>()
+            repeat(3) { i ->
+                takePhotoOnce()?.let { shots.add(it) }
+                if (i < 2) kotlinx.coroutines.delay(140)
+            }
+            if (shots.isEmpty()) {
+                capturing = false
+                Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            var scored = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                shots.map { f -> f to (CapturesStore.decodeBitmap(f, 512)?.let { b -> BlurDetector.varianceCentered(b) } ?: -1.0) }
+            }
+            var best = scored.maxByOrNull { it.second }!!.first
+            val top2 = scored.sortedByDescending { it.second }.take(2).map { it.first }
+            if (top2.size == 2) {
+                suspend fun ocrScore(f: File): Int {
+                    return try {
+                        val bmp = loadRotatedBitmap(context, f, 1600) ?: return 0
+                        val zones = kotlinx.coroutines.withContext(Dispatchers.Main) { OcrEngine.recognize(bmp, withBarcodes = true) }
+                        zones.sumOf { it.text.length } + 200 * zones.count { it.isBarcode }
+                    } catch (e: Exception) { 0 }
+                }
+                val s1 = ocrScore(top2[0])
+                val s2 = ocrScore(top2[1])
+                if (s2 > s1) best = top2[1]
+            }
+            shots.filter { it != best }.forEach { it.delete() }
+            processCaptured(best)
+            capturing = false
+        }
+    }
+
     fun focusAtPoint(pos: Offset) {
         val cam = camera ?: return
         val view = previewHolder.view ?: return
@@ -392,13 +430,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             sm.unregisterListener(listener)
             stabilizing = false
             if (stable) {
-                capturing = true
-                val f = takePhotoOnce()
-                capturing = false
-                if (f != null) {
-                    if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    processCaptured(f)
-                } else Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                captureBestOfStable()
             } else if (Settings.burstEnabled(context)) {
                 burstCapture()
             } else {
