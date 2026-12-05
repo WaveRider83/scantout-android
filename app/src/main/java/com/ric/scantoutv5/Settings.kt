@@ -21,6 +21,8 @@ object Settings {
     private const val KEY_HAPTICS = "haptics_enabled"
     private const val KEY_ONEDRIVE_URI = "onedrive_tree_uri"
     private const val KEY_AUTO_COMPRESS = "auto_compress"
+    private const val KEY_OPT_QUALITY = "opt_quality"
+    private const val KEY_OPT_BUILT_QUALITY = "opt_built_quality"
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -118,6 +120,20 @@ object Settings {
 
     fun setAutoCompress(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_AUTO_COMPRESS, value).apply()
+
+    /** Qualité JPEG des dérivés compressés (60–95, pas de 5). Défaut 70. */
+    fun optQuality(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_OPT_QUALITY, 70)
+
+    /** Qualité utilisée pour générer le scans_opt courant (-1 = inconnue/legacy). */
+    fun builtOptQuality(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_OPT_BUILT_QUALITY, -1)
+
+    fun setBuiltOptQuality(context: Context, value: Int) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OPT_BUILT_QUALITY, value).apply()
+
+    fun setOptQuality(context: Context, value: Int) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OPT_QUALITY, value.coerceIn(60, 95)).apply()
 
     fun autoAnalyze(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_ANALYZE, false)
