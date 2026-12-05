@@ -132,12 +132,18 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                 .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 2.5f) // ~40 cm
         }
-        builder.build()
+        builder.build().apply {
+            flashMode = when (Settings.flashStep(context)) {
+                1 -> ImageCapture.FLASH_MODE_ON
+                2 -> ImageCapture.FLASH_MODE_AUTO
+                else -> ImageCapture.FLASH_MODE_OFF
+            }
+        }
     }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var zoomRatio by remember { mutableStateOf(1f) }
 
-    var flashStep by remember { mutableStateOf(0) } // 0=off 1=on 2=auto 3=torche
+    var flashStep by remember { mutableStateOf(Settings.flashStep(context)) } // 0=off 1=on 2=auto 3=torche
     var menuOpen by remember { mutableStateOf(false) }
     var activeGroupId by remember { mutableStateOf(GroupsStore.activeGroupId(context)) }
     var groupMenuOpen by remember { mutableStateOf(false) }
@@ -414,6 +420,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Hybride : attente d'une fenêtre stable (gyro) -> tir unique ; sinon repli sur la rafale.
     fun stableCaptureOrBurst() {
         if (capturing) return
+        // Flash actif (on/auto) : un seul cliché, pas de rafale ni de best-of-3
+        if (flashStep == 1 || flashStep == 2) {
+            capturing = true
+            autoScope.launch {
+                val f = takePhotoOnce()
+                capturing = false
+                if (f != null) processCaptured(f) else Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         val stab = Settings.stabAuto(context)
         val burst = Settings.burstEnabled(context)
         if (!stab && !burst) {
@@ -557,6 +573,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             preview,
                             imageCapture
                         )
+                        if (Settings.flashStep(ctx) == 3) camera?.cameraControl?.enableTorch(true)
                     } catch (e: Exception) {
                         Toast.makeText(ctx, "Caméra indisponible: ${e.message}", Toast.LENGTH_LONG).show()
                     }
@@ -646,6 +663,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         IconButton(
             onClick = {
                 flashStep = (flashStep + 1) % 4
+                Settings.setFlashStep(context, flashStep)
                 imageCapture.flashMode = when (flashStep) {
                     1 -> ImageCapture.FLASH_MODE_ON
                     2 -> ImageCapture.FLASH_MODE_AUTO
