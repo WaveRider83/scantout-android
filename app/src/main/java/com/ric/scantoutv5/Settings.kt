@@ -28,7 +28,6 @@ object Settings {
     private const val KEY_TAP_FOCUS = "tap_focus"
     private const val KEY_STAB_AUTO = "stab_auto"
     private const val KEY_STAB_SHOTS = "stab_shots"
-    private const val KEY_STAB_DEBUG = "stab_debug"
     private const val KEY_FOCUS_MODE = "focus_mode"
     private const val KEY_FLASH = "flash_step"
     private const val KEY_PDF_LAYOUT = "pdf_layout"
@@ -145,12 +144,6 @@ object Settings {
 
     fun setFlashStep(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_FLASH, (if (value == 3) 2 else value).coerceIn(0, 3)).apply()
-
-    fun stabDebug(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_STAB_DEBUG, false)
-
-    fun setStabDebug(context: Context, value: Boolean) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_STAB_DEBUG, value).apply()
 
     fun stabShots(context: Context): Int =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_STAB_SHOTS, 1).coerceIn(1, 2)

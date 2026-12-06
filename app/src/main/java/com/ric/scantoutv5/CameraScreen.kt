@@ -209,8 +209,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var secondShutterPos by remember { mutableStateOf(Settings.secondShutterPos(context)) }
     var holdingShutter by remember { mutableStateOf(false) }
     var stabStep by remember { mutableStateOf<Int?>(null) }
-    var stabDebugOn by remember { mutableStateOf(Settings.stabDebug(context)) }
-    var stabDebugInfo by remember { mutableStateOf<String?>(null) }
     var stabilizing by remember { mutableStateOf(false) }
     var stabQuality by remember { mutableStateOf(0f) }
     var showValidated by remember { mutableStateOf(false) }
@@ -394,13 +392,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 if (i < total - 1) kotlinx.coroutines.delay(150)
             }
             stabStep = null
-            if (Settings.stabDebug(context) && shots.isNotEmpty()) {
-                val bi = scores.indices.maxByOrNull { scores[it] } ?: 0
-                val spread = (scores.maxOrNull() ?: 0.0) - (scores.minOrNull() ?: 0.0)
-                stabDebugInfo = "stab ${shots.size}p: " + scores.mapIndexed { i, sc -> "#${i + 1} %.3f (${times.getOrElse(i) { 0 }}ms)".format(sc) }.joinToString(" · ") +
-                    " → retenu #${bi + 1} · écart %.3f".format(spread)
-                android.util.Log.d("StabDebug", stabDebugInfo!!)
-            }
             if (shots.isEmpty()) {
                 Toast.makeText(context, "Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""), Toast.LENGTH_LONG).show()
                 return
@@ -511,10 +502,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
         }
         stabJobRef.set(job)
-    }
-
-    LaunchedEffect(stabDebugInfo) {
-        if (stabDebugInfo != null) { kotlinx.coroutines.delay(8000); stabDebugInfo = null }
     }
 
     // Torche : extinction après 30 s sans toucher l'écran
@@ -875,15 +862,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Science, contentDescription = null) },
-                        text = { Text(if (stabDebugOn) "Debug stab : ON" else "Debug stab : OFF") },
-                        onClick = {
-                            stabDebugOn = !stabDebugOn
-                            Settings.setStabDebug(context, stabDebugOn)
-                            menuOpen = false
-                        }
-                    )
-                    DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
                         text = { Text(if (barcodesOn) "QR / codes-barres : ON" else "QR / codes-barres : OFF (forcé par SN↔code-barres)") },
                         onClick = {
@@ -1155,20 +1133,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
                 Text("STABILISATION… ${(stabQuality * 100).toInt()}%", color = Color(0xFFFFD54A), style = MaterialTheme.typography.labelLarge)
-            }
-        }
-
-        // Debug stab : scores par cliché (8 s)
-        stabDebugInfo?.let { info ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 92.dp)
-                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                    .clickable { stabDebugInfo = null }
-            ) {
-                Text(info, color = Color(0xFF80DEEA), style = MaterialTheme.typography.labelSmall)
             }
         }
 
