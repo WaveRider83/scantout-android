@@ -13,6 +13,7 @@ import org.opencv.core.MatOfPoint
 import org.opencv.core.Core
 import org.opencv.core.MatOfDouble
 import org.opencv.core.MatOfPoint2f
+import org.opencv.core.Rect
 import org.opencv.core.Size
 import org.opencv.imgproc.CLAHE
 import org.opencv.imgproc.Imgproc
@@ -156,16 +157,32 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             // Mêmes candidats dans le repère écran, pour le hit-test du tap.
             lastCands = candidates.map { it.first to DocGeometry.rotateToUpright(it.first, rotationDeg, srcW, srcH).first }
 
-            // Sélection auto d'objet (double tap) : ancre le candidat sous le doigt ; sinon pose le 1er coin manuel.
+            // Sélection auto d'objet (double tap) : ancre le plus petit candidat sous le doigt ; à
+            // défaut, re-détection ciblée autour du doigt (ROI, seuils abaissés) — sinon toast.
             pendingAutoSelect?.let { req ->
                 pendingAutoSelect = null
                 val uprightW = if (rotationDeg == 90 || rotationDeg == 270) srcH else srcW
                 val uprightH = if (rotationDeg == 90 || rotationDeg == 270) srcW else srcH
                 val p = DocGeometry.unmapFromView(Pt(req[0], req[1]), uprightW, uprightH, req[2], req[3])
-                val hit = if (p != null) lastCands.firstOrNull { DocGeometry.pointInPolygon(p, it.second) } else null
+                var hit: List<Pt>? = null          // repère CAPTEUR (celui de manualPts)
+                var source = "none"
+                if (p != null) {
+                    // a) parmi les quads DÉJÀ détectés : le plus petit qui contient le doigt.
+                    hit = lastCands
+                        .filter { DocGeometry.pointInPolygon(p, it.second) }
+                        .minByOrNull { DocGeometry.polygonArea(it.first) }
+                        ?.first
+                    if (hit != null) source = "cands" else {
+                        // b) sinon re-détection locale autour du doigt, sur la trame brute.
+                        val pRaw = DocGeometry.unrotateToRaw(p, rotationDeg, srcW, srcH)
+                        hit = detectQuadNear(src, pRaw)
+                        if (hit != null) source = "roi"
+                    }
+                }
+                Log.d(TAG, "double tap upright=$p → ${if (hit != null) "ancré ($source)" else "aucun contour"}")
                 if (hit != null) {
                     manualPts.clear()
-                    for (q in hit.first) manualPts.add(Pt(q.x, q.y))
+                    for (q in hit) manualPts.add(Pt(q.x, q.y))
                     manualLost = IntArray(4); manualLockedAt = 0L
                     manualPrev?.release(); manualPrev = null
                     AppToast.post("Contour ancré automatiquement — double tap pour effacer")
@@ -296,15 +313,23 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
      * = aire × rectangularité.
      *
      * Un contour n'est retenu que si la forme ressemble vraiment à un document :
-     * - tous les angles intérieurs restent à ±[MAX_ANGLE_DEV_DEG] de 90°,
-     * - l'aire du quad couvre au moins [MIN_RECTANGULARITY] de celle de son minAreaRect.
+     * - tous les angles intérieurs restent à ±[angleDevDeg] de 90°,
+     * - l'aire du quad couvre au moins [minRect] de celle de son minAreaRect.
      * Le score sert ensuite à départager les candidats (le plus grand ne gagne plus à lui seul).
+     *
+     * Les seuils sont paramétrés pour la re-détection ciblée (crop ROI, seuils abaissés) ; les
+     * valeurs par défaut sont celles de la détection plein cadre.
      */
-    private fun quadCandidatesIn(bin: Mat, src: Mat, hier: Mat): List<Pair<List<Pt>, Double>> {
+    private fun quadCandidatesIn(
+        bin: Mat, src: Mat, hier: Mat,
+        minAreaRatio: Double = MIN_AREA_RATIO,
+        angleDevDeg: Float = MAX_ANGLE_DEV_DEG,
+        minRect: Float = MIN_RECTANGULARITY
+    ): List<Pair<List<Pt>, Double>> {
         val out = ArrayList<Pair<List<Pt>, Double>>()
         val contours = ArrayList<MatOfPoint>()
         Imgproc.findContours(bin, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-        val minArea = src.cols().toDouble() * src.rows() * MIN_AREA_RATIO
+        val minArea = src.cols().toDouble() * src.rows() * minAreaRatio
         for (contour in contours) {
             try {
                 val area = Imgproc.contourArea(contour)
@@ -323,9 +348,9 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                             if (approx.total() != 4L) continue
                             val pts = approx.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
                             if (!DocGeometry.isConvexQuad(pts)) continue
-                            if (!DocGeometry.isRectangleLike(pts, MAX_ANGLE_DEV_DEG)) continue
+                            if (!DocGeometry.isRectangleLike(pts, angleDevDeg)) continue
                             val rectangularity = (DocGeometry.polygonArea(pts) / rectArea.toFloat()).coerceIn(0f, 1f)
-                            if (rectangularity < MIN_RECTANGULARITY) continue
+                            if (rectangularity < minRect) continue
                             kept = pts to (area * rectangularity)
                             break
                         } finally {
@@ -459,6 +484,84 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         seenStreak = LOCK_FRAMES
         lockFailures = 0
         lockedAt = now
+    }
+
+    /**
+     * Re-détection CIBLÉE autour d'un point (repère capteur, celui de la trame brute) : crop carré
+     * de [ROI_SIDE_RATIO] × min(largeur, hauteur) centré sur le point, seuils abaissés (Canny
+     * [CANNY_LOW_ROI]/[CANNY_HIGH_ROI], aire 3 %, angles ±45°, rectangularité 0.5) pour retrouver
+     * un document que la détection plein cadre rate (fond faiblement contrasté, objet partiel).
+     *
+     * Sélection : le plus PETIT quad contenant le point ; à défaut son centroïde le plus proche
+     * (≤ [ROI_CENTROID_RADIUS_RATIO] × côté du crop). Retourne les 4 coins en repère CAPTEUR.
+     */
+    private fun detectQuadNear(src: Mat, p: Pt): List<Pt>? {
+        if (src.empty()) return null
+        val w = src.cols()
+        val h = src.rows()
+        val side = (ROI_SIDE_RATIO * minOf(w, h)).toInt()
+        if (side < ROI_MIN_SIDE_PX || side > minOf(w, h)) return null
+        val x0 = (p.x - side / 2f).toInt().coerceIn(0, w - side)
+        val y0 = (p.y - side / 2f).toInt().coerceIn(0, h - side)
+        val roi = Mat(src, Rect(x0, y0, side, side))
+        val enhR = Mat()
+        val blurR = Mat()
+        val binR = Mat()
+        val hierR = Mat()
+        try {
+            val c = clahe
+            if (c != null) c.apply(roi, enhR) else roi.copyTo(enhR)
+            Imgproc.bilateralFilter(enhR, blurR, BILATERAL_D, BILATERAL_SIGMA, BILATERAL_SIGMA)
+            Imgproc.Canny(blurR, binR, CANNY_LOW_ROI, CANNY_HIGH_ROI)
+            val core = kernel ?: return null
+            Imgproc.morphologyEx(binR, binR, Imgproc.MORPH_CLOSE, core)
+            var local = quadCandidatesIn(
+                binR, roi, hierR,
+                ROI_MIN_AREA_RATIO.toDouble(), ROI_MAX_ANGLE_DEV_DEG, ROI_MIN_RECTANGULARITY
+            )
+            // Voie seuillage adaptatif : même repli que la détection plein cadre (papier sombre/ombre).
+            if (local.isEmpty()) {
+                val bwR = Mat()
+                try {
+                    for (type in intArrayOf(Imgproc.THRESH_BINARY, Imgproc.THRESH_BINARY_INV)) {
+                        Imgproc.adaptiveThreshold(
+                            blurR, bwR, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type,
+                            ROI_ADAPTIVE_BLOCK, ADAPTIVE_C
+                        )
+                        Imgproc.morphologyEx(bwR, bwR, Imgproc.MORPH_CLOSE, core)
+                        local = quadCandidatesIn(
+                            bwR, roi, hierR,
+                            ROI_MIN_AREA_RATIO.toDouble(), ROI_MAX_ANGLE_DEV_DEG, ROI_MIN_RECTANGULARITY
+                        )
+                        if (local.isNotEmpty()) break
+                    }
+                } finally {
+                    bwR.release()
+                }
+            }
+            if (local.isEmpty()) return null
+            val here = Pt(p.x - x0, p.y - y0)   // repère du crop
+            val containing = local
+                .filter { DocGeometry.pointInPolygon(here, it.first) }
+                .minByOrNull { DocGeometry.polygonArea(it.first) }
+            val chosen = containing ?: run {
+                val nearest = local.minByOrNull { centroidDist(it.first, here) } ?: return null
+                if (centroidDist(nearest.first, here) <= ROI_CENTROID_RADIUS_RATIO * side) nearest else null
+            } ?: return null
+            return chosen.first.map { Pt(it.x + x0, it.y + y0) }
+        } finally {
+            roi.release(); enhR.release(); blurR.release(); binR.release(); hierR.release()
+        }
+    }
+
+    /** Distance du centroïde du quad à un point (repère commun). */
+    private fun centroidDist(pts: List<Pt>, p: Pt): Float {
+        if (pts.isEmpty()) return Float.MAX_VALUE
+        var cx = 0f
+        var cy = 0f
+        for (q in pts) { cx += q.x; cy += q.y }
+        val n = pts.size.toFloat()
+        return dist(Pt(cx / n, cy / n), p)
     }
 
     /**
@@ -705,5 +808,16 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         private const val APPROX_EPS = 0.03
         private const val APPROX_MAX_ANGLE_DEV = 42f
         private const val APPROX_TRI_FILL = 0.45f
+        // Re-détection ciblée du double tap : crop carré 60 % du petit côté de la trame, seuils
+        // abaissés (piste du doigt, document que la détection plein cadre rate).
+        private const val ROI_SIDE_RATIO = 0.6f
+        private const val ROI_CENTROID_RADIUS_RATIO = 0.6f
+        private const val ROI_MIN_SIDE_PX = 64
+        private const val CANNY_LOW_ROI = 25.0
+        private const val CANNY_HIGH_ROI = 85.0
+        private const val ROI_MIN_AREA_RATIO = 0.03f
+        private const val ROI_MAX_ANGLE_DEV_DEG = 45f
+        private const val ROI_MIN_RECTANGULARITY = 0.5f
+        private const val ROI_ADAPTIVE_BLOCK = 31
     }
 }

@@ -109,6 +109,21 @@ class DocDetectGeometryTest {
     }
 
     @Test
+    fun unrotateToRaw_inverseExactDeRotateToUpright_pourLesQuatreRotations() {
+        val srcW = 640
+        val srcH = 360
+        val raws = listOf(Pt(10f, 20f), Pt(320f, 180f), Pt(639f, 359f), Pt(0f, 359f))
+        for (rot in intArrayOf(0, 90, 180, 270)) {
+            for (raw in raws) {
+                val (upright, _) = DocGeometry.rotateToUpright(listOf(raw), rot, srcW, srcH)
+                val back = DocGeometry.unrotateToRaw(upright.first(), rot, srcW, srcH)
+                assertEquals("rot=$rot x", raw.x, back.x, 0.01f)
+                assertEquals("rot=$rot y", raw.y, back.y, 0.01f)
+            }
+        }
+    }
+
+    @Test
     fun mapToView_fillCenterSansDistorsion() {
         // Analyse 640x360 (16:9) dans une vue 1080x2400 : échelle = 2400/360, décalage horizontal négatif (crop).
         val quad = rect(640f, 360f, 320f, 180f)
