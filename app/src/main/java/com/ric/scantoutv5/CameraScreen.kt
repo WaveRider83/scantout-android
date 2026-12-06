@@ -1739,19 +1739,49 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>) {
     if (!enabled) return
     val frame = frameState.value ?: return
+    // coins magnétiques : positions affichées lissées vers la cible (lerp 0.3/frame) → effet « aimanté »
+    val shown = remember { mutableStateOf<List<androidx.compose.ui.geometry.Offset>?>(null) }
     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
         val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, size.width, size.height)
-        if (mapped.size == 4) {
-            val path = androidx.compose.ui.graphics.Path().apply {
-                moveTo(mapped[0].x, mapped[0].y)
-                for (i in 1 until mapped.size) lineTo(mapped[i].x, mapped[i].y)
-                close()
+            .map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
+        if (mapped.size != 4) return@Canvas
+        val col = if (frame.aligned) Color(0xFF00E676) else Color(0xFF00E5FF)
+        // interpolation magnétique (persistante entre frames via remember)
+        val cur = shown.value
+        val next = if (cur == null) mapped else cur.mapIndexed { i, p ->
+            val t = mapped[i]
+            androidx.compose.ui.geometry.Offset(p.x + (t.x - p.x) * 0.3f, p.y + (t.y - p.y) * 0.3f)
+        }
+        shown.value = next
+        // quad complet en filigrane
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(next[0].x, next[0].y)
+            for (i in 1 until 4) lineTo(next[i].x, next[i].y)
+            close()
+        }
+        drawPath(path, color = col.copy(alpha = 0.28f),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+        // équerres de cadrage aux 4 coins (halo + trait net)
+        val arm = 30.dp.toPx()
+        val stroke = 4.5.dp.toPx()
+        val halo = 9.dp.toPx()
+        for (i in 0 until 4) {
+            val p = next[i]
+            val prev = next[(i + 3) % 4]
+            val nxt = next[(i + 1) % 4]
+            val vPrev = prev - p; val vNext = nxt - p
+            val lPrev = kotlin.math.hypot(vPrev.x, vPrev.y)
+            val lNext = kotlin.math.hypot(vNext.x, vNext.y)
+            if (lPrev < 1f || lNext < 1f) continue
+            val uPrev = androidx.compose.ui.geometry.Offset(vPrev.x / lPrev, vPrev.y / lPrev)
+            val uNext = androidx.compose.ui.geometry.Offset(vNext.x / lNext, vNext.y / lNext)
+            val a = androidx.compose.ui.geometry.Offset(p.x + uPrev.x * arm, p.y + uPrev.y * arm)
+            val b = androidx.compose.ui.geometry.Offset(p.x + uNext.x * arm, p.y + uNext.y * arm)
+            listOf(halo to col.copy(alpha = 0.30f), stroke to col).forEach { (w, c) ->
+                drawLine(c, a, p, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                drawLine(c, p, b, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
             }
-            drawPath(
-                path = path,
-                color = if (frame.aligned) Color(0xFF00E676) else Color(0xFF00E5FF),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx())
-            )
+            drawCircle(col, radius = 3.5.dp.toPx(), center = p)
         }
     }
 }
