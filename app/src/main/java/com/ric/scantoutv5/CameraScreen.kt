@@ -849,10 +849,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     // + affichage « cranté » : la bulle ne bouge que par pas d'au moins 1°
                     val deg7raw = Math.toDegrees(smooth.toDouble()).toFloat()
                     if (zeroLock) { if (kotlin.math.abs(deg7raw) > 7.0f) zeroLock = false } else if (kotlin.math.abs(deg7raw) < 4.0f) zeroLock = true
-                    // Verrou 0° : amorti (la ligne bouge encore légèrement) au lieu d'être totalement figée
-                    val eff = if (zeroLock) deg7raw * 0.15f else deg7raw
-                    // très grosse quantification : la bulle ne réagit qu'aux vraies inclinaisons (pas de 2°)
-                    val quant = Math.round(eff / 3.0).toFloat() * 3f
+                    // Gain progressif : amorti près de 0° (snap doux), plein gain au-delà de 7° — jamais figé
+                    val absDeg = kotlin.math.abs(deg7raw)
+                    val tGain = ((absDeg - 4f) / 3f).coerceIn(0f, 1f)
+                    val eff = deg7raw * (0.35f + 0.65f * tGain)
+                    // crans fins près de 0°, plus larges au-delà
+                    val step = if (absDeg < 7f) 0.5f else 2f
+                    val quant = Math.round(eff / step).toFloat() * step
                     if (shownDeg.isNaN() || shownDeg != quant) shownDeg = quant
                     horizonTilt = Math.toRadians(shownDeg.toDouble()).toFloat()
                     niveauLevel = zeroLock
