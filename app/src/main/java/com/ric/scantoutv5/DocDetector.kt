@@ -36,7 +36,9 @@ data class DocFrame(
     /** Âge du verrou en ms (0 hors VERROUILLÉ). */
     val lockAgeMs: Long = 0L,
     /** Quad APPROXIMÉ (contour ouvert) : affichage seul, jamais de verrou, d'haptique ni de capture. */
-    val approx: Boolean = false
+    val approx: Boolean = false,
+    /** true si ce quad est issu d'un ancrage manuel (double tap), pas de la détection auto. */
+    val manual: Boolean = false
 )
 
 /** Machine d'état du verrou de cible : recherche libre, puis cadre, puis cible tenue. */
@@ -104,7 +106,6 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     private var pendingUnlock = false
 
     // --- Coins manuels (double tap) : l'utilisateur pose 4 coins, suivi Lucas-Kanade ---
-    @Volatile private var pendingManualAdd: FloatArray? = null   // viewX, viewY, viewW, viewH
     @Volatile private var pendingAutoSelect: FloatArray? = null  // viewX, viewY, viewW, viewH
     @Volatile private var pendingManualClear = false
     private val manualPts = ArrayList<Pt>(4)                     // repère capteur (brut)
@@ -129,11 +130,6 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     /** Sélection auto : double tap sur l'objet → ancre un quad (candidat sous le doigt), sinon pose le 1er coin. */
     fun requestAutoSelect(viewX: Float, viewY: Float, viewW: Float, viewH: Float) {
         pendingAutoSelect = floatArrayOf(viewX, viewY, viewW, viewH)
-    }
-
-    /** Ajoute un coin manuel (coordonnées de la vue + taille de la vue au moment du tap). */
-    fun requestManualCorner(viewX: Float, viewY: Float, viewW: Float, viewH: Float) {
-        pendingManualAdd = floatArrayOf(viewX, viewY, viewW, viewH)
     }
 
     /** Efface les coins manuels et repasse en détection automatique. */
@@ -173,9 +169,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                     manualLost = IntArray(4); manualLockedAt = 0L
                     manualPrev?.release(); manualPrev = null
                     AppToast.post("Contour ancré automatiquement — double tap pour effacer")
-                } else if (p != null) {
-                    manualPts.add(unrotateToRaw(p, rotationDeg, srcW, srcH))
-                    AppToast.post("Pas de contour ici — posez les coins (1/4)")
+                } else {
+                    AppToast.post("Aucun contour trouvé ici")
                 }
             }
 
@@ -566,7 +561,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     }
 
     /**
-     * Coins manuels : double tap à l'écran. 1 à 3 coins = en attente, 4 = quad suivi par
+     * Sélection manuelle d'objet : double tap sur le document → quad ancré (LK). 4 coins ou rien.
      * optical flow pyramidal (Lucas-Kanade) d'une frame à l'autre — ancré sur le document,
      * indépendant du contraste. Retourne true si le mode manuel est actif (détection auto coupée).
      */
@@ -577,15 +572,6 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             manualPrev?.release(); manualPrev = null
             lastEmitted = null
             post(null)
-        }
-        pendingManualAdd?.let { req ->
-            pendingManualAdd = null
-            if (manualPts.size < 4) {
-                val uprightW = if (rot == 90 || rot == 270) srcH else srcW
-                val uprightH = if (rot == 90 || rot == 270) srcW else srcH
-                val p = DocGeometry.unmapFromView(Pt(req[0], req[1]), uprightW, uprightH, req[2], req[3])
-                if (p != null) manualPts.add(unrotateToRaw(p, rot, srcW, srcH))
-            }
         }
         if (manualPts.isEmpty()) return false
 
@@ -640,22 +626,14 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             DocGeometry.isAligned(tilt),
             Float.NaN,               // netteté non mesurée (inutile : quad imposé par l'utilisateur)
             DocLockState.LOCKED, now - manualLockedAt,
-            approx = anyLost         // un coin perdu ⇒ quad orange (ni capture forcée aveugle)
+            approx = anyLost,        // un coin perdu ⇒ quad orange (ni capture forcée aveugle)
+            manual = true
         )
         lastValidAt = now
         lastEmitted = frame
         post(frame)
         return true
     }
-
-    /** Inverse de [DocGeometry.rotateToUpright] : point redressé → point capteur brut. */
-    private fun unrotateToRaw(p: Pt, rot: Int, srcW: Int, srcH: Int): Pt =
-        when (((rot % 360) + 360) % 360) {
-            90 -> Pt(p.y, (srcH - 1f) - p.x)
-            180 -> Pt((srcW - 1f) - p.x, (srcH - 1f) - p.y)
-            270 -> Pt((srcW - 1f) - p.y, p.x)
-            else -> p
-        }
 
     private fun ensureOpenCv(): Boolean {
         if (openCvState == 1) return true
