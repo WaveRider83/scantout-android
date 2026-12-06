@@ -86,6 +86,21 @@ object DocGeometry {
         }
     }
 
+    /**
+     * Inverse exact de [rotateToUpright] : point du repère écran (redressé, dimensions
+     * uprightW = [srcH] si rotation 90/270 sinon [srcW]) → point du repère CAPTEUR brut.
+     * Nécessaire pour toute re-détection ciblée faite sur la trame brute (crop ROI).
+     */
+    fun unrotateToRaw(p: Pt, rotationDegrees: Int, srcW: Int, srcH: Int): Pt {
+        val r = ((rotationDegrees % 360) + 360) % 360
+        return when (r) {
+            90 -> Pt(p.y, srcH - 1f - p.x)
+            180 -> Pt(srcW - 1f - p.x, srcH - 1f - p.y)
+            270 -> Pt(srcW - 1f - p.y, p.x)
+            else -> p
+        }
+    }
+
     /** Projette un quad « image redressée » dans la vue, avec le cadrage FILL_CENTER de PreviewView. */
     fun mapToView(pts: List<Pt>, srcW: Int, srcH: Int, viewW: Float, viewH: Float): List<Pt> {
         if (srcW <= 0 || srcH <= 0 || viewW <= 0f || viewH <= 0f) return emptyList()
