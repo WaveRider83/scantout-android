@@ -105,6 +105,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
 
     // --- Coins manuels (double tap) : l'utilisateur pose 4 coins, suivi Lucas-Kanade ---
     @Volatile private var pendingManualAdd: FloatArray? = null   // viewX, viewY, viewW, viewH
+    @Volatile private var pendingAutoSelect: FloatArray? = null  // viewX, viewY, viewW, viewH
     @Volatile private var pendingManualClear = false
     private val manualPts = ArrayList<Pt>(4)                     // repère capteur (brut)
     private var manualPrev: Mat? = null
@@ -123,6 +124,11 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     /** Libère la cible suivie (tap hors de tout quad, ou plus rien à suivre). */
     fun requestUnlock() {
         pendingUnlock = true
+    }
+
+    /** Sélection auto : double tap sur l'objet → ancre un quad (candidat sous le doigt), sinon pose le 1er coin. */
+    fun requestAutoSelect(viewX: Float, viewY: Float, viewW: Float, viewH: Float) {
+        pendingAutoSelect = floatArrayOf(viewX, viewY, viewW, viewH)
     }
 
     /** Ajoute un coin manuel (coordonnées de la vue + taille de la vue au moment du tap). */
@@ -153,6 +159,25 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             val candidates = findQuadCandidates(src)
             // Mêmes candidats dans le repère écran, pour le hit-test du tap.
             lastCands = candidates.map { it.first to DocGeometry.rotateToUpright(it.first, rotationDeg, srcW, srcH).first }
+
+            // Sélection auto d'objet (double tap) : ancre le candidat sous le doigt ; sinon pose le 1er coin manuel.
+            pendingAutoSelect?.let { req ->
+                pendingAutoSelect = null
+                val uprightW = if (rotationDeg == 90 || rotationDeg == 270) srcH else srcW
+                val uprightH = if (rotationDeg == 90 || rotationDeg == 270) srcW else srcH
+                val p = DocGeometry.unmapFromView(Pt(req[0], req[1]), uprightW, uprightH, req[2], req[3])
+                val hit = if (p != null) lastCands.firstOrNull { DocGeometry.pointInPolygon(p, it.second) } else null
+                if (hit != null) {
+                    manualPts.clear()
+                    for (q in hit.first) manualPts.add(Pt(q.x, q.y))
+                    manualLost = IntArray(4); manualLockedAt = 0L
+                    manualPrev?.release(); manualPrev = null
+                    AppToast.post("Contour ancré automatiquement — double tap pour effacer")
+                } else if (p != null) {
+                    manualPts.add(unrotateToRaw(p, rotationDeg, srcW, srcH))
+                    AppToast.post("Pas de contour ici — posez les coins (1/4)")
+                }
+            }
 
             // Requêtes du tap (thread principal) consommées ici : ce thread est le seul à écrire
             // l'état de suivi.
@@ -564,6 +589,15 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         }
         if (manualPts.isEmpty()) return false
 
+        // Abandon automatique : un coin perdu trop longtemps → on lâche tout et on repasse en auto.
+        if (manualPts.size == 4 && manualLost.max() > 45) {
+            manualPts.clear(); manualLost = IntArray(4); manualLockedAt = 0L
+            manualPrev?.release(); manualPrev = null
+            lastEmitted = null
+            AppToast.post("Contour perdu — retour à la détection auto")
+            post(null)
+            return true
+        }
         // Moins de 4 coins : on n'émet rien (le HUD affiche les pastilles), on coupe l'auto-détection.
         if (manualPts.size < 4) {
             lastEmitted = null
