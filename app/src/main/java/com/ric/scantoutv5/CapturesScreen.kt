@@ -250,14 +250,8 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
         finishPage()
     }
 
-    // Grille 2 x 3 = 6 captures par page. Images bornées à 1280 px (loadRotatedBitmap)
-    // puis ré-encodées en JPEG q70 (aplatit l'alpha, borne le poids embarqué dans le PDF).
-    fun jpegRoundTrip(src: android.graphics.Bitmap): android.graphics.Bitmap {
-        val bos = java.io.ByteArrayOutputStream()
-        src.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, bos)
-        val bytes = bos.toByteArray()
-        return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: src
-    }
+    // Grille 2 x 2 = 4 captures par page. Images bornées à 800 px (loadRotatedBitmap),
+    // dessinées directement (alpha composité sur la page blanche, pas de round-trip JPEG).
     fun shortDate(f: File): String {
         val t = CapturesStore.exifTime(f) ?: f.lastModified()
         return java.text.SimpleDateFormat("dd/MM/yy", java.util.Locale.FRANCE).format(java.util.Date(t))
@@ -275,20 +269,19 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     val gridTop = margin + 4f
     val gridBottom = pageH - margin - 22f
     val cellW = (pageW - 2 * margin - gap) / 2f
-    val cellH = (gridBottom - gridTop - 2 * gap) / 3f
+    val cellH = (gridBottom - gridTop - gap) / 2f
     val imgMaxH = cellH - 30f
 
     val sectionList = sections ?: listOf(ShareSection(null, null, files))
     for (sec in sectionList) {
         if (sec.title != null) drawSectionHeader(sec)
-        for (chunk in sec.files.chunked(6)) {
+        for (chunk in sec.files.chunked(4)) {
             freshPage()
             for ((i, f) in chunk.withIndex()) {
                 val col = i % 2; val row = i / 2
                 val cellX = margin + col * (cellW + gap)
                 val cellY = gridTop + row * (cellH + gap)
-                loadRotatedBitmap(context, f, 1280)?.let { raw ->
-                    val bmp = jpegRoundTrip(raw)
+                loadRotatedBitmap(context, f, 800)?.let { bmp ->
                     val scale = minOf(cellW / bmp.width, imgMaxH / bmp.height, 1f)
                     val w = bmp.width * scale; val h = bmp.height * scale
                     val left = cellX + (cellW - w) / 2f
@@ -296,8 +289,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
                     val dst = android.graphics.RectF(left, top, left + w, top + h)
                     canvas!!.drawRect(dst, borderPaint)
                     canvas!!.drawBitmap(bmp, null, dst, paint)
-                    if (bmp !== raw) bmp.recycle()
-                    raw.recycle()
+                    bmp.recycle()
                 }
                 var ty = cellY + imgMaxH + 11f
                 val dateStr = shortDate(f)
