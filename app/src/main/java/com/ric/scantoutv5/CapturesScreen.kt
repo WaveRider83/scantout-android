@@ -1295,7 +1295,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     // Les pages groupées vivent dans leur groupe ; `entries` (ci-dessous) donne l'ordre visuel complet.
     val entries = remember(captures, groups, orderMode, expandedGroups, manualOrder.value, filterText) {
         val grouped = groups.flatMap { it.pages }.toSet()
-        val childrenOf = groups.groupBy { it.parentId }
+        val groupIds = groups.map { it.id }.toSet()
+        // un groupe dont le parent n'existe plus est remonté à la racine (sinon il devient invisible)
+        val childrenOf = groups.groupBy { g -> g.parentId?.takeIf { it in groupIds } }
         val dir = CapturesStore.scansDir(context)
         val roots: List<HistEntry> = captures.filter { it.name !in grouped }.map { CaptureEntry(it, 0) } +
             (childrenOf[null].orEmpty().map { GroupEntry(it, 0, CapturesStore.newestPageTime(context, it.pages, it.createdAt)) })
