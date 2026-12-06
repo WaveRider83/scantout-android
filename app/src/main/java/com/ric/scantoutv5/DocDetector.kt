@@ -321,8 +321,14 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             lastQuad = pick; lastQuadAt = now
             return pick
         }
+        // Zone morte : le quad détecté doit bouger franchement pour être suivi —
+        // absorbe le bruit de contour (±4 px image) → l'overlay ne saute plus.
+        if (bestDist < 4f) {
+            lastQuadAt = now
+            return prev
+        }
         val smoothed = prev.zip(best) { a, b ->
-            Pt(a.x * 0.35f + b.x * 0.65f, a.y * 0.35f + b.y * 0.65f)
+            Pt(a.x * 0.5f + b.x * 0.5f, a.y * 0.5f + b.y * 0.5f)
         }
         lastQuad = smoothed; lastQuadAt = now
         return smoothed
