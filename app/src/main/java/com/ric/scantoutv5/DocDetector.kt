@@ -29,8 +29,15 @@ data class DocFrame(
     val tiltDeg: Float,
     val aligned: Boolean,
     /** Variance du Laplacien (netteté) ; NaN hors OpenCV. */
-    val sharpness: Float = Float.NaN
+    val sharpness: Float = Float.NaN,
+    /** Verrou de cible : RECHERCHE → CADÉ → VERROUILLÉ. */
+    val lockState: DocLockState = DocLockState.SEARCH,
+    /** Âge du verrou en ms (0 hors VERROUILLÉ). */
+    val lockAgeMs: Long = 0L
 )
+
+/** Machine d'état du verrou de cible : recherche libre, puis cadre, puis cible tenue. */
+enum class DocLockState { SEARCH, FRAMED, LOCKED }
 
 /**
  * Analyseur CameraX OpenCV : Canny + contours → plus grand quad convexe ≥ 4 coins.
@@ -68,6 +75,33 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     private var lastQuad: List<Pt>? = null
     private var lastQuadRot = -1
     private var lastQuadAt = 0L
+    // Verrou de cible : RECHERCHE → CADÉ (>= 4 frames) → VERROUILLÉ (>= 500 ms de CADÉ)
+    private var lockState = DocLockState.SEARCH
+    private var seenStreak = 0
+    private var framedAt = 0L
+    private var lockedAt = 0L
+    private var lockFailures = 0
+    /** Candidats de la dernière frame, en repère capteur ET en repère écran (hit-test du tap). */
+    private var lastCands: List<Pair<List<Pt>, List<Pt>>> = emptyList()
+    /** Tap en attente (repère image redressée), consommé par [analyze]. */
+    @Volatile
+    private var pendingLockAt: Pt? = null
+    @Volatile
+    private var pendingUnlock = false
+
+    /**
+     * Tap sur le preview (coordonnées de l'image redressée) : verrouille le candidat sous le doigt,
+     * ou libère la cible si le tap ne tombe sur aucun candidat. La requête est appliquée sur le
+     * thread d'analyse, seul écrivain de l'état de suivi.
+     */
+    fun requestLockAt(uprightX: Float, uprightY: Float) {
+        pendingLockAt = Pt(uprightX, uprightY)
+    }
+
+    /** Libère la cible suivie (tap hors de tout quad, ou plus rien à suivre). */
+    fun requestUnlock() {
+        pendingUnlock = true
+    }
 
     override fun analyze(image: ImageProxy) {
         try {
@@ -80,14 +114,36 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             val t0 = SystemClock.elapsedRealtimeNanos()
             val src = toGray(image) ?: return
             val rotationDeg = image.imageInfo.rotationDegrees
+            val srcW = src.cols()
+            val srcH = src.rows()
             val candidates = findQuadCandidates(src)
-            val quad = stabilize(candidates, rotationDeg, now, src.cols(), src.rows())
+            // Mêmes candidats dans le repère écran, pour le hit-test du tap.
+            lastCands = candidates.map { it.first to DocGeometry.rotateToUpright(it.first, rotationDeg, srcW, srcH).first }
+
+            // Requêtes du tap (thread principal) consommées ici : ce thread est le seul à écrire
+            // l'état de suivi.
+            val tapAt = pendingLockAt.also { if (it != null) pendingLockAt = null }
+            val unlock = pendingUnlock.also { if (it) pendingUnlock = false }
+            when {
+                tapAt != null -> lockOrReleaseAt(tapAt, rotationDeg, now)
+                unlock -> resetLock()
+            }
+
+            val diag = kotlin.math.hypot(srcW.toDouble(), srcH.toDouble()).toFloat()
+            val ref = lastQuad
+            // VERROUILLÉ : un candidat n'est accepté que s'il reste près du quad suivi (< 0.35 diag) ;
+            // les autres sont ignorés (la cible ne saute plus sur un autre document).
+            val pool = if (lockState == DocLockState.LOCKED && ref != null) {
+                candidates.filter { meanVertexDist(ref, alignCyclic(ref, it.first)) < diag * LOCK_RADIUS_RATIO }
+            } else candidates
+            val quad = stabilize(pool, rotationDeg, now, srcW, srcH)
+            stepLock(quad != null, now)
             val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
 
             val frame: DocFrame?
             if (quad != null) {
                 val rotation = rotationDeg
-                val (upright, dims) = DocGeometry.rotateToUpright(quad, rotation, src.cols(), src.rows())
+                val (upright, dims) = DocGeometry.rotateToUpright(quad, rotation, srcW, srcH)
                 val tilt = DocGeometry.quadTiltDeg(upright)
                 var sharp = Float.NaN
                 val lapMat = lap
@@ -99,11 +155,12 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                     if (sdArr.isNotEmpty()) sharp = (sdArr[0] * sdArr[0]).toFloat()
                     m.release(); sd.release()
                 }
-                frame = DocFrame(upright, dims.first, dims.second, tilt, DocGeometry.isAligned(tilt), sharp)
+                val lockAge = if (lockState == DocLockState.LOCKED) now - lockedAt else 0L
+                frame = DocFrame(upright, dims.first, dims.second, tilt, DocGeometry.isAligned(tilt), sharp, lockState, lockAge)
                 lastValidAt = now
                 lastEmitted = frame
                 post(frame)
-            } else if (now - lastValidAt > HOLD_MS && lastEmitted != null) {
+            } else if (now - lastValidAt > holdMs() && lastEmitted != null) {
                 lastQuad = null
                 // Brève mémoire : évite le clignotement du quad sur une frame ratée.
                 lastEmitted = null
@@ -117,10 +174,11 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                     TAG,
                     String.format(
                         Locale.US,
-                        "detect %.1f ms (%dx%d rot=%d) quad=%s tilt=%s",
-                        elapsedMs, src.cols(), src.rows(), image.imageInfo.rotationDegrees,
+                        "detect %.1f ms (%dx%d rot=%d) quad=%s tilt=%s lock=%s",
+                        elapsedMs, srcW, srcH, rotationDeg,
                         if (f == null) "non" else "oui",
-                        if (f == null) "-" else String.format(Locale.US, "%.1f°", f.tiltDeg)
+                        if (f == null) "-" else String.format(Locale.US, "%.1f°", f.tiltDeg),
+                        lockState.name
                     )
                 )
             }
@@ -268,6 +326,66 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         return d / minOf(a.size, b.size)
     }
 
+    /** HOLD effectif : court en recherche, long quand la cible est verrouillée. */
+    private fun holdMs(): Long = if (lockState == DocLockState.LOCKED) LOCK_HOLD_MS else HOLD_MS
+
+    /**
+     * Machine d'état du verrou, avancée d'un cran par frame :
+     * RECHERCHE → CADÉ (quad vu ≥ [LOCK_FRAMES] frames consécutives) → VERROUILLÉ (CADÉ tenu
+     * ≥ [LOCK_MS]) ; [LOCK_LOST_FRAMES] frames sans cible font repasser en RECHERCHE.
+     */
+    private fun stepLock(valid: Boolean, now: Long) {
+        if (valid) {
+            seenStreak++
+            lockFailures = 0
+            when (lockState) {
+                DocLockState.SEARCH -> if (seenStreak >= LOCK_FRAMES) {
+                    lockState = DocLockState.FRAMED
+                    framedAt = now
+                }
+                DocLockState.FRAMED -> if (now - framedAt >= LOCK_MS) {
+                    lockState = DocLockState.LOCKED
+                    lockedAt = now
+                }
+                DocLockState.LOCKED -> Unit
+            }
+        } else {
+            seenStreak = 0
+            if (lockState != DocLockState.SEARCH) {
+                lockFailures++
+                if (lockFailures >= LOCK_LOST_FRAMES) resetLock()
+            }
+        }
+    }
+
+    /** Retour en RECHERCHE : la cible suivie est abandonnée. */
+    private fun resetLock() {
+        lockState = DocLockState.SEARCH
+        seenStreak = 0
+        lockFailures = 0
+        framedAt = 0L
+        lockedAt = 0L
+        lastQuad = null
+        lastQuadAt = 0L
+    }
+
+    /** Tap : verrouille le candidat sous le doigt, ou libère la cible si le tap tombe à côté. */
+    private fun lockOrReleaseAt(p: Pt, rot: Int, now: Long) {
+        val hit = lastCands.firstOrNull { DocGeometry.pointInPolygon(p, it.second) }
+        if (hit == null) {
+            resetLock()
+            return
+        }
+        lastQuad = hit.first
+        lastQuadRot = rot
+        lastQuadAt = now
+        lastValidAt = now
+        lockState = DocLockState.LOCKED
+        seenStreak = LOCK_FRAMES
+        lockFailures = 0
+        lockedAt = now
+    }
+
     /**
      * Canny sur gris rehaussé (CLAHE + bilateral) puis repli sur seuillage adaptatif à grande
      * fenêtre (fond clair ou foncé) : indispensable sur papier sombre / sous ombre, où Canny 40/130
@@ -341,6 +459,13 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         private const val HOLD_MS = 800L
         private const val LOG_INTERVAL_MS = 1_000L
         private const val MIN_AREA_RATIO = 0.05
+        // Verrou de cible : CADÉ après 4 frames, VERROUILLÉ après 500 ms de CADÉ, HOLD 1500 ms
+        // verrouillé, rayon d'acceptation 0.35 × diagonale, perte après 3 frames sans cible.
+        private const val LOCK_FRAMES = 4
+        private const val LOCK_MS = 500L
+        private const val LOCK_HOLD_MS = 1500L
+        private const val LOCK_RADIUS_RATIO = 0.35f
+        private const val LOCK_LOST_FRAMES = 3
         private const val CANNY_LOW = 40.0
         private const val CANNY_HIGH = 130.0
         // Bas contraste : CLAHE (2.0, 8x8), bilateral 7/50/50 et seuillage adaptatif à grande fenêtre.

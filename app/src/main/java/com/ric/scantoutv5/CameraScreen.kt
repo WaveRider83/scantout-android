@@ -541,6 +541,24 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         focusTick++
     }
 
+    /**
+     * Tap sur le preview : verrouille la cible OCV sous le doigt, ou la libère si le tap tombe hors
+     * de tout quad détecté. La mise au point (AF) reste déclenchée séparément par l'appelant.
+     */
+    fun docLockTap(viewPos: Offset) {
+        val frame = docFrameState.value
+        if (frame == null) {
+            docAnalyzer.requestUnlock()
+            return
+        }
+        if (rootSize.width <= 0 || rootSize.height <= 0) return
+        val p = DocGeometry.unmapFromView(
+            Pt(viewPos.x, viewPos.y), frame.width, frame.height,
+            rootSize.width.toFloat(), rootSize.height.toFloat()
+        ) ?: return
+        docAnalyzer.requestLockAt(p.x, p.y)
+    }
+
     fun triggerMainCapture() {
         if (capturing) return
         capturing = true
@@ -670,6 +688,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             if (!pinching && totalPan.getDistance() < viewConfiguration.touchSlop &&
                                 System.currentTimeMillis() - downTime < 300) {
                                 if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
+                                // Verrou de cible OCV : indépendant du réglage AF (le tap garde les deux rôles).
+                                if (docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
                             }
                             break
                         }
@@ -1033,21 +1053,27 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         if (docMode != Settings.DOC_DETECT_OFF) {
             val docTag = if (docMode == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"
             val docFrameNow = docFrameState.value
+            val docLocked = docFrameNow?.lockState == DocLockState.LOCKED
             val (docLabel, docFg, docBg) = when {
                 docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
                 docFrameNow.aligned -> Triple("ALIGNÉ ($docTag)", Color(0xFF05070F), Color(0xFF00E676))
                 else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
-            Text(
-                text = docLabel,
-                color = docFg,
-                style = MaterialTheme.typography.labelSmall,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = if (niveauOn && !horizonTilt.isNaN()) 40.dp else 12.dp)
                     .background(docBg, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                     .padding(horizontal = 10.dp, vertical = 3.dp)
-            )
+            ) {
+                // Cible verrouillée : petit cadenas « bac à sable » dessiné en Canvas (aucun drawable).
+                if (docLocked) {
+                    LockGlyph(color = docFg, modifier = Modifier.size(10.dp))
+                    Spacer(Modifier.size(4.dp))
+                }
+                Text(text = docLabel, color = docFg, style = MaterialTheme.typography.labelSmall)
+            }
         }
 
         // Alignement document : UNE impulsion haptique à la transition non-aligné → aligné
@@ -1801,5 +1827,38 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             }
             drawCircle(col, radius = 3.5.dp.toPx(), center = p)
         }
+    }
+}
+
+/**
+ * Petit cadenas « bac à sable » dessiné en Canvas : corps arrondi + anse en arc.
+ * Aucun drawable n'est ajouté au projet (contrainte du lot verrouillage de cible).
+ */
+@Composable
+private fun LockGlyph(color: Color, modifier: Modifier = Modifier) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val bodyTop = h * 0.44f
+        // anse : demi-arc ouvert au-dessus du corps
+        drawArc(
+            color = color,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = androidx.compose.ui.geometry.Offset(w * 0.24f, h * 0.04f),
+            size = androidx.compose.ui.geometry.Size(w * 0.52f, h * 0.56f),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = h * 0.13f,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        )
+        // corps arrondi (cadenas fermé)
+        drawRoundRect(
+            color = color,
+            topLeft = androidx.compose.ui.geometry.Offset(0f, bodyTop),
+            size = androidx.compose.ui.geometry.Size(w, h - bodyTop),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.25f, w * 0.25f)
+        )
     }
 }
