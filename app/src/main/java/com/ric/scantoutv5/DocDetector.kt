@@ -56,6 +56,10 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     private var hierarchy: Mat? = null
     private var kernel: Mat? = null
     private var adaptive: Mat? = null
+    // Stabilisation inter-frames du quad cible (évite les sauts de cible)
+    private var lastQuad: List<Pt>? = null
+    private var lastQuadRot = -1
+    private var lastQuadAt = 0L
 
     override fun analyze(image: ImageProxy) {
         try {
@@ -67,12 +71,14 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
 
             val t0 = SystemClock.elapsedRealtimeNanos()
             val src = toGray(image) ?: return
-            val quad = findLargestQuad(src)
+            val rotationDeg = image.imageInfo.rotationDegrees
+            val candidates = findQuadCandidates(src)
+            val quad = stabilize(candidates, rotationDeg, now, src.cols(), src.rows())
             val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
 
             val frame: DocFrame?
             if (quad != null) {
-                val rotation = image.imageInfo.rotationDegrees
+                val rotation = rotationDeg
                 val (upright, dims) = DocGeometry.rotateToUpright(quad, rotation, src.cols(), src.rows())
                 val tilt = DocGeometry.quadTiltDeg(upright)
                 frame = DocFrame(upright, dims.first, dims.second, tilt, DocGeometry.isAligned(tilt))
@@ -80,6 +86,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 lastEmitted = frame
                 post(frame)
             } else if (now - lastValidAt > HOLD_MS && lastEmitted != null) {
+                lastQuad = null
                 // Brève mémoire : évite le clignotement du quad sur une frame ratée.
                 lastEmitted = null
                 post(null)
@@ -138,32 +145,27 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         return dst
     }
 
-    /** Plus grand quad convexe dans l'image binaire, ou null. */
-    private fun bestQuadIn(bin: Mat, src: Mat, hier: Mat): List<Pt>? {
+    /** Tous les quads convexes ≥ surface min dans l'image binaire (avec leur aire). */
+    private fun quadCandidatesIn(bin: Mat, src: Mat, hier: Mat): List<Pair<List<Pt>, Double>> {
+        val out = ArrayList<Pair<List<Pt>, Double>>()
         val contours = ArrayList<MatOfPoint>()
         Imgproc.findContours(bin, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
         val minArea = src.cols().toDouble() * src.rows() * MIN_AREA_RATIO
-        var best: List<Pt>? = null
-        var bestArea = minArea
         for (contour in contours) {
             try {
                 val area = Imgproc.contourArea(contour)
-                if (area <= bestArea) continue
+                if (area < minArea) continue
                 val curve = MatOfPoint2f(*contour.toArray())
                 try {
-                    var found: List<Pt>? = null
                     for (eps in doubleArrayOf(0.02, 0.035, 0.05)) {
                         val approx = MatOfPoint2f()
                         Imgproc.approxPolyDP(curve, approx, eps * Imgproc.arcLength(curve, true), true)
                         if (approx.total() == 4L) {
                             val pts = approx.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
-                            if (DocGeometry.isConvexQuad(pts)) { found = pts; approx.release(); break }
+                            if (DocGeometry.isConvexQuad(pts)) { out.add(pts to area); approx.release(); break }
                         }
                         approx.release()
                     }
-                    if (found == null) continue
-                    best = found
-                    bestArea = area
                 } finally {
                     curve.release()
                 }
@@ -171,26 +173,78 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 contour.release()
             }
         }
+        return out
+    }
+
+    /** Sélectionne le quad le plus proche du précédent (anti-saut de cible), puis lissage temporel. */
+    private fun stabilize(cands: List<Pair<List<Pt>, Double>>, rot: Int, now: Long, w: Int, h: Int): List<Pt>? {
+        if (cands.isEmpty()) return null
+        val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
+        val prev = lastQuad
+        if (prev == null || lastQuadRot != rot || now - lastQuadAt > 1500L) {
+            val pick = cands.maxByOrNull { it.second }!!.first
+            lastQuad = pick; lastQuadRot = rot; lastQuadAt = now
+            return pick
+        }
+        var best: List<Pt>? = null
+        var bestDist = Float.MAX_VALUE
+        for ((pts, _) in cands) {
+            val aligned = alignCyclic(prev, pts)
+            val d = meanVertexDist(prev, aligned)
+            if (d < bestDist) { bestDist = d; best = aligned }
+        }
+        if (best == null || bestDist > diag * 0.35f) {
+            // plus rien de proche de l'ancienne cible : on accepte la plus grosse, sans lissage
+            val pick = cands.maxByOrNull { it.second }!!.first
+            lastQuad = pick; lastQuadAt = now
+            return pick
+        }
+        val smoothed = prev.zip(best) { a, b ->
+            Pt(a.x * 0.35f + b.x * 0.65f, a.y * 0.35f + b.y * 0.65f)
+        }
+        lastQuad = smoothed; lastQuadAt = now
+        return smoothed
+    }
+
+    private fun alignCyclic(prev: List<Pt>, cand: List<Pt>): List<Pt> {
+        var best = cand
+        var bestD = Float.MAX_VALUE
+        for (shift in 0..3) {
+            var d = 0f
+            for (i in 0 until 4) d += dist(prev[i], cand[(i + shift) % 4])
+            if (d < bestD) { bestD = d; best = List(4) { i -> cand[(i + shift) % 4] } }
+        }
         return best
     }
 
+    private fun dist(a: Pt, b: Pt): Float {
+        val dx = a.x - b.x; val dy = a.y - b.y
+        return kotlin.math.sqrt(dx * dx + dy * dy)
+    }
+
+    private fun meanVertexDist(a: List<Pt>, b: List<Pt>): Float {
+        var d = 0f
+        for (i in 0 until minOf(a.size, b.size)) d += dist(a[i], b[i])
+        return d / minOf(a.size, b.size)
+    }
+
     /** Canny puis repli sur seuillage adaptatif (fond clair ou foncé) pour les documents peu contrastés. */
-    private fun findLargestQuad(src: Mat): List<Pt>? {
-        val blur = blurred ?: return null
-        val canny = edges ?: return null
-        val hier = hierarchy ?: return null
-        val core = kernel ?: return null
+    private fun findQuadCandidates(src: Mat): List<Pair<List<Pt>, Double>> {
+        val blur = blurred ?: return emptyList()
+        val canny = edges ?: return emptyList()
+        val hier = hierarchy ?: return emptyList()
+        val core = kernel ?: return emptyList()
         Imgproc.GaussianBlur(src, blur, Size(5.0, 5.0), 0.0)
         Imgproc.Canny(blur, canny, CANNY_LOW, CANNY_HIGH)
         Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
-        bestQuadIn(canny, src, hier)?.let { return it }
-        val bw = adaptive ?: return null
+        quadCandidatesIn(canny, src, hier).let { if (it.isNotEmpty()) return it }
+        val bw = adaptive ?: return emptyList()
         Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, Imgproc.THRESH_BINARY, 31, 7.0)
         Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
-        bestQuadIn(bw, src, hier)?.let { return it }
+        quadCandidatesIn(bw, src, hier).let { if (it.isNotEmpty()) return it }
         Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, Imgproc.THRESH_BINARY_INV, 31, 7.0)
         Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
-        return bestQuadIn(bw, src, hier)
+        return quadCandidatesIn(bw, src, hier)
     }
 
     private fun ensureOpenCv(): Boolean {
