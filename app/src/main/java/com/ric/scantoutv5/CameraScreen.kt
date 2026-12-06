@@ -487,11 +487,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             } else if (Settings.burstEnabled(context)) {
                 burstCapture()
             } else {
-                capturing = true
-                val f = takePhotoOnce()
-                capturing = false
-                Toast.makeText(context, "Pas stabilisé — cliché quand même", Toast.LENGTH_SHORT).show()
-                if (f != null) processCaptured(f)
+                // Pas stable dans le délai imparti : best-of-3 plutôt qu'un cliché unique au hasard
+                Toast.makeText(context, "Pas stabilisé — meilleure photo gardée", Toast.LENGTH_SHORT).show()
+                captureBestOfStable()
             }
         }
     }
