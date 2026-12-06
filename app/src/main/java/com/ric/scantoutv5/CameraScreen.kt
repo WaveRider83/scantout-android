@@ -95,8 +95,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 
 private const val HOLD_MS = 650L
-/** Seuil du niveau : en dessous, la ligne et l'angle passent au vert + haptique. */
+/** Seuil du niveau : en dessous, la bulle et l'angle passent au vert + haptique. */
 private const val NIVEAU_THRESHOLD_DEG = 1.5f
+/** Inclinaison qui amène la bulle d'un bord à l'autre de la piste (au-delà : butée). */
+private const val NIVEAU_FULL_TILT_DEG = 20f
+/** Piste du niveau à bulle : largeur, place réservée à la pastille d'angle, hauteur de la zone tap. */
+private val NIVEAU_TRACK_W = 220.dp
+private val NIVEAU_PASTILLE_W = 44.dp
+private val NIVEAU_TOUCH_H = 64.dp
 
 @Composable
 fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
@@ -674,41 +680,82 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
         }
         if (niveauOn && !horizonTilt.isNaN()) {
-            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-                val tilt = horizonTilt
-                val deg = Math.toDegrees(tilt.toDouble()).toFloat()
-                val level = kotlin.math.abs(deg) < NIVEAU_THRESHOLD_DEG
-                // Pendant une stab : la ligne passe rouge -> jaune -> vert selon la stabilité mesurée
-                val c = if (stabilizing) {
-                    val q = stabQuality.coerceIn(0f, 1f)
-                    if (q < 0.5f) androidx.compose.ui.graphics.lerp(Color(0xFFFF5252), Color(0xFFFFD54A), q / 0.5f)
-                    else androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (q - 0.5f) / 0.5f)
-                } else if (stabStep != null) Color(0xFF00E676) // rafale en cours : vert plein
-                else if (level) Color(0xFF00E676) else Color(0xE6FFFFFF)
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val half = 110.dp.toPx()
-                val rad = Math.toRadians(tilt.toDouble())
-                val dx = (kotlin.math.cos(rad) * half).toFloat()
-                val dy = (kotlin.math.sin(rad) * half).toFloat()
-                val nx = (-kotlin.math.sin(rad) * 12f).toFloat()
-                val ny = (kotlin.math.cos(rad) * 12f).toFloat()
-                drawLine(c, androidx.compose.ui.geometry.Offset(cx - dx, cy - dy), androidx.compose.ui.geometry.Offset(cx + dx, cy + dy), strokeWidth = 3f)
-                drawLine(c, androidx.compose.ui.geometry.Offset(cx - dx - nx, cy - dy - ny), androidx.compose.ui.geometry.Offset(cx - dx + nx, cy - dy + ny), strokeWidth = 3f)
-                drawLine(c, androidx.compose.ui.geometry.Offset(cx + dx - nx, cy + dy - ny), androidx.compose.ui.geometry.Offset(cx + dx + nx, cy + dy + ny), strokeWidth = 3f)
-            }
-            // Lecture chiffrée de l'inclinaison, sous la ligne
-            val degAbs = kotlin.math.abs(Math.toDegrees(horizonTilt.toDouble()).toFloat())
-            Text(
-                text = String.format(java.util.Locale.FRANCE, "%.1f°", degAbs),
-                color = if (degAbs < NIVEAU_THRESHOLD_DEG) Color(0xFF00E676) else Color(0xE6FFFFFF),
-                style = MaterialTheme.typography.labelLarge,
+            val tilt = horizonTilt
+            val deg = Math.toDegrees(tilt.toDouble()).toFloat()
+            val level = kotlin.math.abs(deg) < NIVEAU_THRESHOLD_DEG
+            // Couleur de la bulle : pendant une stab, dégradé rouge -> jaune -> vert selon la stabilité
+            val bubbleColor = if (stabilizing) {
+                val q = stabQuality.coerceIn(0f, 1f)
+                if (q < 0.5f) androidx.compose.ui.graphics.lerp(Color(0xFFFF5252), Color(0xFFFFD54A), q / 0.5f)
+                else androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (q - 0.5f) / 0.5f)
+            } else if (stabStep != null) Color(0xFF00E676) // rafale en cours : vert plein
+            else if (level) Color(0xFF00E676) else Color(0xE6FFFFFF)
+            // Zone tap (piste + pastille, 64 dp de haut) : un tap éteint le niveau.
+            // La levée est consommée (pas l'appui) pour que le tap-focus du parent l'ignore, tout en
+            // laissant le pincement/zoom démarré sur la bande fonctionner normalement.
+            Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .offset(y = 44.dp)
-                    .background(Color(0x6605070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            )
+                    .height(NIVEAU_TOUCH_H)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var tapped = true
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                if (ev.changes.count { it.pressed } > 1) { tapped = false; break }
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) break
+                                if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                    tapped = false; break
+                                }
+                            }
+                            if (tapped) {
+                                currentEvent.changes.forEach { it.consume() }
+                                niveauOn = false
+                                Settings.setNiveauEnabled(context, false)
+                                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    }
+            ) {
+                Row(modifier = Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
+                    // Réservation symétrique à la pastille : la piste reste centrée sur l'écran
+                    Spacer(Modifier.width(NIVEAU_PASTILLE_W + 4.dp))
+                    androidx.compose.foundation.Canvas(modifier = Modifier.width(NIVEAU_TRACK_W).height(20.dp)) {
+                        val cy = size.height / 2f
+                        val half = size.width / 2f
+                        val r = 8.dp.toPx()
+                        val thin = 1.5.dp.toPx()
+                        // Piste fine
+                        drawLine(Color(0x40FFFFFF), androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = thin)
+                        // Repères d'extrémité et repère central
+                        val cap = 5.dp.toPx()
+                        drawLine(Color(0x66FFFFFF), androidx.compose.ui.geometry.Offset(0f, cy - cap), androidx.compose.ui.geometry.Offset(0f, cy + cap), strokeWidth = thin)
+                        drawLine(Color(0x66FFFFFF), androidx.compose.ui.geometry.Offset(size.width, cy - cap), androidx.compose.ui.geometry.Offset(size.width, cy + cap), strokeWidth = thin)
+                        drawLine(Color(0x59FFFFFF), androidx.compose.ui.geometry.Offset(half, cy - cap * 1.4f), androidx.compose.ui.geometry.Offset(half, cy + cap * 1.4f), strokeWidth = 1.dp.toPx())
+                        // Bulle : glisse vers le côté surélevé (sens d'un vrai niveau à bulle),
+                        // bornée à l'intérieur de la piste
+                        val bx = half - (deg / NIVEAU_FULL_TILT_DEG).coerceIn(-1f, 1f) * (half - r)
+                        drawCircle(bubbleColor, r, androidx.compose.ui.geometry.Offset(bx, cy))
+                        drawCircle(Color(0x6605070F), r, androidx.compose.ui.geometry.Offset(bx, cy), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    // Pastille d'angle, collée à l'extrémité droite de la piste
+                    Box(modifier = Modifier.width(NIVEAU_PASTILLE_W), contentAlignment = Alignment.CenterStart) {
+                        Text(
+                            text = String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(deg)),
+                            color = if (level) Color(0xFF00E676) else Color(0xFFCFD8DC),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .background(Color(0x4D05070F), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
         }
 
         // Sélecteur de groupe (haut gauche) + badge traitement de fond
