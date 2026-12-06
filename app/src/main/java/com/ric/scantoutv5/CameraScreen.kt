@@ -832,7 +832,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 if (!ch.pressed) {
                                     if (!fired) {
                                         if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        triggerMainCapture()
+                                        // Appui simple (sans maintien) : même pipeline que le maintien (stab auto si activée)
+                                        stabCapture()
                                     } else {
                                         // Relâché pendant la séquence stab : on l'arrête
                                         stabJobRef.getAndSet(null)?.cancel()
