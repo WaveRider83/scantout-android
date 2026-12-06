@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.List
@@ -1294,7 +1295,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     // Les pages groupées vivent dans leur groupe ; `entries` (ci-dessous) donne l'ordre visuel complet.
     val entries = remember(captures, groups, orderMode, expandedGroups, manualOrder.value, filterText) {
         val grouped = groups.flatMap { it.pages }.toSet()
-        val childrenOf = groups.groupBy { it.parentId }
+        val groupIds = groups.map { it.id }.toSet()
+        // un groupe dont le parent n'existe plus est remonté à la racine (sinon il devient invisible)
+        val childrenOf = groups.groupBy { g -> g.parentId?.takeIf { it in groupIds } }
         val dir = CapturesStore.scansDir(context)
         val roots: List<HistEntry> = captures.filter { it.name !in grouped }.map { CaptureEntry(it, 0) } +
             (childrenOf[null].orEmpty().map { GroupEntry(it, 0, CapturesStore.newestPageTime(context, it.pages, it.createdAt)) })
@@ -1339,7 +1342,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "GRID"))
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "LIST"))
     val detailState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "DETAIL"))
-    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { com.ric.scantoutv5.wo.OcrCapturesSync.sync(context) } } }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { BackgroundWork.run("ocr-sync") { runCatching { com.ric.scantoutv5.wo.OcrCapturesSync.sync(context) } } } }
     LaunchedEffect(viewMode) { Settings.setViewMode(context, viewMode.name) }
     LaunchedEffect(edgeScroll) {
         if (edgeScroll == 0) return@LaunchedEffect
@@ -1428,6 +1431,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var woDraftId by remember { mutableStateOf<String?>(null) }
     var woInitialTemplateId by remember { mutableStateOf<String?>(null) }
     var docPickerOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(selected, editGroupId, showWo) {
+        if (selected != null || editGroupId != null || showWo) TorchController.off()
+    }
     fun groupAllPageNames(g: CaptureGroup): List<String> {
         val byParent = groups.groupBy { it.parentId }
         val out = mutableListOf<String>()
@@ -1436,13 +1442,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         return out
     }
     fun groupSelected(g: CaptureGroup): Boolean = g.id in checkedGroups
-    fun selectedPaths(): Set<String> {
-        val dir = CapturesStore.scansDir(context)
-        val fromGroups = groups.filter { it.id in checkedGroups }
-            .flatMap { groupAllPageNames(it) }
-            .map { File(dir, it).absolutePath }
-        return checked + fromGroups
-    }
     /** Groupes cochés dont aucun ancêtre n'est coché (les sous-groupes cochés remontent avec leur parent coché). */
     fun topSelectedGroups(): List<CaptureGroup> {
         val byId = groups.associateBy { it.id }
@@ -1453,8 +1452,36 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         }
         return groups.filter { it.id in checkedGroups && !hasSelectedAncestor(it) }
     }
+    fun selectedPaths(): Set<String> {
+        val dir = CapturesStore.scansDir(context)
+        val fromGroups = topSelectedGroups()
+            .flatMap { groupAllPageNames(it) }
+            .map { File(dir, it).absolutePath }
+        return checked + fromGroups
+    }
+    /** Inclure les sous-groupes lors du cochage d'un groupe. */
+    var includeSubGroups by remember { mutableStateOf(true) }
+    /** Groupes du sous-arbre (racine incluse) de g. */
+    fun subtreeGroups(g: CaptureGroup): List<CaptureGroup> {
+        val byParent = groups.groupBy { it.parentId }
+        val out = mutableListOf(g)
+        fun walk(gg: CaptureGroup) { byParent[gg.id]?.forEach { out.add(it); walk(it) } }
+        walk(g)
+        return out
+    }
+    /** Ids du sous-arbre (racine incluse) de g. */
+    fun subtreeIds(g: CaptureGroup): List<String> = subtreeGroups(g).map { it.id }
     fun toggleGroup(g: CaptureGroup) {
-        checkedGroups = if (g.id in checkedGroups) checkedGroups - g.id else checkedGroups + g.id
+        val targetGroups = if (includeSubGroups) subtreeGroups(g) else listOf(g)
+        val dir = CapturesStore.scansDir(context)
+        val pagePaths = targetGroups.flatMap { it.pages }.map { File(dir, it).absolutePath }.toSet()
+        if (g.id in checkedGroups) {
+            checkedGroups = checkedGroups - targetGroups.map { it.id }
+            checked = checked - pagePaths
+        } else {
+            checkedGroups = checkedGroups + targetGroups.map { it.id }
+            checked = checked + pagePaths
+        }
     }
     fun isDescendantOf(candidateId: String, ancestorId: String): Boolean {
         val byId = groups.associateBy { it.id }
@@ -1474,7 +1501,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         if (uri != null) {
             val f = CapturesStore.importFromUri(context, uri)
             if (f != null && Settings.autoCompress(context)) {
-                Thread { CapturesStore.ensureCompressed(context, f) }.start()
+                BackgroundWork.submit("import-compress") { CapturesStore.ensureCompressed(context, f) }
             }
             captures = CapturesStore.list(context)
             if (f != null) importPending = f
@@ -1639,6 +1666,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(modifier = Modifier.size(40.dp), onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+            BackgroundWorkBadge()
             if (selectionMode) {
                 Text("${checked.size + checkedGroups.size}", style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
             } else {
@@ -1769,20 +1797,19 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         fun toggleSelectAll() {
             selectionMode = true
             if (allVisibleChecked) {
-                val newChecked = checked - visibleCaptures.toSet()
-                val newGroups = checkedGroups - visibleGroupIds.toSet()
-                checked = newChecked
-                checkedGroups = newGroups
-                if (newChecked.isEmpty() && newGroups.isEmpty()) selectionMode = false
+                checked = emptySet()
+                checkedGroups = emptySet()
             } else {
-                checked = checked + visibleCaptures
-                checkedGroups = checkedGroups + visibleGroupIds
+                val dir = CapturesStore.scansDir(context)
+                val visGroups = entries.filterIsInstance<GroupEntry>().map { it.group }
+                val targetGroups = visGroups.flatMap { if (includeSubGroups) subtreeGroups(it) else listOf(it) }
+                val pagePaths = targetGroups.flatMap { it.pages }.map { File(dir, it).absolutePath }
+                checked = checked + visibleCaptures + pagePaths
+                checkedGroups = checkedGroups + targetGroups.map { it.id }
             }
         }
         val selGroupCount = checkedGroups.size
-        val selCaptureCount = remember(checked, checkedGroups, groups) {
-            checked.size + groups.filter { it.id in checkedGroups }.sumOf { groupAllPageNames(it).size }
-        }
+        val selCaptureCount = checked.size
         val selTotal = selGroupCount + checked.size
         Row(
             Modifier.fillMaxWidth()
@@ -1803,6 +1830,16 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     .clickable(onClickLabel = if (allVisibleChecked) "Tout désélectionner" else "Tout sélectionner") { toggleSelectAll() }
                     .padding(start = 2.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
             )
+            IconButton(
+                modifier = Modifier.size(40.dp),
+                onClick = { includeSubGroups = !includeSubGroups }
+            ) {
+                Icon(
+                    Icons.Default.AccountTree,
+                    contentDescription = if (includeSubGroups) "Cochage : groupe + sous-groupes" else "Cochage : groupe seul",
+                    tint = if (includeSubGroups) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             BasicTextField(
                 value = filterText,
                 onValueChange = { filterText = it },

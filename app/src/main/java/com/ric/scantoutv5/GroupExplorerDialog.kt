@@ -50,7 +50,22 @@ fun GroupExplorerDialog(
     selectionCount: Int = 0,
 ) {
     var query by remember { mutableStateOf("") }
-    // Repli par défaut : seules les racines sont visibles ; chevron pour déplier un nœud avec enfants
+    // Sélection en attente (validée par le bouton « Valider ») et bascule chemin/navigation complète
+    var pendingId by remember { mutableStateOf(activeGroupId) }
+    var browseAll by remember { mutableStateOf(false) }
+    // Emplacement courant de navigation (fil d'Ariane) ; null = racine.
+    // Démarre sur le parent du groupe actif pour que celui-ci soit visible et coché.
+    var currentId by remember { mutableStateOf(groups.firstOrNull { it.id == activeGroupId }?.parentId) }
+    // Fil d'Ariane = chemin du groupe sélectionné (pendingId), indépendamment de la navigation
+    val activePath: List<CaptureGroup> = remember(groups, pendingId) {
+        val byId = groups.associateBy { it.id }
+        buildList {
+            var cur = pendingId?.let { byId[it] }
+            var guard = 0
+            while (cur != null && guard++ < 32) { add(0, cur); cur = cur.parentId?.let { byId[it] } }
+        }
+    }
+    // Tout replié par défaut ; chevron pour déplier un nœud avec enfants
     var expandedIds by remember { mutableStateOf(emptySet<String>()) }
     val byParent = groups.groupBy { it.parentId }
     val subCounts = groups.groupBy { it.parentId }.mapValues { it.value.size }
@@ -88,7 +103,8 @@ fun GroupExplorerDialog(
         }
         walkAll(null, 0)
         all.filter { it.first.name.lowercase().contains(q) }
-    } else flat
+    } else if (browseAll) flat
+    else byParent[currentId].orEmpty().sortedBy { it.name.lowercase() }.map { it to 0 }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -100,12 +116,31 @@ fun GroupExplorerDialog(
                         fontWeight = FontWeight.SemiBold, maxLines = 1
                     )
                     if (pickTarget == null) {
-                        Text(
-                            if (activeGroupId == null) "Groupe actif : aucun" else "Groupe actif : ${groups.firstOrNull { it.id == activeGroupId }?.name.orEmpty()}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1
-                        )
+                        Row(
+                            Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(top = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Racine",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (pendingId == null) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (pendingId == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clickable { currentId = null }.padding(4.dp)
+                            )
+                            activePath.forEach { crumb ->
+                                Text(" › ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    crumb.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (crumb.id == pendingId) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (crumb.id == pendingId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    modifier = Modifier.clickable { currentId = crumb.id }.padding(4.dp)
+                                )
+                            }
+                        }
                     }
                 }
                 IconButton(onClick = { onNewSubgroup(null) }) {
@@ -118,7 +153,7 @@ fun GroupExplorerDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth().height(44.dp).padding(bottom = 2.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(bottom = 4.dp),
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodySmall,
                     placeholder = { Text("Rechercher un groupe…", style = MaterialTheme.typography.bodySmall) },
@@ -147,27 +182,35 @@ fun GroupExplorerDialog(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { onSelectActive(null) }
+                            .clickable { pendingId = null }
                             .padding(vertical = 7.dp, horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Default.FolderOff, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Aucun groupe", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        if (activeGroupId == null) {
-                            Icon(Icons.Default.PhotoCamera, contentDescription = "Groupe actif : aucun", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        if (pendingId == null) {
+                            Icon(Icons.Default.PhotoCamera, contentDescription = "Groupe choisi : aucun", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
                 if (visible.isEmpty()) {
                     Text(
-                        if (searching) "Aucun groupe ne correspond à « $query »" else "Aucun groupe pour l'instant",
+                        if (searching) "Aucun groupe ne correspond à « $query »" else if (browseAll) "Aucun groupe pour l'instant" else "Aucun sous-groupe ici",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 16.dp, horizontal = 6.dp)
                     )
                 }
-                LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                if (pickTarget == null && !searching) {
+                    TextButton(
+                        onClick = { browseAll = !browseAll },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (browseAll) "◂ Chemin du groupe actif uniquement" else "Tous les groupes…", maxLines = 1)
+                    }
+                }
+                LazyColumn(Modifier.heightIn(max = 240.dp)) {
                     items(visible, key = { it.first.id }) { (g, depth) ->
                         val subs = subCounts[g.id] ?: 0
                         val hasKids = (subCounts[g.id] ?: 0) > 0
@@ -176,31 +219,32 @@ fun GroupExplorerDialog(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (hasKids && !searching) {
-                                IconButton(onClick = { expandedIds = if (isCollapsed) expandedIds + g.id else expandedIds - g.id }, modifier = Modifier.size(26.dp)) {
+                            if (hasKids && (searching || browseAll)) {
+                                IconButton(onClick = { expandedIds = if (isCollapsed) expandedIds + g.id else expandedIds - g.id }, modifier = Modifier.size(22.dp)) {
                                     Icon(if (isCollapsed) Icons.Default.KeyboardArrowRight else Icons.Default.KeyboardArrowDown, contentDescription = if (isCollapsed) "Déplier" else "Replier", modifier = Modifier.size(20.dp))
                                 }
                             } else {
-                                Spacer(Modifier.width(26.dp))
+                                Spacer(Modifier.width(22.dp))
                             }
                             Row(
                                 Modifier
                                     .weight(1f)
                                     .clickable {
                                         if (pickTarget != null) pickTarget(g.id)
-                                        else { onSelectActive(g.id); onDismiss() }
+                                        else if (!searching && !browseAll && (subCounts[g.id] ?: 0) > 0) currentId = g.id
+                                        else { pendingId = g.id }
                                     }
-                                    .padding(start = (depth * 16).dp + 2.dp, top = 2.dp, bottom = 2.dp, end = 2.dp),
+                                    .padding(start = (depth * 12).dp + 2.dp, top = 0.dp, bottom = 0.dp, end = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (depth > 0) {
                                     Text("↳", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Spacer(Modifier.width(4.dp))
                                 }
-                                Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(10.dp))
+                                Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(g.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                                    Text(g.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
                                     Text(
                                         buildString {
                                             append("${totals[g.id] ?: g.pages.size} p.")
@@ -212,7 +256,7 @@ fun GroupExplorerDialog(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                if (pickTarget == null && activeGroupId == g.id) {
+                                if (pickTarget == null && pendingId == g.id) {
                                     Icon(Icons.Default.PhotoCamera, contentDescription = "Groupe actif caméra", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                 }
@@ -222,6 +266,9 @@ fun GroupExplorerDialog(
                                     Icon(Icons.Default.Check, contentDescription = "Déplacer ici", tint = MaterialTheme.colorScheme.primary)
                                 }
                             } else {
+                                IconButton(onClick = { pendingId = g.id }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Default.Check, contentDescription = "Choisir ce groupe", tint = if (pendingId == g.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                }
                                 IconButton(onClick = { onNewSubgroup(g.id) }, modifier = Modifier.size(28.dp)) {
                                     Icon(Icons.Default.CreateNewFolder, contentDescription = "Nouveau sous-groupe", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                                 }
@@ -234,6 +281,15 @@ fun GroupExplorerDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } }
+        confirmButton = {
+            if (pickTarget != null) {
+                TextButton(onClick = onDismiss) { Text("Fermer") }
+            } else {
+                Row {
+                    TextButton(onClick = onDismiss) { Text("Annuler") }
+                    TextButton(onClick = { onSelectActive(pendingId); onDismiss() }) { Text("Valider", fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
     )
 }
