@@ -432,8 +432,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         val cam = camera ?: return
         val view = previewHolder.view ?: return
         val point = view.meteringPointFactory.createPoint(pos.x, pos.y)
+        // Verrouillage AF sans auto-annulation : la capture n'a pas à relancer l'AF si l'image est déjà nette.
+        // Un nouveau tap ailleurs pose un nouveau verrou ; le passage en macro n'utilise pas l'AF.
         val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
-            .setAutoCancelDuration(4, TimeUnit.SECONDS)
+            .disableAutoCancel()
             .build()
         cam.cameraControl.startFocusAndMetering(action)
         focusPoint = pos
