@@ -233,6 +233,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var showValidated by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var overlayResetTick by remember { mutableStateOf(0L) }
+    var manualCorners by remember { mutableStateOf(listOf<Offset>()) }
     var lastTapAt by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     var focusTick by remember { mutableStateOf(0) }
@@ -313,6 +314,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         docAnalyzer.enabled = docMode == Settings.DOC_DETECT_OPENCV
         mlKitAnalyzer.enabled = docMode == Settings.DOC_DETECT_MLKIT
         docFrameState.value = null // aucun quad résiduel de l'ancien analyseur
+        manualCorners = emptyList()           // sortie du contour manuel
+        docAnalyzer.requestManualClear()
         when (docMode) {
             Settings.DOC_DETECT_OPENCV -> imageAnalysis.setAnalyzer(docExecutor, docAnalyzer)
             Settings.DOC_DETECT_MLKIT -> imageAnalysis.setAnalyzer(docExecutor, mlKitAnalyzer)
@@ -730,19 +733,31 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 val nowTap = System.currentTimeMillis()
                                 val isDoubleTap = nowTap - lastTapAt < 350 &&
                                     (down.position - lastTapPos).getDistance() < 96f
-                                if (isDoubleTap && docMode != Settings.DOC_DETECT_OFF) {
-                                    // Double tap : reset du lissage overlay (+ reset de la cible OCV)
-                                    overlayResetTick = System.currentTimeMillis()
-                                    if (docMode == Settings.DOC_DETECT_OPENCV) docAnalyzer.requestUnlock()
-                                    AppToast.post("Nouvelle détection…")
-                                    if (Settings.hapticsEnabled(context)) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (isDoubleTap) {
+                                    // Double tap : poser un coin (4 taps = contour ancré) ; 5e tap = effacer
+                                    if (docMode != Settings.DOC_DETECT_OPENCV) {
+                                        docMode = Settings.DOC_DETECT_OPENCV
+                                        Settings.setDocDetectMode(context, Settings.DOC_DETECT_OPENCV)
+                                    }
+                                    if (manualCorners.size < 4) {
+                                        docAnalyzer.requestManualCorner(down.position.x, down.position.y,
+                                            rootSize.width.toFloat(), rootSize.height.toFloat())
+                                        val updated = manualCorners + down.position
+                                        manualCorners = updated
+                                        if (Settings.hapticsEnabled(context)) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        AppToast.post(if (updated.size < 4) "Coin ${updated.size}/4" else "Contour ancré — tap maintenu pour capturer. Double tap pour effacer")
+                                    } else {
+                                        docAnalyzer.requestManualClear()
+                                        manualCorners = emptyList()
+                                        AppToast.post("Contour manuel effacé")
                                     }
                                     lastTapAt = 0L
                                 } else {
                                     if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
                                     // Verrou de cible OCV : indépendant du réglage AF (le tap garde les deux rôles).
-                                    if (docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
+                                    if (manualCorners.isEmpty() && docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
                                     lastTapAt = nowTap
                                     lastTapPos = down.position
                                 }
@@ -839,6 +854,32 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // Détection document : quad projeté dans la vue (cyan = détecté, vert = aligné).
         // Isolé dans son propre composable : seul lui se recompose à chaque frame analysée.
         DocOverlay(docNeedsFrames, docFrameState, overlayResetTick)
+        // Pastilles des coins manuels : affichées tant que le contour n'est pas verrouillé côté suivi
+        if (manualCorners.isNotEmpty() && (manualCorners.size < 4 || docFrameState.value == null)) {
+            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                val accent = androidx.compose.ui.graphics.Color(0xFF00E5FF)
+                if (manualCorners.size >= 2) {
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(manualCorners[0].x, manualCorners[0].y)
+                        for (i in 1 until manualCorners.size) lineTo(manualCorners[i].x, manualCorners[i].y)
+                        if (manualCorners.size == 4) close()
+                    }
+                    drawPath(
+                        path,
+                        color = accent.copy(alpha = 0.9f),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = 2.5.dp.toPx(),
+                            pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 9f))
+                        )
+                    )
+                }
+                manualCorners.forEachIndexed { i, p ->
+                    drawCircle(accent, radius = 11.dp.toPx(), center = p,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
+                    drawCircle(androidx.compose.ui.graphics.Color.White, radius = 3.dp.toPx(), center = p)
+                }
+            }
+        }
 
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
