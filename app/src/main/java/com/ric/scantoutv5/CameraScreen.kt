@@ -564,8 +564,17 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
 
     // Auto stab : attente fenêtre stable (gyro), puis N clichés, meilleur gardé
-    fun stabCapture() {
+    fun stabCapture(requireFraming: Boolean = false) {
         if (capturing || stabJobRef.get() != null) return
+        // Contrôle de cadrage OCV pour la capture en appui maintien : exiger un quad détecté
+        if (requireFraming && docMode == Settings.DOC_DETECT_OPENCV) {
+            val frame = docFrameState.value
+            if (frame == null) {
+                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                AppToast.post("Cadrage OCV : document non détecté — capture annulée")
+                return
+            }
+        }
         // Flash forcé (ON) : un seul cliché (pas de rafale de flash). Flash auto / torche : la stab fonctionne normalement.
         if (flashStep == 1) {
             capturing = true
@@ -1143,7 +1152,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     fired = true
                                     holdingShutter = true
                                     if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    stabCapture()
+                                    stabCapture(requireFraming = true)
                                     holdingShutter = false
                                     continue
                                 }
@@ -1352,7 +1361,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     longFired = true
                                     holdingShutter = false
                                     if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    stabCapture()
+                                    stabCapture(requireFraming = true)
                                     continue
                                 }
                                 val ch = event.changes.firstOrNull { it.id == down.id } ?: break
