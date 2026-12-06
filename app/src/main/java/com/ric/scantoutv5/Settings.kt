@@ -33,6 +33,8 @@ object Settings {
     private const val KEY_PDF_LAYOUT = "pdf_layout"
     private const val KEY_PDF_QUALITY = "pdf_quality_maxdim"
     private const val KEY_PDF_QUALITY_MIG1280 = "pdf_quality_mig_1280"
+    private const val KEY_NIVEAU = "niveau_enabled"
+    private const val KEY_GRID = "grid_enabled"
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -217,6 +219,20 @@ object Settings {
 
     fun setPdfQualityMaxDim(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_PDF_QUALITY, value).apply()
+
+    /** Assistance cadrage : ligne d'horizon + lecture de l'angle (défaut ON). */
+    fun niveauEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_NIVEAU, true)
+
+    fun setNiveauEnabled(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_NIVEAU, value).apply()
+
+    /** Grille de cadrage (tiers + diagonales), défaut OFF. */
+    fun gridEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_GRID, false)
+
+    fun setGridEnabled(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_GRID, value).apply()
 
     fun barcodesEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARCODES, true)

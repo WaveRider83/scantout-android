@@ -64,6 +64,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
+import androidx.compose.material.icons.filled.LinearScale
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material3.*
 import kotlin.math.roundToInt
 import androidx.compose.runtime.*
@@ -93,6 +95,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 
 private const val HOLD_MS = 650L
+/** Seuil du niveau : en dessous, la ligne et l'angle passent au vert + haptique. */
+private const val NIVEAU_THRESHOLD_DEG = 1.5f
 
 @Composable
 fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
@@ -216,6 +220,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var focusTick by remember { mutableStateOf(0) }
     var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
     var stabAutoOn by remember { mutableStateOf(Settings.stabAuto(context)) }
+    var niveauOn by remember { mutableStateOf(Settings.niveauEnabled(context)) }
+    var gridOn by remember { mutableStateOf(Settings.gridEnabled(context)) }
     var stabShots by remember { mutableStateOf(Settings.stabShots(context)) }
     val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(holdingShutter) {
@@ -618,8 +624,28 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         )
         } // key(focusMode)
 
+        // Grille de cadrage : tiers + diagonales, par-dessus le preview, sous le niveau
+        if (gridOn) {
+            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                val c = Color(0x40FFFFFF) // alpha 0.25
+                val w = size.width
+                val h = size.height
+                val thin = 1.dp.toPx()
+                // Lignes de tiers
+                drawLine(c, androidx.compose.ui.geometry.Offset(w / 3f, 0f), androidx.compose.ui.geometry.Offset(w / 3f, h), strokeWidth = thin)
+                drawLine(c, androidx.compose.ui.geometry.Offset(2f * w / 3f, 0f), androidx.compose.ui.geometry.Offset(2f * w / 3f, h), strokeWidth = thin)
+                drawLine(c, androidx.compose.ui.geometry.Offset(0f, h / 3f), androidx.compose.ui.geometry.Offset(w, h / 3f), strokeWidth = thin)
+                drawLine(c, androidx.compose.ui.geometry.Offset(0f, 2f * h / 3f), androidx.compose.ui.geometry.Offset(w, 2f * h / 3f), strokeWidth = thin)
+                // Diagonales (plus fines)
+                drawLine(c, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(w, h), strokeWidth = thin * 0.8f)
+                drawLine(c, androidx.compose.ui.geometry.Offset(w, 0f), androidx.compose.ui.geometry.Offset(0f, h), strokeWidth = thin * 0.8f)
+            }
+        }
+
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
+        // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
+        var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
         DisposableEffect(Unit) {
             val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
@@ -627,18 +653,31 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 override fun onSensorChanged(e: SensorEvent) {
                     val gx = e.values[0]; val gy = e.values[1]; val gz = e.values[2]
                     val inPlane = kotlin.math.hypot(gx, gy)
-                    horizonTilt = if (inPlane < 2.5f) Float.NaN else kotlin.math.atan2(gx, -gy)
+                    val tilt = if (inPlane < 2.5f) Float.NaN else kotlin.math.atan2(gx, -gy)
+                    horizonTilt = tilt
+                    niveauLevel = if (tilt.isNaN()) null
+                        else kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) < NIVEAU_THRESHOLD_DEG
                 }
                 override fun onAccuracyChanged(s: Sensor?, a: Int) {}
             }
             if (grav != null) sm?.registerListener(listener, grav, SensorManager.SENSOR_DELAY_GAME)
             onDispose { sm?.unregisterListener(listener) }
         }
-        if (!horizonTilt.isNaN()) {
+        // Haptique : un coup court par passage > 1,5° -> ≤ 1,5° (jamais en boucle)
+        var prevNiveauLevel by remember { mutableStateOf<Boolean?>(null) }
+        LaunchedEffect(niveauLevel) {
+            val cur = niveauLevel
+            val crossed = cur == true && prevNiveauLevel == false
+            prevNiveauLevel = cur
+            if (crossed && niveauOn && Settings.hapticsEnabled(context)) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+        if (niveauOn && !horizonTilt.isNaN()) {
             androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
                 val tilt = horizonTilt
                 val deg = Math.toDegrees(tilt.toDouble()).toFloat()
-                val level = kotlin.math.abs(deg) < 1.5f
+                val level = kotlin.math.abs(deg) < NIVEAU_THRESHOLD_DEG
                 // Pendant une stab : la ligne passe rouge -> jaune -> vert selon la stabilité mesurée
                 val c = if (stabilizing) {
                     val q = stabQuality.coerceIn(0f, 1f)
@@ -658,6 +697,18 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 drawLine(c, androidx.compose.ui.geometry.Offset(cx - dx - nx, cy - dy - ny), androidx.compose.ui.geometry.Offset(cx - dx + nx, cy - dy + ny), strokeWidth = 3f)
                 drawLine(c, androidx.compose.ui.geometry.Offset(cx + dx - nx, cy + dy - ny), androidx.compose.ui.geometry.Offset(cx + dx + nx, cy + dy + ny), strokeWidth = 3f)
             }
+            // Lecture chiffrée de l'inclinaison, sous la ligne
+            val degAbs = kotlin.math.abs(Math.toDegrees(horizonTilt.toDouble()).toFloat())
+            Text(
+                text = String.format(java.util.Locale.FRANCE, "%.1f°", degAbs),
+                color = if (degAbs < NIVEAU_THRESHOLD_DEG) Color(0xFF00E676) else Color(0xE6FFFFFF),
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(y = 44.dp)
+                    .background(Color(0x6605070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            )
         }
 
         // Sélecteur de groupe (haut gauche) + badge traitement de fond
@@ -728,6 +779,20 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }) {
                 Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
                     tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+            }
+            IconButton(onClick = {
+                niveauOn = !niveauOn
+                Settings.setNiveauEnabled(context, niveauOn)
+            }) {
+                Icon(Icons.Default.LinearScale, contentDescription = "Niveau (ligne d'horizon et angle)",
+                    tint = if (niveauOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+            }
+            IconButton(onClick = {
+                gridOn = !gridOn
+                Settings.setGridEnabled(context, gridOn)
+            }) {
+                Icon(Icons.Default.GridOn, contentDescription = "Grille de cadrage",
+                    tint = if (gridOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
             }
         }
 
