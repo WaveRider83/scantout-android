@@ -232,6 +232,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var stabQuality by remember { mutableStateOf(0f) }
     var showValidated by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var lastTapAt by remember { mutableStateOf(0L) }
+    var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     var focusTick by remember { mutableStateOf(0) }
     var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
     var stabAutoOn by remember { mutableStateOf(Settings.stabAuto(context)) }
@@ -724,9 +726,24 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         if (pressed.isEmpty()) {
                             if (!pinching && totalPan.getDistance() < viewConfiguration.touchSlop &&
                                 System.currentTimeMillis() - downTime < 300) {
-                                if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
-                                // Verrou de cible OCV : indépendant du réglage AF (le tap garde les deux rôles).
-                                if (docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
+                                val nowTap = System.currentTimeMillis()
+                                val isDoubleTap = nowTap - lastTapAt < 350 &&
+                                    (down.position - lastTapPos).getDistance() < 96f
+                                if (isDoubleTap && docMode == Settings.DOC_DETECT_OPENCV) {
+                                    // Double tap : on relâche la cible et on relance la détection à zéro
+                                    docAnalyzer.requestUnlock()
+                                    AppToast.post("Nouvelle détection…")
+                                    if (Settings.hapticsEnabled(context)) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    lastTapAt = 0L
+                                } else {
+                                    if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
+                                    // Verrou de cible OCV : indépendant du réglage AF (le tap garde les deux rôles).
+                                    if (docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
+                                    lastTapAt = nowTap
+                                    lastTapPos = down.position
+                                }
                             }
                             break
                         }
