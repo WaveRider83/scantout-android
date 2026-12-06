@@ -187,6 +187,9 @@ private fun buildShareSections(context: android.content.Context, files: List<Fil
     return sections
 }
 
+// Scope applicatif pour les tâches lancées depuis un dialogue qui va se fermer
+private val appShareScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+
 private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
     val pageW = PdfKit.PAGE_W; val pageH = PdfKit.PAGE_H; val margin = PdfKit.MARGIN
@@ -469,7 +472,6 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
     var name by remember(files) { mutableStateOf(allSuggestions.firstOrNull() ?: "captures_ocr") }
     val suggestions = allSuggestions
     val step = asPdf
-    val scope = rememberCoroutineScope()
     if (step == null) {
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -498,7 +500,7 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
             Row {
                 TextButton(onClick = {
                     if (step) android.widget.Toast.makeText(context, "Génération du PDF…", android.widget.Toast.LENGTH_SHORT).show()
-                    scope.launch {
+                    appShareScope.launch {
                         val ok = saveToPhone(context, files, step, name, sections)
                         android.widget.Toast.makeText(
                             context,
@@ -511,7 +513,7 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
                 TextButton(onClick = {
                     if (step) android.widget.Toast.makeText(context, "Génération du PDF…", android.widget.Toast.LENGTH_SHORT).show()
                     onDismiss()
-                    scope.launch { shareCaptures(context, files, step, name, sections) }
+                    appShareScope.launch { shareCaptures(context, files, step, name, sections) }
                 }) { Text("Partager") }
             }
         },
