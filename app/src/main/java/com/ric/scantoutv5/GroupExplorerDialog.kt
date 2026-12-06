@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Liste plate et défilante de TOUS les groupes (parcours profondeur d'abord, indentée par niveau).
- * - Mode normal (pickTarget == null) : tap = activer le groupe pour la caméra.
+ * - Mode normal (pickTarget == null) : tap = activer le groupe pour la caméra (pas de désélection possible).
  * - Mode destination (pickTarget != null) : tap = choisir cette destination ; la racine est une destination valide.
  */
 @Composable
@@ -178,7 +178,7 @@ fun GroupExplorerDialog(
                         }
                     }
                     Spacer(Modifier.height(4.dp))
-                } else if (!searching) {
+                } else if (!searching && pickTarget != null) {
                     Row(
                         Modifier
                             .fillMaxWidth()
