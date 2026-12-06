@@ -48,7 +48,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.LocalFlorist
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.MotionPhotosOn
-import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.History
@@ -206,7 +205,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     var secondShutterPos by remember { mutableStateOf(Settings.secondShutterPos(context)) }
     var holdingShutter by remember { mutableStateOf(false) }
-    var burstStep by remember { mutableStateOf<Int?>(null) }
+    var stabStep by remember { mutableStateOf<Int?>(null) }
     var stabilizing by remember { mutableStateOf(false) }
     var stabQuality by remember { mutableStateOf(0f) }
     var showValidated by remember { mutableStateOf(false) }
@@ -214,9 +213,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var focusTick by remember { mutableStateOf(0) }
     var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
     var stabAutoOn by remember { mutableStateOf(Settings.stabAuto(context)) }
-    var burstOn by remember { mutableStateOf(Settings.burstEnabled(context)) }
-    var burstCount by remember { mutableStateOf(Settings.burstCount(context)) }
-    var stabTimeoutMs by remember { mutableStateOf(Settings.stabTimeoutMs(context)) }
+    var stabShots by remember { mutableStateOf(Settings.stabShots(context)) }
     val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(holdingShutter) {
         if (holdingShutter) {
@@ -313,45 +310,19 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         )
     }
 
-    // Rafale « meilleure image » : 4 frames sur ~0,8 s, netteté = variance du Laplacien, on garde la meilleure.
-    fun burstCapture() {
-        if (capturing) return
-        capturing = true
-        autoScope.launch {
-            val shots = mutableListOf<File>()
-            val total = Settings.burstCount(context)
-            repeat(total) { i ->
-                burstStep = i + 1
-                takePhotoOnce()?.let { shots.add(it) }
-                if (i < total - 1) kotlinx.coroutines.delay(220)
-            }
-            burstStep = null
-            if (shots.isEmpty()) {
-                capturing = false
-                Toast.makeText(context, "Échec rafale", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            val best = kotlinx.coroutines.withContext(Dispatchers.Default) {
-                shots.maxByOrNull { f ->
-                    CapturesStore.decodeBitmap(f, 512)?.let { BlurDetector.varianceCentered(it) } ?: -1.0
-                } ?: shots.first()
-            }
-            shots.filter { it != best }.forEach { it.delete() }
-            processCaptured(best)
-            capturing = false
-        }
-    }
-
-    // Stab assistée OCR : 3 clichés, top-2 par netteté, départage par richesse OCR (chars + bonus code-barres)
+    // Auto stab : N clichés (réglage 2-5), le meilleur par netteté, départage OCR des 2 meilleurs
     fun captureBestOfStable() {
         if (capturing) return
         capturing = true
         autoScope.launch {
             val shots = mutableListOf<File>()
-            repeat(3) { i ->
+            val total = Settings.stabShots(context)
+            repeat(total) { i ->
+                stabStep = i + 1
                 takePhotoOnce()?.let { shots.add(it) }
-                if (i < 2) kotlinx.coroutines.delay(250)
+                if (i < total - 1) kotlinx.coroutines.delay(250)
             }
+            stabStep = null
             if (shots.isEmpty()) {
                 capturing = false
                 Toast.makeText(context, "Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""), Toast.LENGTH_LONG).show()
@@ -417,8 +388,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         )
     }
 
-    // Hybride : attente d'une fenêtre stable (gyro) -> tir unique ; sinon repli sur la rafale.
-    fun stableCaptureOrBurst() {
+    // Auto stab : attente fenêtre stable (gyro), puis N clichés, meilleur gardé
+    fun stabCapture() {
         if (capturing) return
         // Flash actif (on/auto) : un seul cliché, pas de rafale ni de best-of-3
         if (flashStep == 1 || flashStep == 2) {
@@ -430,9 +401,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
             return
         }
-        val stab = Settings.stabAuto(context)
-        val burst = Settings.burstEnabled(context)
-        if (!stab && !burst) {
+        if (!Settings.stabAuto(context)) {
             capturing = true
             autoScope.launch {
                 val shot = takePhotoOnce()
@@ -441,15 +410,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
             return
         }
-        if (!stab) { burstCapture(); return }
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         if (sm == null || gyro == null) {
-            if (burst) burstCapture()
-            else {
-                capturing = true
-                autoScope.launch { val f = takePhotoOnce(); capturing = false; if (f != null) processCaptured(f) }
-            }
+            captureBestOfStable()
             return
         }
         stabilizing = true
@@ -477,20 +441,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
         autoScope.launch {
             sm.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME)
-            val stable = kotlinx.coroutines.withTimeoutOrNull(Settings.stabTimeoutMs(context)) { stableAt.await() } != null
+            // Fenêtre stable non trouvée en 2 s : on prend quand même les N clichés et on garde le meilleur
+            val stable = kotlinx.coroutines.withTimeoutOrNull(2000L) { stableAt.await() } != null
             sm.unregisterListener(listener)
             stabilizing = false
             stabQuality = 0f
-            if (stable) {
-                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                captureBestOfStable()
-            } else if (Settings.burstEnabled(context)) {
-                burstCapture()
-            } else {
-                // Pas stable dans le délai imparti : best-of-3 plutôt qu'un cliché unique au hasard
-                Toast.makeText(context, "Pas stabilisé — meilleure photo gardée", Toast.LENGTH_SHORT).show()
-                captureBestOfStable()
-            }
+            if (stable && Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            captureBestOfStable()
         }
     }
 
@@ -675,13 +632,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
                     tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
             }
-            IconButton(onClick = {
-                burstOn = !burstOn
-                Settings.setBurstEnabled(context, burstOn)
-            }) {
-                Icon(Icons.Default.BurstMode, contentDescription = "Rafale au maintien",
-                    tint = if (burstOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-            }
         }
 
         // Flash / torche (haut droite, sous les toggles)
@@ -766,7 +716,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     fired = true
                                     holdingShutter = true
                                     if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    stableCaptureOrBurst()
+                                    stabCapture()
                                     holdingShutter = false
                                     continue
                                 }
@@ -874,21 +824,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.BurstMode, contentDescription = null) },
-                        text = { Text("Rafale : $burstCount images") },
-                        onClick = {
-                            burstCount = if (burstCount >= 8) 2 else burstCount + 1
-                            Settings.setBurstCount(context, burstCount)
-                        }
-                    )
-                    DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.MotionPhotosOn, contentDescription = null) },
-                        text = { Text("Stab. auto : ${stabTimeoutMs / 1000.0} s max") },
+                        text = { Text("Stab. auto : $stabShots photos") },
                         onClick = {
-                            val steps = listOf(1000L, 1500L, 2000L, 3000L, 4000L, 5000L)
-                            val i = steps.indexOf(stabTimeoutMs)
-                            stabTimeoutMs = steps[(i + 1) % steps.size]
-                            Settings.setStabTimeoutMs(context, stabTimeoutMs)
+                            stabShots = if (stabShots >= 5) 2 else stabShots + 1
+                            Settings.setStabShots(context, stabShots)
                         }
                     )
                     DropdownMenuItem(
@@ -973,7 +913,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     longFired = true
                                     holdingShutter = false
                                     if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    stableCaptureOrBurst()
+                                    stabCapture()
                                     continue
                                 }
                                 val ch = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -1038,7 +978,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
                 Icon(
                     Icons.Default.PhotoCamera,
-                    contentDescription = "2e déclencheur (tap : photo, maintien : rafale)",
+                    contentDescription = "2e déclencheur (tap : photo, maintien : stab auto)",
                     tint = if (holdingShutter) Color(0xFF00E5FF) else Color(0xCCFFFFFF),
                     modifier = Modifier.size(26.dp)
                 )
@@ -1051,7 +991,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         .background(Color(0xCC05070F)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("${Settings.burstCount(context)}", color = Color(0xFF00E5FF), fontSize = 9.sp, style = MaterialTheme.typography.labelSmall)
+                    Text("${Settings.stabShots(context)}", color = Color(0xFF00E5FF), fontSize = 9.sp, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -1092,7 +1032,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
 
         // Indicateur de rafale (maintien du 2e déclencheur)
-        burstStep?.let { step ->
+        stabStep?.let { step ->
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1101,7 +1041,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
                 Text(
-                    "RAFALE $step/${Settings.burstCount(context)}",
+                    "STAB $step/${Settings.stabShots(context)}",
                     color = Color(0xFF00E5FF),
                     style = MaterialTheme.typography.labelLarge
                 )
