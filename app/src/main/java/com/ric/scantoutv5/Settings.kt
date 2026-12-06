@@ -36,6 +36,13 @@ object Settings {
     private const val KEY_NIVEAU = "niveau_enabled"
     private const val KEY_GRID = "grid_enabled"
     private const val KEY_DOC_DETECT = "doc_detect_enabled"
+    private const val KEY_DOC_DETECT_MODE = "doc_detect_mode"
+    private const val KEY_DOC_DETECT_MODE_MIGRATED = "doc_detect_mode_migrated_v1"
+
+    /** Détection document : 0 = OFF (défaut), 1 = OpenCV, 2 = ML Kit. */
+    const val DOC_DETECT_OFF = 0
+    const val DOC_DETECT_OPENCV = 1
+    const val DOC_DETECT_MLKIT = 2
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -235,12 +242,40 @@ object Settings {
     fun setGridEnabled(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_GRID, value).apply()
 
-    /** Détection du document (quad OpenCV + haptique alignement), défaut OFF. */
-    fun docDetectEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DOC_DETECT, false)
+    /**
+     * Mode de détection document : [DOC_DETECT_OFF] (défaut), [DOC_DETECT_OPENCV], [DOC_DETECT_MLKIT].
+     * Migration unique : l'ancien booléen `doc_detect_enabled = true` devient le mode OpenCV.
+     */
+    fun docDetectMode(context: Context): Int {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!p.getBoolean(KEY_DOC_DETECT_MODE_MIGRATED, false)) {
+            val mode = if (p.contains(KEY_DOC_DETECT_MODE)) {
+                p.getInt(KEY_DOC_DETECT_MODE, DOC_DETECT_OFF)
+            } else if (p.getBoolean(KEY_DOC_DETECT, false)) {
+                DOC_DETECT_OPENCV
+            } else {
+                DOC_DETECT_OFF
+            }.coerceIn(DOC_DETECT_OFF, DOC_DETECT_MLKIT)
+            p.edit().putInt(KEY_DOC_DETECT_MODE, mode).putBoolean(KEY_DOC_DETECT_MODE_MIGRATED, true).apply()
+            return mode
+        }
+        return p.getInt(KEY_DOC_DETECT_MODE, DOC_DETECT_OFF).coerceIn(DOC_DETECT_OFF, DOC_DETECT_MLKIT)
+    }
+
+    fun setDocDetectMode(context: Context, mode: Int) {
+        val m = mode.coerceIn(DOC_DETECT_OFF, DOC_DETECT_MLKIT)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_DOC_DETECT_MODE, m)
+            .putBoolean(KEY_DOC_DETECT_MODE_MIGRATED, true)
+            .putBoolean(KEY_DOC_DETECT, m != DOC_DETECT_OFF) // compat lecture legacy
+            .apply()
+    }
+
+    /** Compat : la détection est-elle active (un des deux analyseurs) ? */
+    fun docDetectEnabled(context: Context): Boolean = docDetectMode(context) != DOC_DETECT_OFF
 
     fun setDocDetectEnabled(context: Context, value: Boolean) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DOC_DETECT, value).apply()
+        setDocDetectMode(context, if (value) DOC_DETECT_OPENCV else DOC_DETECT_OFF)
 
     fun barcodesEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARCODES, true)
