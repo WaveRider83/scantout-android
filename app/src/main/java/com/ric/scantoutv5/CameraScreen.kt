@@ -100,12 +100,11 @@ private const val NIVEAU_THRESHOLD_DEG = 1.5f
 /** Haptique : un coup court quand on repasse sur 0 (à ±0,5°, bruit capteur). */
 private const val NIVEAU_HAPTIC_ZERO_DEG = 0.5f
 /** Lissage passe-bas du tilt (0..1) : plus bas = moins nerveux. */
-private const val NIVEAU_SMOOTH = 0.15f
+private const val NIVEAU_SMOOTH = 0.08f
 /** Inclinaison qui amène la bulle d'un bord à l'autre de la piste (au-delà : butée). */
 private const val NIVEAU_FULL_TILT_DEG = 20f
 /** Piste du niveau à bulle : largeur, place réservée à la pastille d'angle, hauteur de la zone tap. */
 private val NIVEAU_TRACK_W = 220.dp
-private val NIVEAU_PASTILLE_W = 44.dp
 private val NIVEAU_TOUCH_H = 64.dp
 
 @Composable
@@ -674,7 +673,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     smooth = if (smooth.isNaN()) raw else smooth + (raw - smooth) * NIVEAU_SMOOTH
                     var tilt = smooth
                     // zone morte : sous 0,3°, on affiche 0 pour un niveau qui ne tremble pas
-                    if (kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) < 0.3f) tilt = 0f
+                    if (kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) < 0.5f) tilt = 0f
                     horizonTilt = tilt
                     niveauLevel = kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) <= NIVEAU_HAPTIC_ZERO_DEG
                 }
@@ -734,8 +733,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     }
             ) {
                 Row(modifier = Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
-                    // Réservation symétrique à la pastille : la piste reste centrée sur l'écran
-                    Spacer(Modifier.width(NIVEAU_PASTILLE_W + 4.dp))
                     androidx.compose.foundation.Canvas(modifier = Modifier.width(NIVEAU_TRACK_W).height(20.dp)) {
                         val cy = size.height / 2f
                         val half = size.width / 2f
@@ -754,22 +751,23 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         drawCircle(bubbleColor, r, androidx.compose.ui.geometry.Offset(bx, cy))
                         drawCircle(Color(0x6605070F), r, androidx.compose.ui.geometry.Offset(bx, cy), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
                     }
-                    Spacer(Modifier.width(4.dp))
-                    // Pastille d'angle, collée à l'extrémité droite de la piste
-                    Box(modifier = Modifier.width(NIVEAU_PASTILLE_W), contentAlignment = Alignment.CenterStart) {
-                        Text(
-                            text = String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(deg)),
-                            color = if (level) Color(0xFF00E676) else Color(0xFFCFD8DC),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier
-                                .background(Color(0x4D05070F), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
                 }
             }
+        }
+        // Lecture de l'angle en haut d'écran (masquée téléphone à plat)
+        if (niveauOn && !horizonTilt.isNaN()) {
+            val degTop = Math.toDegrees(horizonTilt.toDouble()).toFloat()
+            val levelTop = kotlin.math.abs(degTop) < NIVEAU_THRESHOLD_DEG
+            Text(
+                text = String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(degTop)),
+                color = if (levelTop) Color(0xFF00E676) else Color(0xFFECEFF8),
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp)
+                    .background(Color(0x5505070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            )
         }
 
         // Sélecteur de groupe (haut gauche) + badge traitement de fond
