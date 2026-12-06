@@ -1814,33 +1814,53 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 @Composable
 private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>) {
     if (!enabled) return
-    val frame = frameState.value ?: return
-    // coins magnétiques : positions affichées lissées vers la cible (lerp 0.3/frame) → effet « aimanté »
-    val shown = remember { mutableStateOf<List<androidx.compose.ui.geometry.Offset>?>(null) }
+    val frame = frameState.value
+    val tracker = remember { OverlayTracker() }
+    // Mémorise les dernières métadonnées d'image connues (dimensions, couleur) pour le fondu de sortie
+    val meta = remember { androidx.compose.runtime.mutableStateOf<DocFrame?>(null) }
+    if (frame != null) meta.value = frame
+    // Détection -> tracker (coordonnées image, indépendantes de la taille de la vue)
+    LaunchedEffect(frame) {
+        val f = frame
+        if (f == null) {
+            tracker.onFrame(null, System.nanoTime())
+        } else {
+            val arr = FloatArray(8) { i ->
+                val pt = f.quad[i / 2]
+                if (i % 2 == 0) pt.x else pt.y
+            }
+            tracker.onFrame(arr, System.nanoTime())
+        }
+    }
+    // Boucle de rendu : interpolation temporelle à chaque vsync (60/120 Hz)
+    var out by remember { mutableStateOf<OverlayTracker.Out?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            androidx.compose.runtime.withFrameNanos {
+                out = tracker.sample(System.nanoTime())
+            }
+        }
+    }
     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-        val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, size.width, size.height)
+        val o = out ?: return@Canvas
+        val m = meta.value ?: return@Canvas
+        val pts = List(4) { Pt(o.x[it * 2], o.x[it * 2 + 1]) }
+        val mapped = DocGeometry.mapToView(pts, m.width, m.height, size.width, size.height)
             .map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
         if (mapped.size != 4) return@Canvas
+        val alpha = o.alpha
         val col = when {
-            frame.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
-            frame.aligned -> Color(0xFF00E676)
+            m.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
+            m.aligned -> Color(0xFF00E676)
             else -> Color(0xFF00E5FF)
-        }
-        // interpolation magnétique (persistante entre frames via remember)
-        val cur = shown.value
-        val next = if (cur == null) mapped else cur.mapIndexed { i, p ->
-            val t = mapped[i]
-            androidx.compose.ui.geometry.Offset(p.x + (t.x - p.x) * 0.22f, p.y + (t.y - p.y) * 0.22f)
-        }
-        shown.value = next
-        // quad complet en filigrane
+        }.copy(alpha = alpha)
         val path = androidx.compose.ui.graphics.Path().apply {
-            moveTo(next[0].x, next[0].y)
-            for (i in 1 until 4) lineTo(next[i].x, next[i].y)
+            moveTo(mapped[0].x, mapped[0].y)
+            for (i in 1 until 4) lineTo(mapped[i].x, mapped[i].y)
             close()
         }
-        drawPath(path, color = col.copy(alpha = if (frame.approx) 0.9f else 0.28f),
-            style = if (frame.approx) {
+        drawPath(path, color = col.copy(alpha = col.alpha * (if (m.approx) 0.9f else 0.28f)),
+            style = if (m.approx) {
                 androidx.compose.ui.graphics.drawscope.Stroke(
                     width = 2.5.dp.toPx(),
                     pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
@@ -1848,9 +1868,8 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             } else {
                 androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
             })
-        if (frame.approx) {
-            // Pas d'équerres de cadrage : un quad approximé n'est pas une cible fiable.
-            for (p in next) drawCircle(col, radius = 3.dp.toPx(), center = p)
+        if (m.approx) {
+            for (p in mapped) drawCircle(col, radius = 3.dp.toPx(), center = p)
             return@Canvas
         }
         // équerres de cadrage aux 4 coins (halo + trait net)
@@ -1858,9 +1877,9 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         val stroke = 4.5.dp.toPx()
         val halo = 9.dp.toPx()
         for (i in 0 until 4) {
-            val p = next[i]
-            val prev = next[(i + 3) % 4]
-            val nxt = next[(i + 1) % 4]
+            val p = mapped[i]
+            val prev = mapped[(i + 3) % 4]
+            val nxt = mapped[(i + 1) % 4]
             val vPrev = prev - p; val vNext = nxt - p
             val lPrev = kotlin.math.hypot(vPrev.x, vPrev.y)
             val lNext = kotlin.math.hypot(vNext.x, vNext.y)
@@ -1869,7 +1888,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             val uNext = androidx.compose.ui.geometry.Offset(vNext.x / lNext, vNext.y / lNext)
             val a = androidx.compose.ui.geometry.Offset(p.x + uPrev.x * arm, p.y + uPrev.y * arm)
             val b = androidx.compose.ui.geometry.Offset(p.x + uNext.x * arm, p.y + uNext.y * arm)
-            listOf(halo to col.copy(alpha = 0.30f), stroke to col).forEach { (w, c) ->
+            listOf(halo to col.copy(alpha = col.alpha * 0.30f), stroke to col).forEach { (w, c) ->
                 drawLine(c, a, p, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
                 drawLine(c, p, b, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
             }
