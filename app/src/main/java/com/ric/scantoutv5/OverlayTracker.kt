@@ -26,6 +26,12 @@ class OverlayTracker {
     private var lastSampleNs = 0L
     private var lostNs = -1L
 
+    // Réglages d'amortissement (ajustés terrain)
+    private val LEAD_MAX_S = 0.06f      // extrapolation max 60 ms (était 150)
+    private val VEL_EMA_OLD = 0.75f     // inertie de la vélocité (était 0.6)
+    private val VEL_CLAMP = 2500f       // px/s max par axe
+    private val TARGET_EMA = 0.55f      // lissage de la cible détectée avant ressort
+
     /** Quadri interpolé vers la détection courante, null si rien n'a jamais été vu. */
     fun onFrame(quad: FloatArray?, nowNs: Long) {
         if (quad == null) {
@@ -37,11 +43,15 @@ class OverlayTracker {
             if (dt > 0.004 && dt < 0.5) {
                 for (i in 0 until 8) {
                     val v = (quad[i] - target[i]) / dt.toFloat()
-                    vel[i] = 0.6f * vel[i] + 0.4f * v
+                    vel[i] = (VEL_EMA_OLD * vel[i] + (1f - VEL_EMA_OLD) * v).coerceIn(-VEL_CLAMP, VEL_CLAMP)
                 }
             }
         }
-        quad.copyInto(target)
+        if (hasTarget) {
+            for (i in 0 until 8) target[i] = TARGET_EMA * quad[i] + (1f - TARGET_EMA) * target[i]
+        } else {
+            quad.copyInto(target)
+        }
         hasTarget = true
         lostNs = -1L
         lastDetectNs = nowNs
@@ -52,7 +62,7 @@ class OverlayTracker {
         val dt = if (lastSampleNs == 0L) 1f / 120f else ((nowNs - lastSampleNs) / 1e9f).coerceIn(0.001f, 0.05f)
         lastSampleNs = nowNs
         // extrapolation bornée à 150 ms au-delà de la dernière détection
-        val lead = min(((nowNs - lastDetectNs) / 1e9f), 0.15f)
+        val lead = min(((nowNs - lastDetectNs) / 1e9f), LEAD_MAX_S)
         val px = FloatArray(8) { target[it] + vel[it] * lead }
         if (!dispInit) {
             px.copyInto(disp)
