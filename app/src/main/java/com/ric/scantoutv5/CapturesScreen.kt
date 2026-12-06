@@ -250,11 +250,11 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
         finishPage()
     }
 
-    // Grille 2 x 3 = 6 captures par page. Images bornées à 1600 px (loadRotatedBitmap)
-    // puis ré-encodées en JPEG q77 (aplatit l'alpha, borne le poids embarqué dans le PDF).
+    // Grille 2 x 3 = 6 captures par page. Images bornées à 1280 px (loadRotatedBitmap)
+    // puis ré-encodées en JPEG q70 (aplatit l'alpha, borne le poids embarqué dans le PDF).
     fun jpegRoundTrip(src: android.graphics.Bitmap): android.graphics.Bitmap {
         val bos = java.io.ByteArrayOutputStream()
-        src.compress(android.graphics.Bitmap.CompressFormat.JPEG, 77, bos)
+        src.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, bos)
         val bytes = bos.toByteArray()
         return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: src
     }
@@ -287,7 +287,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
                 val col = i % 2; val row = i / 2
                 val cellX = margin + col * (cellW + gap)
                 val cellY = gridTop + row * (cellH + gap)
-                loadRotatedBitmap(context, f, 1600)?.let { raw ->
+                loadRotatedBitmap(context, f, 1280)?.let { raw ->
                     val bmp = jpegRoundTrip(raw)
                     val scale = minOf(cellW / bmp.width, imgMaxH / bmp.height, 1f)
                     val w = bmp.width * scale; val h = bmp.height * scale
