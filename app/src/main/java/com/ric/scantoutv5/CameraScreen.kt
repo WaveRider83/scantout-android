@@ -234,6 +234,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var overlayResetTick by remember { mutableStateOf(0L) }
     var manualCorners by remember { mutableStateOf(listOf<Offset>()) }
+    var manualAnchored by remember { mutableStateOf(false) }
     var lastTapAt by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     var focusTick by remember { mutableStateOf(0) }
@@ -315,6 +316,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         mlKitAnalyzer.enabled = docMode == Settings.DOC_DETECT_MLKIT
         docFrameState.value = null // aucun quad résiduel de l'ancien analyseur
         manualCorners = emptyList()           // sortie du contour manuel
+        manualAnchored = false
         docAnalyzer.requestManualClear()
         when (docMode) {
             Settings.DOC_DETECT_OPENCV -> imageAnalysis.setAnalyzer(docExecutor, docAnalyzer)
@@ -739,25 +741,38 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                         docMode = Settings.DOC_DETECT_OPENCV
                                         Settings.setDocDetectMode(context, Settings.DOC_DETECT_OPENCV)
                                     }
-                                    if (manualCorners.size < 4) {
-                                        docAnalyzer.requestManualCorner(down.position.x, down.position.y,
-                                            rootSize.width.toFloat(), rootSize.height.toFloat())
-                                        val updated = manualCorners + down.position
-                                        manualCorners = updated
-                                        if (Settings.hapticsEnabled(context)) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val w = rootSize.width.toFloat()
+                                    val h = rootSize.height.toFloat()
+                                    when {
+                                        manualAnchored || manualCorners.size >= 4 -> {
+                                            docAnalyzer.requestManualClear()
+                                            manualCorners = emptyList()
+                                            manualAnchored = false
+                                            AppToast.post("Contour effacé")
                                         }
-                                        AppToast.post(if (updated.size < 4) "Coin ${updated.size}/4" else "Contour ancré — tap maintenu pour capturer. Double tap pour effacer")
-                                    } else {
-                                        docAnalyzer.requestManualClear()
-                                        manualCorners = emptyList()
-                                        AppToast.post("Contour manuel effacé")
+                                        manualCorners.isEmpty() -> {
+                                            // Double tap sur l'objet : encadrement auto (sinon 1er coin manuel en secours)
+                                            docAnalyzer.requestAutoSelect(down.position.x, down.position.y, w, h)
+                                            manualCorners = listOf(down.position)
+                                            if (Settings.hapticsEnabled(context)) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
+                                        else -> {
+                                            docAnalyzer.requestManualCorner(down.position.x, down.position.y, w, h)
+                                            val updated = manualCorners + down.position
+                                            manualCorners = updated
+                                            if (Settings.hapticsEnabled(context)) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            AppToast.post(if (updated.size < 4) "Coin ${updated.size}/4" else "Contour ancré — double tap pour effacer")
+                                        }
                                     }
                                     lastTapAt = 0L
                                 } else {
                                     if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
                                     // Verrou de cible OCV : indépendant du réglage AF (le tap garde les deux rôles).
-                                    if (manualCorners.isEmpty() && docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
+                                    if (manualCorners.isEmpty() && !manualAnchored && docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
                                     lastTapAt = nowTap
                                     lastTapPos = down.position
                                 }
@@ -853,9 +868,20 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
         // Détection document : quad projeté dans la vue (cyan = détecté, vert = aligné).
         // Isolé dans son propre composable : seul lui se recompose à chaque frame analysée.
+        // Suit l'état du suivi manuel : verrouillé → ancré (pastilles masquées) ; perte → reset auto
+        LaunchedEffect(docFrameState.value) {
+            val f = docFrameState.value
+            if (f != null && f.lockState == com.ric.scantoutv5.DocLockState.LOCKED && !f.approx && manualCorners.isNotEmpty()) {
+                manualCorners = emptyList()
+                manualAnchored = true
+            } else if (f == null && (manualAnchored || manualCorners.size >= 4)) {
+                manualCorners = emptyList()
+                manualAnchored = false
+            }
+        }
         DocOverlay(docNeedsFrames, docFrameState, overlayResetTick)
         // Pastilles des coins manuels : affichées tant que le contour n'est pas verrouillé côté suivi
-        if (manualCorners.isNotEmpty() && (manualCorners.size < 4 || docFrameState.value == null)) {
+        if (manualCorners.isNotEmpty() && !manualAnchored) {
             androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
                 val accent = androidx.compose.ui.graphics.Color(0xFF00E5FF)
                 if (manualCorners.size >= 2) {
