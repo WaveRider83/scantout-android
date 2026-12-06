@@ -97,6 +97,10 @@ import kotlinx.coroutines.Dispatchers
 private const val HOLD_MS = 650L
 /** Seuil du niveau : en dessous, la bulle et l'angle passent au vert + haptique. */
 private const val NIVEAU_THRESHOLD_DEG = 1.5f
+/** Haptique : un coup court quand on repasse sur 0 (à ±0,5°, bruit capteur). */
+private const val NIVEAU_HAPTIC_ZERO_DEG = 0.5f
+/** Lissage passe-bas du tilt (0..1) : plus bas = moins nerveux. */
+private const val NIVEAU_SMOOTH = 0.15f
 /** Inclinaison qui amène la bulle d'un bord à l'autre de la piste (au-delà : butée). */
 private const val NIVEAU_FULL_TILT_DEG = 20f
 /** Piste du niveau à bulle : largeur, place réservée à la pastille d'angle, hauteur de la zone tap. */
@@ -656,20 +660,30 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
             val listener = object : SensorEventListener {
+                var smooth = Float.NaN
                 override fun onSensorChanged(e: SensorEvent) {
                     val gx = e.values[0]; val gy = e.values[1]; val gz = e.values[2]
                     val inPlane = kotlin.math.hypot(gx, gy)
-                    val tilt = if (inPlane < 2.5f) Float.NaN else kotlin.math.atan2(gx, -gy)
+                    val raw = if (inPlane < 2.5f) Float.NaN else kotlin.math.atan2(gx, -gy)
+                    if (raw.isNaN()) {
+                        smooth = Float.NaN
+                        horizonTilt = Float.NaN
+                        niveauLevel = null
+                        return
+                    }
+                    smooth = if (smooth.isNaN()) raw else smooth + (raw - smooth) * NIVEAU_SMOOTH
+                    var tilt = smooth
+                    // zone morte : sous 0,3°, on affiche 0 pour un niveau qui ne tremble pas
+                    if (kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) < 0.3f) tilt = 0f
                     horizonTilt = tilt
-                    niveauLevel = if (tilt.isNaN()) null
-                        else kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) < NIVEAU_THRESHOLD_DEG
+                    niveauLevel = kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) <= NIVEAU_HAPTIC_ZERO_DEG
                 }
                 override fun onAccuracyChanged(s: Sensor?, a: Int) {}
             }
             if (grav != null) sm?.registerListener(listener, grav, SensorManager.SENSOR_DELAY_GAME)
             onDispose { sm?.unregisterListener(listener) }
         }
-        // Haptique : un coup court par passage > 1,5° -> ≤ 1,5° (jamais en boucle)
+        // Haptique : un coup court par passage depuis hors-0 vers ≈0 (≤ 0,5°, jamais en boucle)
         var prevNiveauLevel by remember { mutableStateOf<Boolean?>(null) }
         LaunchedEffect(niveauLevel) {
             val cur = niveauLevel
