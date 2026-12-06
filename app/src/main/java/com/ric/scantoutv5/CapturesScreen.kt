@@ -322,6 +322,36 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
             finishPage()
         }
     }
+    // Pages de transcription OCR en fin de document (une entrée par capture avec OCR non vide).
+    val ocrTitlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 13f; isFakeBoldText = true; color = android.graphics.Color.rgb(24, 28, 38) }
+    val ocrBodyPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f; color = android.graphics.Color.rgb(40, 44, 56) }
+    val ocrLineH = 16f
+    val ocrTop = margin + 8f
+    val ocrBottom = pageH - margin - 20f
+    for (sec in sectionList) {
+        for (f in sec.files) {
+            val text = ocrTextOf(context, f)?.takeIf { it.isNotBlank() } ?: continue
+            val title = "OCR — ${f.name}"
+            val allLines = mutableListOf<Pair<Boolean, String>>() // true = titre
+            allLines.add(true to title)
+            for (line in PdfKit.wrapText(ocrBodyPaint, text, pageW - 2 * margin)) allLines.add(false to line)
+            var started = false
+            var y = 0f
+            fun startOcrPage() {
+                freshPage(); y = ocrTop + 12f
+                canvas!!.drawText(if (started) "$title (suite)" else title, margin, ocrTop, ocrTitlePaint)
+                started = true
+            }
+            startOcrPage()
+            for ((isTitle, line) in allLines) {
+                if (isTitle) continue
+                if (y + ocrLineH > ocrBottom) startOcrPage()
+                canvas!!.drawText(line, margin, y, ocrBodyPaint)
+                y += ocrLineH
+            }
+            finishPage()
+        }
+    }
     val dir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
     val out = java.io.File(dir, "$baseName.pdf")
     out.outputStream().use { stream ->
