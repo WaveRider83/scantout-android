@@ -200,7 +200,7 @@ private fun exifDateString(f: File): String {
 
 private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
-    val pageW = 595; val pageH = 842; val margin = 36f
+    val pageW = PdfKit.PAGE_W; val pageH = PdfKit.PAGE_H; val margin = PdfKit.MARGIN
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f; color = android.graphics.Color.BLACK }
     val headPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 10f; color = android.graphics.Color.GRAY }
@@ -240,24 +240,6 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
             doc.finishPage(p)
         }; page = null
     }
-    fun wrap(paint: android.graphics.Paint, text: String, maxWidth: Float): List<String> {
-        val out = mutableListOf<String>()
-        for (raw in text.lines()) {
-            var line = raw.trim()
-            if (line.isEmpty()) { out.add(""); continue }
-            while (line.isNotEmpty()) {
-                var count = paint.breakText(line, true, maxWidth, null)
-                if (count <= 0) count = line.length
-                if (count < line.length) {
-                    val sp = line.lastIndexOf(' ', count)
-                    if (sp > 0) count = sp
-                }
-                out.add(line.substring(0, count).trim())
-                line = line.substring(count).trimStart()
-            }
-        }
-        return out
-    }
     fun drawSectionHeader(sec: ShareSection) {
         freshPage(); skipFooter = true
         val c = canvas!!
@@ -265,13 +247,13 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
         c.drawRect(0f, 300f, pageW.toFloat(), 304f, accentPaint)
         c.drawText("G R O U P E", margin, 84f, bandKicker)
         var y = 122f
-        for (line in wrap(bandTitle, sec.title ?: "", pageW - 2 * margin)) {
+        for (line in PdfKit.wrapText(bandTitle, sec.title ?: "", pageW - 2 * margin)) {
             c.drawText(line, margin, y, bandTitle); y += 28f
         }
         y += 6f
         c.drawText("${sec.files.size} capture(s)", margin, y, bandSub)
         sec.notes?.let { notes ->
-            val lines = wrap(bandNotes, notes, pageW - 2 * margin - 32f)
+            val lines = PdfKit.wrapText(bandNotes, notes, pageW - 2 * margin - 32f)
             val boxTop = y + 22f
             val boxH = lines.size * 16f + 26f
             val bg = android.graphics.RectF(margin, boxTop, pageW - margin, boxTop + boxH)

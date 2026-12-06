@@ -177,7 +177,7 @@ object ExportOneDrive {
 
     private fun buildFichePdf(context: Context, groups: List<GroupExport>): ByteArray? {
         val doc = android.graphics.pdf.PdfDocument()
-        val pageW = 595; val pageH = 842; val margin = 36f
+        val pageW = PdfKit.PAGE_W; val pageH = PdfKit.PAGE_H; val margin = PdfKit.MARGIN
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 20f; isFakeBoldText = true; color = Color.rgb(24, 28, 38) }
         val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9.5f; color = Color.rgb(110, 118, 135) }
         val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12.5f; isFakeBoldText = true; color = Color.rgb(24, 28, 38) }
@@ -228,22 +228,7 @@ object ExportOneDrive {
             g.notes?.let { notes ->
                 // encadré notes du groupe (même esprit que la fiche de partage)
                 val notesPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9.5f; color = Color.rgb(70, 76, 92) }
-                fun wrapNotes(text: String, maxWidth: Float): List<String> {
-                    val out = mutableListOf<String>()
-                    for (raw in text.lines()) {
-                        var line = raw.trim()
-                        if (line.isEmpty()) { out.add(""); continue }
-                        while (line.isNotEmpty()) {
-                            var count = notesPaint.breakText(line, true, maxWidth, null)
-                            if (count <= 0) count = line.length
-                            if (count < line.length) { val sp = line.lastIndexOf(' ', count); if (sp > 0) count = sp }
-                            out.add(line.substring(0, count).trim())
-                            line = line.substring(count).trimStart()
-                        }
-                    }
-                    return out
-                }
-                val lines = wrapNotes(notes, pageW - 2 * margin - 20f)
+                val lines = PdfKit.wrapText(notesPaint, notes, pageW - 2 * margin - 20f)
                 val boxH = lines.size * 13f + 14f
                 ensure(boxH + 4f)
                 val boxTop = y
