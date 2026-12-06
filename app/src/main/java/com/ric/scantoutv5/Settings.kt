@@ -33,6 +33,7 @@ object Settings {
     private const val KEY_FLASH = "flash_step"
     private const val KEY_PDF_LAYOUT = "pdf_layout"
     private const val KEY_PDF_QUALITY = "pdf_quality_maxdim"
+    private const val KEY_PDF_QUALITY_MIG1280 = "pdf_quality_mig_1280"
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -211,9 +212,15 @@ object Settings {
     fun setPdfLayout(context: Context, value: String) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PDF_LAYOUT, value).apply()
 
-    /** Qualité PDF de partage : maxDim px. Défaut 1280 (Standard). */
-    fun pdfQualityMaxDim(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_PDF_QUALITY, 1280)
+    /** Qualité PDF de partage : maxDim px. Défaut 1280 (Standard). Migration unique : les anciennes installs (défaut 800) passent à 1280. */
+    fun pdfQualityMaxDim(context: Context): Int {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!p.getBoolean(KEY_PDF_QUALITY_MIG1280, false)) {
+            p.edit().putInt(KEY_PDF_QUALITY, 1280).putBoolean(KEY_PDF_QUALITY_MIG1280, true).apply()
+            return 1280
+        }
+        return p.getInt(KEY_PDF_QUALITY, 1280)
+    }
 
     fun setPdfQualityMaxDim(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_PDF_QUALITY, value).apply()
