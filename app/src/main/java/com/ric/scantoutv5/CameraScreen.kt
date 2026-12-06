@@ -817,6 +817,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
                             val t0 = System.currentTimeMillis()
                             var fired = false
                             while (true) {
@@ -830,6 +831,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     holdingShutter = false
                                     continue
                                 }
+                                revt.changes.forEach { it.consume() }
                                 val ch = revt.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!ch.pressed) {
                                     if (!fired) {
@@ -1020,6 +1022,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .pointerInput(rootSize) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
                             holdingShutter = true
                             var frac = secondShutterPos
                             var totalDrag = androidx.compose.ui.geometry.Offset.Zero
@@ -1032,6 +1035,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 val event = if (!longFired && !isDrag) {
                                     withTimeoutOrNull(remaining.coerceAtLeast(1L)) { awaitPointerEvent() }
                                 } else awaitPointerEvent()
+                                event?.changes?.forEach { it.consume() }
                                 if (event == null) {
                                     longFired = true
                                     holdingShutter = false
