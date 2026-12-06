@@ -1056,8 +1056,23 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         val docAligned by remember { derivedStateOf { docMode != Settings.DOC_DETECT_OFF && docFrameState.value?.aligned == true } }
         var prevDocAligned by remember { mutableStateOf(false) }
         LaunchedEffect(docAligned) {
-            if (docAligned && !prevDocAligned && Settings.hapticsEnabled(context)) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            if (docAligned && !prevDocAligned) {
+                if (Settings.hapticsEnabled(context)) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                // Document aligné mais flou ? → mise au point automatique sur le centre du quad
+                val frame = docFrameState.value
+                if (frame != null && !frame.sharpness.isNaN() && frame.sharpness < 100f &&
+                    rootSize.width > 0 && rootSize.height > 0
+                ) {
+                    val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, rootSize.width.toFloat(), rootSize.height.toFloat())
+                    if (mapped.size == 4) {
+                        val cx = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
+                        val cy = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
+                        focusAtPoint(Offset(cx, cy))
+                        AppToast.post("Mise au point sur le document…")
+                    }
+                }
             }
             prevDocAligned = docAligned
         }
@@ -1753,7 +1768,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         val cur = shown.value
         val next = if (cur == null) mapped else cur.mapIndexed { i, p ->
             val t = mapped[i]
-            androidx.compose.ui.geometry.Offset(p.x + (t.x - p.x) * 0.3f, p.y + (t.y - p.y) * 0.3f)
+            androidx.compose.ui.geometry.Offset(p.x + (t.x - p.x) * 0.22f, p.y + (t.y - p.y) * 0.22f)
         }
         shown.value = next
         // quad complet en filigrane
