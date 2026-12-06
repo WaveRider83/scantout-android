@@ -848,13 +848,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     // Bulle stabilisée : lissage fort + hystérésis 0 (entrée <0,8°, sortie >1,2°)
                     // + affichage « cranté » : la bulle ne bouge que par pas d'au moins 1°
                     val deg7raw = Math.toDegrees(smooth.toDouble()).toFloat()
-                    if (zeroLock) { if (kotlin.math.abs(deg7raw) > 7.0f) zeroLock = false } else if (kotlin.math.abs(deg7raw) < 4.0f) zeroLock = true
-                    // Gain progressif : amorti près de 0° (snap doux), plein gain au-delà de 7° — jamais figé
+                    // Zone magnétique : accroche autour de 0° (hystérésis 2,5°/4° pour l'haptique)
+                    if (zeroLock) { if (kotlin.math.abs(deg7raw) > 4.0f) zeroLock = false } else if (kotlin.math.abs(deg7raw) < 2.5f) zeroLock = true
+                    // Courbe magnétique continue : fortement amortie vers 0°, presque 1:1 au-delà de ~8°
                     val absDeg = kotlin.math.abs(deg7raw)
-                    val tGain = ((absDeg - 4f) / 3f).coerceIn(0f, 1f)
-                    val eff = deg7raw * (0.35f + 0.65f * tGain)
+                    val eff = kotlin.math.sign(deg7raw) * (absDeg * absDeg) / (absDeg + 2.0f)
                     // crans fins près de 0°, plus larges au-delà
-                    val step = if (absDeg < 7f) 0.5f else 2f
+                    val step = if (absDeg < 6f) 0.5f else 2f
                     val quant = Math.round(eff / step).toFloat() * step
                     if (shownDeg.isNaN() || shownDeg != quant) shownDeg = quant
                     horizonTilt = Math.toRadians(shownDeg.toDouble()).toFloat()
