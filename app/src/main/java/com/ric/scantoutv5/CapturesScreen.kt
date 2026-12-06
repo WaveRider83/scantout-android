@@ -1120,10 +1120,14 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         GroupsStore.list(context).firstOrNull { it.id == id }?.let { toast(context, "« ${it.name} » = groupe actif caméra") }
     }
     fun toggleActiveGroup(g: CaptureGroup) {
-        val next = if (activeGroupId == g.id) null else g.id
-        GroupsStore.setActiveGroupId(context, next)
-        activeGroupId = next
-        toast(context, if (next == null) "Groupe actif désactivé" else "« ${g.name} » = groupe actif caméra")
+        if (activeGroupId == g.id) {
+            // Pas de désélection : le groupe actif reste actif tant qu'un autre n'est pas choisi (ou qu'il n'est pas supprimé).
+            toast(context, "« ${g.name} » reste le groupe actif caméra")
+            return
+        }
+        GroupsStore.setActiveGroupId(context, g.id)
+        activeGroupId = g.id
+        toast(context, "« ${g.name} » = groupe actif caméra")
     }
     var expandedGroups by remember { mutableStateOf(Settings.expandedGroups(context)) }
     var renameGroup by remember { mutableStateOf<CaptureGroup?>(null) }
