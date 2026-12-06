@@ -250,13 +250,26 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val executor = remember { Executors.newSingleThreadExecutor() }
     val previewHolder = remember { object { var view: PreviewView? = null } }
 
-    // --- Détection document (OpenCV) : OFF par défaut.
-    // La session caméra NE reçoit le flux d'analyse que si la détection est active : OFF ⇒
-    // preview + capture seulement, exactement la configuration d'avant ce lot (aucun 3e flux
+    // --- Détection document : 0 = OFF, 1 = OpenCV, 2 = ML Kit (comparatif).
+    // La session caméra NE reçoit le flux d'analyse que si un mode est actif : OFF ⇒
+    // preview + capture seulement, exactement la configuration d'avant ces lots (aucun 3e flux
     // HAL, aucune frame livrée à l'analyseur). Le flux est ajouté/retiré au basculement.
-    var docDetectOn by remember { mutableStateOf(Settings.docDetectEnabled(context)) }
+    // Les deux analyseurs partagent l'executor « doc-detect » et UN SEUL est attaché à la fois.
+    var docMode by remember { mutableStateOf(Settings.docDetectMode(context)) }
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
     val docAnalyzer = remember { DocAnalyzer { f -> docFrameState.value = f } }
+    val mlKitAnalyzer = remember {
+        MlKitDocAnalyzer(
+            onFrame = { f -> docFrameState.value = f },
+            onUnavailable = { reason ->
+                // ML Kit inutilisable : retour OFF + toast, l'app reste pleinement utilisable.
+                docMode = Settings.DOC_DETECT_OFF
+                Settings.setDocDetectMode(context, Settings.DOC_DETECT_OFF)
+                docFrameState.value = null
+                AppToast.post("ML Kit indisponible ($reason) — détection doc désactivée")
+            }
+        )
+    }
     val docExecutor = remember { Executors.newSingleThreadExecutor { r -> Thread(r, "doc-detect") } }
     val sessionRebind = remember { object { var bind: ((Boolean) -> Unit)? = null } }
     val imageAnalysis = remember {
@@ -275,21 +288,47 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .build()
             )
             .build()
-            .also { it.setAnalyzer(docExecutor, docAnalyzer) }
     }
-    LaunchedEffect(docDetectOn) {
-        docAnalyzer.enabled = docDetectOn
-        if (!docDetectOn) docFrameState.value = null
-        // no-op tant que la caméra n'est pas liée (le bind initial lit déjà docDetectOn)
-        sessionRebind.bind?.invoke(docDetectOn)
+    fun docModeName(mode: Int): String = when (mode) {
+        Settings.DOC_DETECT_OPENCV -> "OpenCV"
+        Settings.DOC_DETECT_MLKIT -> "ML Kit"
+        else -> "OFF"
+    }
+    fun cycleDocMode() {
+        val next = when (docMode) {
+            Settings.DOC_DETECT_OFF -> Settings.DOC_DETECT_OPENCV
+            Settings.DOC_DETECT_OPENCV -> Settings.DOC_DETECT_MLKIT
+            else -> Settings.DOC_DETECT_OFF
+        }
+        docMode = next
+        Settings.setDocDetectMode(context, next)
+    }
+    val docNeedsFrames = docMode != Settings.DOC_DETECT_OFF
+    // Un seul analyseur attaché au flux, jamais les deux (bascule 0 → 1 → 2 → 0).
+    LaunchedEffect(docMode) {
+        docAnalyzer.enabled = docMode == Settings.DOC_DETECT_OPENCV
+        mlKitAnalyzer.enabled = docMode == Settings.DOC_DETECT_MLKIT
+        docFrameState.value = null // aucun quad résiduel de l'ancien analyseur
+        when (docMode) {
+            Settings.DOC_DETECT_OPENCV -> imageAnalysis.setAnalyzer(docExecutor, docAnalyzer)
+            Settings.DOC_DETECT_MLKIT -> imageAnalysis.setAnalyzer(docExecutor, mlKitAnalyzer)
+            else -> imageAnalysis.clearAnalyzer()
+        }
+    }
+    LaunchedEffect(docNeedsFrames) {
+        // no-op tant que la caméra n'est pas liée (le bind initial lit déjà docNeedsFrames)
+        sessionRebind.bind?.invoke(docNeedsFrames)
     }
     DisposableEffect(Unit) {
         onDispose {
             imageAnalysis.clearAnalyzer()
-            // Libération des Mats sérialisée sur le thread d'analyse : clearAnalyzer() n'attend pas
-            // la fin de l'analyse en vol, donc close() doit s'exécuter APRÈS elle sur le même
-            // mono-thread (FIFO), sinon release() natif concurrent de findLargestQuad = UB/SIGSEGV.
-            docExecutor.execute { docAnalyzer.close() }
+            // Libération des Mats / du TextRecognizer sérialisée sur le thread d'analyse :
+            // clearAnalyzer() n'attend pas la fin de l'analyse en vol, donc close() doit s'exécuter
+            // APRÈS elle sur le même mono-thread (FIFO), sinon release() natif concurrent = UB/SIGSEGV.
+            docExecutor.execute {
+                docAnalyzer.close()
+                mlKitAnalyzer.close()
+            }
             docExecutor.shutdown()
         }
     }
@@ -692,7 +731,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         }
                     }
                     sessionRebind.bind = bindSession
-                    bindSession(docDetectOn)
+                    bindSession(docNeedsFrames)
                 }, ContextCompat.getMainExecutor(ctx))
                 previewView
             }
@@ -719,7 +758,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
         // Détection document : quad projeté dans la vue (cyan = détecté, vert = aligné).
         // Isolé dans son propre composable : seul lui se recompose à chaque frame analysée.
-        DocOverlay(docDetectOn, docFrameState)
+        DocOverlay(docNeedsFrames, docFrameState)
 
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
@@ -868,13 +907,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             )
         }
 
-        // Détection doc : indication discrète quand l'option est ON (sinon aucun feedback visible)
-        if (docDetectOn) {
+        // Détection doc : indication discrète quand un mode est actif, préfixée par le moteur
+        // (OCV = contour papier OpenCV, ML Kit = union des boîtes de texte).
+        if (docMode != Settings.DOC_DETECT_OFF) {
+            val docTag = if (docMode == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"
             val docFrameNow = docFrameState.value
             val (docLabel, docFg, docBg) = when {
-                docFrameNow == null -> Triple("Recherche document…", Color(0xFFECEFF8), Color(0x6605070F))
-                docFrameNow.aligned -> Triple("ALIGNÉ", Color(0xFF05070F), Color(0xFF00E676))
-                else -> Triple("Document détecté", Color(0xFF00E5FF), Color(0x6605070F))
+                docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
+                docFrameNow.aligned -> Triple("ALIGNÉ ($docTag)", Color(0xFF05070F), Color(0xFF00E676))
+                else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
             Text(
                 text = docLabel,
@@ -891,7 +932,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // Alignement document : UNE impulsion haptique à la transition non-aligné → aligné
         // (état mémorisé, pas de re-déclenchement tant qu'on reste aligné).
         // derivedStateOf : le parent n'est invalidé que quand le booléen change, pas à chaque frame.
-        val docAligned by remember { derivedStateOf { docDetectOn && docFrameState.value?.aligned == true } }
+        val docAligned by remember { derivedStateOf { docMode != Settings.DOC_DETECT_OFF && docFrameState.value?.aligned == true } }
         var prevDocAligned by remember { mutableStateOf(false) }
         LaunchedEffect(docAligned) {
             if (docAligned && !prevDocAligned && Settings.hapticsEnabled(context)) {
@@ -991,14 +1032,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 .padding(top = 56.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = {
-                docDetectOn = !docDetectOn
-                Settings.setDocDetectEnabled(context, docDetectOn)
-            }) {
+            IconButton(onClick = { cycleDocMode() }) {
                 Icon(
                     Icons.Default.DocumentScanner,
-                    contentDescription = "Détection doc (lignes du document, haptique alignement)",
-                    tint = if (docDetectOn) Color(0xFF00E5FF) else Color(0x55FFFFFF)
+                    contentDescription = "Détection doc : ${docModeName(docMode)} (tap : OFF → OpenCV → ML Kit)",
+                    tint = if (docMode != Settings.DOC_DETECT_OFF) Color(0xFF00E5FF) else Color(0x55FFFFFF)
                 )
             }
             IconButton(
@@ -1195,11 +1233,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                        text = { Text(if (docDetectOn) "Détection doc : ON" else "Détection doc : OFF") },
-                        onClick = {
-                            docDetectOn = !docDetectOn
-                            Settings.setDocDetectEnabled(context, docDetectOn)
-                        }
+                        text = { Text("Détection doc : ${docModeName(docMode)}") },
+                        onClick = { cycleDocMode() }
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.MotionPhotosOn, contentDescription = null) },
