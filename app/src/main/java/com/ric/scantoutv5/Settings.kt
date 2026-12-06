@@ -204,16 +204,16 @@ object Settings {
     fun setAutoAnalyze(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_AUTO_ANALYZE, value).apply()
 
-    /** Disposition PDF de partage : "2x2" (défaut), "2x3", "1". */
+    /** Disposition PDF de partage : "2x2" (défaut), "2x1", "2x3", "1". */
     fun pdfLayout(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PDF_LAYOUT, "2x2") ?: "2x2"
 
     fun setPdfLayout(context: Context, value: String) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PDF_LAYOUT, value).apply()
 
-    /** Qualité PDF de partage : maxDim px. Défaut 800 (Légère). */
+    /** Qualité PDF de partage : maxDim px. Défaut 1280 (Standard). */
     fun pdfQualityMaxDim(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_PDF_QUALITY, 800)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_PDF_QUALITY, 1280)
 
     fun setPdfQualityMaxDim(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_PDF_QUALITY, value).apply()
