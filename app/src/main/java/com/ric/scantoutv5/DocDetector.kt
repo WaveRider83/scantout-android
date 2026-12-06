@@ -10,6 +10,8 @@ import org.opencv.android.OpenCVLoader
 import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.MatOfPoint
+import org.opencv.core.Core
+import org.opencv.core.MatOfDouble
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
@@ -24,7 +26,9 @@ data class DocFrame(
     val width: Int,
     val height: Int,
     val tiltDeg: Float,
-    val aligned: Boolean
+    val aligned: Boolean,
+    /** Variance du Laplacien (netteté) ; NaN hors OpenCV. */
+    val sharpness: Float = Float.NaN
 )
 
 /**
@@ -56,6 +60,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     private var hierarchy: Mat? = null
     private var kernel: Mat? = null
     private var adaptive: Mat? = null
+    private var lap: Mat? = null
     // Stabilisation inter-frames du quad cible (évite les sauts de cible)
     private var lastQuad: List<Pt>? = null
     private var lastQuadRot = -1
@@ -81,7 +86,17 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 val rotation = rotationDeg
                 val (upright, dims) = DocGeometry.rotateToUpright(quad, rotation, src.cols(), src.rows())
                 val tilt = DocGeometry.quadTiltDeg(upright)
-                frame = DocFrame(upright, dims.first, dims.second, tilt, DocGeometry.isAligned(tilt))
+                var sharp = Float.NaN
+                val lapMat = lap
+                if (lapMat != null) {
+                    Imgproc.Laplacian(src, lapMat, CvType.CV_64F)
+                    val m = MatOfDouble(); val sd = MatOfDouble()
+                    Core.meanStdDev(lapMat, m, sd)
+                    val sdArr = sd.toArray()
+                    if (sdArr.isNotEmpty()) sharp = (sdArr[0] * sdArr[0]).toFloat()
+                    m.release(); sd.release()
+                }
+                frame = DocFrame(upright, dims.first, dims.second, tilt, DocGeometry.isAligned(tilt), sharp)
                 lastValidAt = now
                 lastEmitted = frame
                 post(frame)
@@ -260,6 +275,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             hierarchy = Mat()
             kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
             adaptive = Mat()
+            lap = Mat()
         } else {
             Log.e(TAG, "détection document désactivée (OpenCV non chargé)")
             enabled = false
@@ -275,8 +291,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     override fun close() {
         closed = true
         enabled = false
-        gray?.release(); blurred?.release(); edges?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release()
-        gray = null; blurred = null; edges = null; hierarchy = null; kernel = null; adaptive = null
+        gray?.release(); blurred?.release(); edges?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release(); lap?.release()
+        gray = null; blurred = null; edges = null; hierarchy = null; kernel = null; adaptive = null; lap = null
     }
 
     companion object {
@@ -284,7 +300,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         /** ~20 fps : retour quasi immédiat ; fallback seuillage adaptatif pour documents peu contrastés. */
         private const val MIN_INTERVAL_MS = 50L
         /** Mémoire courte du dernier quad valide (anti-clignotement sur frame ratée). */
-        private const val HOLD_MS = 450L
+        private const val HOLD_MS = 800L
         private const val LOG_INTERVAL_MS = 1_000L
         private const val MIN_AREA_RATIO = 0.05
         private const val CANNY_LOW = 40.0
