@@ -55,6 +55,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     // Alloués après chargement de la lib native (Mat/Imgproc lèvent UnsatisfiedLinkError avant).
     private var hierarchy: Mat? = null
     private var kernel: Mat? = null
+    private var adaptive: Mat? = null
 
     override fun analyze(image: ImageProxy) {
         try {
@@ -137,18 +138,10 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         return dst
     }
 
-    /** Plus grand contour approché en quad convexe occupant ≥ 10 % de l'image, ou null. */
-    private fun findLargestQuad(src: Mat): List<Pt>? {
-        val blur = blurred ?: return null
-        val canny = edges ?: return null
-        val hier = hierarchy ?: return null
-        val core = kernel ?: return null
-        Imgproc.GaussianBlur(src, blur, Size(5.0, 5.0), 0.0)
-        Imgproc.Canny(blur, canny, CANNY_LOW, CANNY_HIGH)
-        Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
-
+    /** Plus grand quad convexe dans l'image binaire, ou null. */
+    private fun bestQuadIn(bin: Mat, src: Mat, hier: Mat): List<Pt>? {
         val contours = ArrayList<MatOfPoint>()
-        Imgproc.findContours(canny, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+        Imgproc.findContours(bin, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
         val minArea = src.cols().toDouble() * src.rows() * MIN_AREA_RATIO
         var best: List<Pt>? = null
         var bestArea = minArea
@@ -158,7 +151,6 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 if (area <= bestArea) continue
                 val curve = MatOfPoint2f(*contour.toArray())
                 try {
-                    // epsilon adaptatif : on accepte jusqu'à 5 % de l'arc (contours de papier pas toujours nets)
                     var found: List<Pt>? = null
                     for (eps in doubleArrayOf(0.02, 0.035, 0.05)) {
                         val approx = MatOfPoint2f()
@@ -182,6 +174,25 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         return best
     }
 
+    /** Canny puis repli sur seuillage adaptatif (fond clair ou foncé) pour les documents peu contrastés. */
+    private fun findLargestQuad(src: Mat): List<Pt>? {
+        val blur = blurred ?: return null
+        val canny = edges ?: return null
+        val hier = hierarchy ?: return null
+        val core = kernel ?: return null
+        Imgproc.GaussianBlur(src, blur, Size(5.0, 5.0), 0.0)
+        Imgproc.Canny(blur, canny, CANNY_LOW, CANNY_HIGH)
+        Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
+        bestQuadIn(canny, src, hier)?.let { return it }
+        val bw = adaptive ?: return null
+        Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, Imgproc.THRESH_BINARY, 31, 7.0)
+        Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
+        bestQuadIn(bw, src, hier)?.let { return it }
+        Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, Imgproc.THRESH_BINARY_INV, 31, 7.0)
+        Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
+        return bestQuadIn(bw, src, hier)
+    }
+
     private fun ensureOpenCv(): Boolean {
         if (openCvState == 1) return true
         if (openCvState == -1) return false
@@ -194,6 +205,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         if (openCvState == 1) {
             hierarchy = Mat()
             kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
+            adaptive = Mat()
         } else {
             Log.e(TAG, "détection document désactivée (OpenCV non chargé)")
             enabled = false
@@ -209,14 +221,14 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     override fun close() {
         closed = true
         enabled = false
-        gray?.release(); blurred?.release(); edges?.release(); hierarchy?.release(); kernel?.release()
-        gray = null; blurred = null; edges = null; hierarchy = null; kernel = null
+        gray?.release(); blurred?.release(); edges?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release()
+        gray = null; blurred = null; edges = null; hierarchy = null; kernel = null; adaptive = null
     }
 
     companion object {
         private const val TAG = "ScantoutDoc"
-        /** ~5 fps : au-delà, le gain visuel est nul et la charge CPU inutile. */
-        private const val MIN_INTERVAL_MS = 200L
+        /** ~20 fps : retour quasi immédiat ; fallback seuillage adaptatif pour documents peu contrastés. */
+        private const val MIN_INTERVAL_MS = 50L
         /** Mémoire courte du dernier quad valide (anti-clignotement sur frame ratée). */
         private const val HOLD_MS = 450L
         private const val LOG_INTERVAL_MS = 1_000L
