@@ -1092,23 +1092,28 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 if (Settings.hapticsEnabled(context)) {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
-                // Document aligné → AF une fois sur le centre du quad (on ne filtre plus sur la netteté :
-                // si la scène est déjà nette, l'AF ne change rien ; sinon il fait la mise au point).
+            }
+            prevDocAligned = docAligned
+        }
+        // AF auto : se déclenche dès qu'OCV « encadre » une zone (quad fermé OU approximé),
+        // une fois par acquisition — pas seulement à l'alignement parfait.
+        val docFramed by remember { derivedStateOf { docMode != Settings.DOC_DETECT_OFF && docFrameState.value != null } }
+        var prevDocFramed by remember { mutableStateOf(false) }
+        LaunchedEffect(docFramed) {
+            if (docFramed && !prevDocFramed) {
                 val frame = docFrameState.value
-                if (frame != null) {
-                    android.util.Log.d("ScantoutDoc", "align-af tap sharpness=${frame.sharpness} approx=${frame.approx}")
-                    if (rootSize.width > 0 && rootSize.height > 0) {
-                        val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, rootSize.width.toFloat(), rootSize.height.toFloat())
-                        if (mapped.size == 4) {
-                            val cx = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
-                            val cy = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
-                            focusAtPoint(Offset(cx, cy))
-                            AppToast.post("Mise au point sur le document…")
-                        }
+                if (frame != null && rootSize.width > 0 && rootSize.height > 0) {
+                    val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, rootSize.width.toFloat(), rootSize.height.toFloat())
+                    if (mapped.size == 4) {
+                        val cx = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
+                        val cy = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
+                        android.util.Log.d("ScantoutDoc", "auto-af (approx=${frame.approx}, sharpness=${frame.sharpness})")
+                        focusAtPoint(Offset(cx, cy))
+                        AppToast.post("Mise au point sur le document…")
                     }
                 }
             }
-            prevDocAligned = docAligned
+            prevDocFramed = docFramed
         }
         // Sélecteur de groupe (haut gauche) + badge traitement de fond
         Row(modifier = Modifier.align(Alignment.TopStart).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
