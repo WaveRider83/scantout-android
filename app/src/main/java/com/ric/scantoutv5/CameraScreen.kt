@@ -976,7 +976,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     val h = size.height
                     val cy = h / 2f
                     val over = w * (NIVEAU_HORIZON_OVERSCAN / 100f)
-                    rotate(degrees = -deg, pivot = androidx.compose.ui.geometry.Offset(w / 2f, cy)) {
+                    rotate(degrees = deg, pivot = androidx.compose.ui.geometry.Offset(w / 2f, cy)) {
                         drawLine(
                             color = lineColor,
                             start = androidx.compose.ui.geometry.Offset(-over, cy),
@@ -1092,7 +1092,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 40.dp else 12.dp)
+                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 46.dp else 12.dp)
                     .background(docBg, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                     .padding(horizontal = 10.dp, vertical = 3.dp)
             ) {
@@ -1142,7 +1142,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             prevDocFramed = docFramed
         }
         // Sélecteur de groupe (haut gauche) + badge traitement de fond
-        Row(modifier = Modifier.align(Alignment.TopStart).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopStart)
+                .padding(start = 8.dp, end = 8.dp, top = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         Box {
             TextButton(
                 onClick = { groups = GroupsStore.list(context); groupMenuOpen = true },
@@ -1178,13 +1185,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
         Spacer(Modifier.size(8.dp))
         BackgroundWorkBadge()
-        }
-
-        // (les réglages rafale/stabilisation sont dans le menu ⚙)
-
-        // Toggles focus / stab auto / rafale (haut droite)
+        Spacer(Modifier.weight(1f))
+        // Toggles haut-droite
         Row(
-            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (focusMode == "spot") {
@@ -1217,6 +1220,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 Icon(Icons.Default.GridOn, contentDescription = "Grille de cadrage",
                     tint = if (gridOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
             }
+        }
         }
 
         // Détection doc + Flash / torche (haut droite, sous les toggles)

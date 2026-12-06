@@ -323,7 +323,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         }
         // Zone morte : le quad détecté doit bouger franchement pour être suivi —
         // absorbe le bruit de contour (±4 px image) → l'overlay ne saute plus.
-        if (bestDist < 4f) {
+        if (bestDist < 5.5f) {
             lastQuadAt = now
             return prev
         }
@@ -578,11 +578,11 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         private const val ADAPTIVE_BLOCK = 51
         private const val ADAPTIVE_C = 9.0
         // Score de forme des quads candidats (angles droits + remplissage du minAreaRect).
-        private const val MAX_ANGLE_DEV_DEG = 25f
-        private const val MIN_RECTANGULARITY = 0.75f
+        private const val MAX_ANGLE_DEV_DEG = 38f
+        private const val MIN_RECTANGULARITY = 0.62f
         // Quad approximé (contour ouvert) : tolérance angulaire et remplissage minimal du triangle.
         private const val APPROX_EPS = 0.03
-        private const val APPROX_MAX_ANGLE_DEV = 30f
+        private const val APPROX_MAX_ANGLE_DEV = 42f
         private const val APPROX_TRI_FILL = 0.45f
     }
 }
