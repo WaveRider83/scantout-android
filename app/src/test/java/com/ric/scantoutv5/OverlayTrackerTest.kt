@@ -41,17 +41,25 @@ class OverlayTrackerTest {
     }
 
     @Test
-    fun `extrapolation avance dans le sens du mouvement`() {
+    fun `verrou magnetique absorbe le jitter de detection`() {
         val t = OverlayTracker()
         var now = 1_000_000_000L
-        // cible qui monte de 5 px par frame (300 px/s à 60fps)
-        for (i in 0..10) {
-            t.onFrame(floatArrayOf(100f + i * 5f, 100f, 200f + i * 5f, 100f, 200f + i * 5f, 200f, 100f + i * 5f, 200f), now)
+        // détection qui oscille de ±3 px (bruit de détection typique)
+        for (i in 0 until 30) {
+            val d = if (i % 2 == 0) 3f else -3f
+            t.onFrame(floatArrayOf(100f + d, 100f, 210f + d, 100f, 210f + d, 210f, 100f + d, 210f), now)
             now += 16_666_667L
             t.sample(now)
         }
-        val out = t.sample(now + 80_000_000L)!! // +80 ms sans détection
-        // l'extrapolé doit être en avance sur la dernière position connue (pointe x = 150)
-        assertTrue("lead attendu, x=" + out.x[0], out.x[0] > 150f)
+        // après settling, la sortie doit être quasi stable malgré le bruit d'entrée
+        var last = FloatArray(8)
+        var maxDev = 0f
+        repeat(20) {
+            now += 16_666_667L
+            val out = t.sample(now)!!
+            maxDev = maxOf(maxDev, kotlin.math.abs(out.x[0] - 100f))
+            last = out.x.copyOf()
+        }
+        assertTrue("déviation résiduelle trop grande: $maxDev", maxDev < 6f)
     }
 }

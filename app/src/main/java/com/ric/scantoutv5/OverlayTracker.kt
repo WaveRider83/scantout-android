@@ -27,10 +27,11 @@ class OverlayTracker {
     private var lostNs = -1L
 
     // Réglages d'amortissement (ajustés terrain)
-    private val LEAD_MAX_S = 0.06f      // extrapolation max 60 ms (était 150)
-    private val VEL_EMA_OLD = 0.75f     // inertie de la vélocité (était 0.6)
+    private val LEAD_MAX_S = 0.0f       // aucune extrapolation : le magnétisme vient du lissage, pas de l'avance
+    private val VEL_EMA_OLD = 0.8f
+    private val VEL_CLAMP_OLD = 2500f
     private val VEL_CLAMP = 2500f       // px/s max par axe
-    private val TARGET_EMA = 0.7f       // lissage de la cible (fort = moins de retard)
+    private val TARGET_EMA = 0.35f      // forte inertie : l'aimant résiste au frémissement
 
     /** Quadri interpolé vers la détection courante, null si rien n'a jamais été vu. */
     fun onFrame(quad: FloatArray?, nowNs: Long) {
@@ -69,13 +70,13 @@ class OverlayTracker {
             for (i in 0 until 8) dispVel[i] = 0f
             dispInit = true
         } else {
-            val k = 340f
+            val k = 200f
             val c = 2f * sqrt(k)
             // Zone de verrouillage « aimant » : si tous les axes sont à moins de 4 px de la cible
             // et que le ressort bouge lentement, on colle exactement (plus de frémissement résiduel).
             var closeAll = true
             for (i in 0 until 8) {
-                if (kotlin.math.abs(px[i] - disp[i]) >= 4f || kotlin.math.abs(dispVel[i]) >= 30f) { closeAll = false; break }
+                if (kotlin.math.abs(px[i] - disp[i]) >= 6f || kotlin.math.abs(dispVel[i]) >= 30f) { closeAll = false; break }
             }
             if (closeAll) {
                 px.copyInto(disp)
