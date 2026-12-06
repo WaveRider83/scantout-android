@@ -1092,17 +1092,19 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 if (Settings.hapticsEnabled(context)) {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
-                // Document aligné mais flou ? → mise au point automatique sur le centre du quad
+                // Document aligné → AF une fois sur le centre du quad (on ne filtre plus sur la netteté :
+                // si la scène est déjà nette, l'AF ne change rien ; sinon il fait la mise au point).
                 val frame = docFrameState.value
-                if (frame != null && !frame.sharpness.isNaN() && frame.sharpness < 100f &&
-                    rootSize.width > 0 && rootSize.height > 0
-                ) {
-                    val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, rootSize.width.toFloat(), rootSize.height.toFloat())
-                    if (mapped.size == 4) {
-                        val cx = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
-                        val cy = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
-                        focusAtPoint(Offset(cx, cy))
-                        AppToast.post("Mise au point sur le document…")
+                if (frame != null) {
+                    android.util.Log.d("ScantoutDoc", "align-af tap sharpness=${frame.sharpness} approx=${frame.approx}")
+                    if (rootSize.width > 0 && rootSize.height > 0) {
+                        val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, rootSize.width.toFloat(), rootSize.height.toFloat())
+                        if (mapped.size == 4) {
+                            val cx = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
+                            val cy = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
+                            focusAtPoint(Offset(cx, cy))
+                            AppToast.post("Mise au point sur le document…")
+                        }
                     }
                 }
             }
