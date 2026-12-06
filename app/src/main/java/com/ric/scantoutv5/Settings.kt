@@ -31,6 +31,8 @@ object Settings {
     private const val KEY_STAB_DEBUG = "stab_debug"
     private const val KEY_FOCUS_MODE = "focus_mode"
     private const val KEY_FLASH = "flash_step"
+    private const val KEY_PDF_LAYOUT = "pdf_layout"
+    private const val KEY_PDF_QUALITY = "pdf_quality_maxdim"
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -201,6 +203,20 @@ object Settings {
 
     fun setAutoAnalyze(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_AUTO_ANALYZE, value).apply()
+
+    /** Disposition PDF de partage : "2x2" (défaut), "2x3", "1". */
+    fun pdfLayout(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PDF_LAYOUT, "2x2") ?: "2x2"
+
+    fun setPdfLayout(context: Context, value: String) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PDF_LAYOUT, value).apply()
+
+    /** Qualité PDF de partage : maxDim px. Défaut 800 (Légère). */
+    fun pdfQualityMaxDim(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_PDF_QUALITY, 800)
+
+    fun setPdfQualityMaxDim(context: Context, value: Int) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_PDF_QUALITY, value).apply()
 
     fun barcodesEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARCODES, true)
