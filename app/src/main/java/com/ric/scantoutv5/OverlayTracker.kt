@@ -30,7 +30,7 @@ class OverlayTracker {
     private val LEAD_MAX_S = 0.06f      // extrapolation max 60 ms (était 150)
     private val VEL_EMA_OLD = 0.75f     // inertie de la vélocité (était 0.6)
     private val VEL_CLAMP = 2500f       // px/s max par axe
-    private val TARGET_EMA = 0.55f      // lissage de la cible détectée avant ressort
+    private val TARGET_EMA = 0.7f       // lissage de la cible (fort = moins de retard)
 
     /** Quadri interpolé vers la détection courante, null si rien n'a jamais été vu. */
     fun onFrame(quad: FloatArray?, nowNs: Long) {
@@ -69,12 +69,23 @@ class OverlayTracker {
             for (i in 0 until 8) dispVel[i] = 0f
             dispInit = true
         } else {
-            val k = 260f
+            val k = 340f
             val c = 2f * sqrt(k)
+            // Zone de verrouillage « aimant » : si tous les axes sont à moins de 4 px de la cible
+            // et que le ressort bouge lentement, on colle exactement (plus de frémissement résiduel).
+            var closeAll = true
             for (i in 0 until 8) {
-                val a = k * (px[i] - disp[i]) - c * dispVel[i]
-                dispVel[i] += a * dt
-                disp[i] += dispVel[i] * dt
+                if (kotlin.math.abs(px[i] - disp[i]) >= 4f || kotlin.math.abs(dispVel[i]) >= 30f) { closeAll = false; break }
+            }
+            if (closeAll) {
+                px.copyInto(disp)
+                for (i in 0 until 8) dispVel[i] = 0f
+            } else {
+                for (i in 0 until 8) {
+                    val a = k * (px[i] - disp[i]) - c * dispVel[i]
+                    dispVel[i] += a * dt
+                    disp[i] += dispVel[i] * dt
+                }
             }
         }
         // fondu sur perte de détection
