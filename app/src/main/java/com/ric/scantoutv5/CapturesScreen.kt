@@ -1459,17 +1459,27 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     }
     /** Inclure les sous-groupes lors du cochage d'un groupe. */
     var includeSubGroups by remember { mutableStateOf(true) }
-    /** Ids du sous-arbre (racine incluse) de g. */
-    fun subtreeIds(g: CaptureGroup): List<String> {
+    /** Groupes du sous-arbre (racine incluse) de g. */
+    fun subtreeGroups(g: CaptureGroup): List<CaptureGroup> {
         val byParent = groups.groupBy { it.parentId }
-        val out = mutableListOf(g.id)
-        fun walk(id: String) { byParent[id]?.forEach { out.add(it.id); walk(it.id) } }
-        walk(g.id)
+        val out = mutableListOf(g)
+        fun walk(gg: CaptureGroup) { byParent[gg.id]?.forEach { out.add(it); walk(it) } }
+        walk(g)
         return out
     }
+    /** Ids du sous-arbre (racine incluse) de g. */
+    fun subtreeIds(g: CaptureGroup): List<String> = subtreeGroups(g).map { it.id }
     fun toggleGroup(g: CaptureGroup) {
-        val ids = if (includeSubGroups) subtreeIds(g) else listOf(g.id)
-        checkedGroups = if (g.id in checkedGroups) checkedGroups - ids else checkedGroups + ids
+        val targetGroups = if (includeSubGroups) subtreeGroups(g) else listOf(g)
+        val dir = CapturesStore.scansDir(context)
+        val pagePaths = targetGroups.flatMap { it.pages }.map { File(dir, it).absolutePath }.toSet()
+        if (g.id in checkedGroups) {
+            checkedGroups = checkedGroups - targetGroups.map { it.id }
+            checked = checked - pagePaths
+        } else {
+            checkedGroups = checkedGroups + targetGroups.map { it.id }
+            checked = checked + pagePaths
+        }
     }
     fun isDescendantOf(candidateId: String, ancestorId: String): Boolean {
         val byId = groups.associateBy { it.id }
@@ -1785,20 +1795,19 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         fun toggleSelectAll() {
             selectionMode = true
             if (allVisibleChecked) {
-                val newChecked = checked - visibleCaptures.toSet()
-                val newGroups = checkedGroups - visibleGroupIds.toSet()
-                checked = newChecked
-                checkedGroups = newGroups
-                if (newChecked.isEmpty() && newGroups.isEmpty()) selectionMode = false
+                checked = emptySet()
+                checkedGroups = emptySet()
             } else {
-                checked = checked + visibleCaptures
-                checkedGroups = checkedGroups + visibleGroupIds
+                val dir = CapturesStore.scansDir(context)
+                val visGroups = entries.filterIsInstance<GroupEntry>().map { it.group }
+                val targetGroups = visGroups.flatMap { if (includeSubGroups) subtreeGroups(it) else listOf(it) }
+                val pagePaths = targetGroups.flatMap { it.pages }.map { File(dir, it).absolutePath }
+                checked = checked + visibleCaptures + pagePaths
+                checkedGroups = checkedGroups + targetGroups.map { it.id }
             }
         }
-        val selGroupCount = topSelectedGroups().size
-        val selCaptureCount = remember(checked, checkedGroups, groups) {
-            checked.size + topSelectedGroups().sumOf { groupAllPageNames(it).size }
-        }
+        val selGroupCount = checkedGroups.size
+        val selCaptureCount = checked.size
         val selTotal = selGroupCount + checked.size
         Row(
             Modifier.fillMaxWidth()
