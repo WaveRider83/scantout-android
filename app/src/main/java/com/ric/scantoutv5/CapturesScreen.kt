@@ -142,6 +142,27 @@ private fun groupsShareText(context: android.content.Context, sections: List<Sha
 private fun sharePlainText(context: android.content.Context, files: List<File>): String =
     files.mapNotNull { f -> ocrTextOf(context, f)?.let { "— ${f.name} —\n$it" } }.joinToString("\n\n")
 
+// OCR à la volée pour les captures sans texte, avant génération PDF/partage.
+private suspend fun analyzeMissingOcr(context: android.content.Context, files: List<File>, onProgress: (Int, Int) -> Unit) {
+    val todo = files.filter { ocrTextOf(context, it).isNullOrBlank() }
+    if (todo.isEmpty()) return
+    withContext(Dispatchers.Default) {
+        todo.forEachIndexed { i, f ->
+            withContext(Dispatchers.Main) { onProgress(i + 1, todo.size) }
+            runCatching {
+                val rot = OcrSelectionStore.loadRotation(context, f.name)
+                val bmp = loadRotatedBitmap(context, f, 1600, rot) ?: return@runCatching
+                val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context))
+                val text = zones.joinToString("\n") { it.text }.trim()
+                if (text.isNotBlank()) {
+                    OcrSelectionStore.save(context, f.name, zones.map { it.text })
+                    OcrSelectionStore.saveText(context, f.name, text)
+                }
+            }.onFailure { android.util.Log.w("ShareOcr", "OCR échoué pour ${f.name}", it) }
+        }
+    }
+}
+
 // PDF : une page par capture, image au-dessus du texte OCR.
 private fun sanitizeFileName(raw: String): String {
     val cleaned = raw.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
@@ -523,6 +544,10 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     var pdfLayoutKey by remember { mutableStateOf(Settings.pdfLayout(context)) }
     var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
     var name by remember(files) { mutableStateOf(allSuggestions.firstOrNull() ?: "captures_ocr") }
+    val missingOcr = remember(files) { files.count { ocrTextOf(context, it).isNullOrBlank() } }
+    var analyzeMissing by remember { mutableStateOf(true) }
+    var analyzing by remember { mutableStateOf(false) }
+    var analyzeProgress by remember { mutableStateOf(0 to 0) }
     val suggestions = allSuggestions
     val step = asPdf
     if (step == null) {
@@ -547,6 +572,16 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
                     trailingIcon = { CopyIconButton(name) })
                                     SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
+                if (step == true && missingOcr > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = analyzeMissing, onCheckedChange = { analyzeMissing = it }, enabled = !analyzing)
+                        Text(
+                            if (analyzing) "Analyse ${analyzeProgress.first}/${analyzeProgress.second}…" else "Analyser les $missingOcr capture(s) sans OCR",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
                 if (step == true) {
                     Spacer(Modifier.height(8.dp))
                     Text("Disposition", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -577,24 +612,32 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
             }
         },
         confirmButton = {
-            Row {
-                TextButton(onClick = {
-                    if (step) android.widget.Toast.makeText(context, "Génération du PDF…", android.widget.Toast.LENGTH_SHORT).show()
-                    appShareScope.launch {
+            fun startExport(toPhone: Boolean) {
+                if (analyzing) return
+                analyzing = true
+                if (step) android.widget.Toast.makeText(context, "Génération du PDF…", android.widget.Toast.LENGTH_SHORT).show()
+                if (!toPhone && !(step == true && analyzeMissing && missingOcr > 0)) onDismiss()
+                appShareScope.launch {
+                    if (step == true && analyzeMissing && missingOcr > 0) {
+                        analyzeMissingOcr(context, files) { done, total -> analyzeProgress = done to total }
+                    }
+                    if (toPhone) {
                         val ok = saveToPhone(context, files, step, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
                         android.widget.Toast.makeText(
                             context,
                             if (ok) "Enregistré dans Téléchargements/Scantout" else "Échec de l'enregistrement",
                             android.widget.Toast.LENGTH_LONG
                         ).show()
-                        if (ok) onDismiss()
+                        if (ok) onDismiss() else analyzing = false
+                    } else {
+                        onDismiss()
+                        shareCaptures(context, files, step, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
                     }
-                }) { Text("Ce téléphone") }
-                TextButton(onClick = {
-                    if (step) android.widget.Toast.makeText(context, "Génération du PDF…", android.widget.Toast.LENGTH_SHORT).show()
-                    onDismiss()
-                    appShareScope.launch { shareCaptures(context, files, step, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality) }
-                }) { Text("Partager") }
+                }
+            }
+            Row {
+                TextButton(onClick = { startExport(true) }, enabled = !analyzing) { Text("Ce téléphone") }
+                TextButton(onClick = { startExport(false) }, enabled = !analyzing) { Text("Partager") }
             }
         },
         dismissButton = {
