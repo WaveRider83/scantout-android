@@ -139,6 +139,36 @@ class DocDetectGeometryTest {
     }
 
     @Test
+    fun pointInPolygon_centreDedansBordDehors() {
+        val quad = rect(100f, 60f, cx = 50f, cy = 50f) // x 0..100, y 20..80
+        assertTrue(DocGeometry.pointInPolygon(Pt(50f, 50f), quad))
+        assertTrue(DocGeometry.pointInPolygon(Pt(5f, 25f), quad))
+        assertFalse(DocGeometry.pointInPolygon(Pt(150f, 50f), quad))
+        assertFalse(DocGeometry.pointInPolygon(Pt(50f, 10f), quad))
+        assertFalse(DocGeometry.pointInPolygon(Pt(0f, 0f), quad))
+        // quad tourné de 45° autour de l'origine : le centre reste dedans, un point au-delà des
+        // sommets reste dehors (bbox non axis-aligned)
+        val turned = rotate(rect(100f, 60f), 45f)
+        assertTrue(DocGeometry.pointInPolygon(Pt(0f, 0f), turned))
+        assertFalse(DocGeometry.pointInPolygon(Pt(0f, -100f), turned))
+        assertFalse(DocGeometry.pointInPolygon(Pt(0f, 62f), turned))
+        assertFalse(DocGeometry.pointInPolygon(Pt(0f, 0f), listOf(Pt(0f, 0f), Pt(1f, 1f))))
+    }
+
+    @Test
+    fun unmapFromView_inverseExactementMapToView() {
+        val src = listOf(Pt(120f, 80f), Pt(300f, 90f), Pt(310f, 220f), Pt(110f, 210f))
+        val mapped = DocGeometry.mapToView(src, 640, 360, 1080f, 2400f)
+        val back = mapped.map { DocGeometry.unmapFromView(it, 640, 360, 1080f, 2400f)!! }
+        assertEquals(src.size, back.size)
+        src.indices.forEach { i ->
+            assertEquals(src[i].x, back[i].x, 0.01f)
+            assertEquals(src[i].y, back[i].y, 0.01f)
+        }
+        assertEquals(null, DocGeometry.unmapFromView(Pt(1f, 1f), 0, 360, 1080f, 2400f))
+    }
+
+    @Test
     fun polygonArea_rectangleEtTriangle() {
         assertEquals(400f * 200f, DocGeometry.polygonArea(rect(400f, 200f)), 0.01f)
         // orientation inverse (sens horaire) → toujours positive

@@ -95,6 +95,31 @@ object DocGeometry {
         return pts.map { Pt(it.x * scale + dx, it.y * scale + dy) }
     }
 
+    /** Inverse de [mapToView] : point de la vue → point de l'image redressée (null si taille invalide). */
+    fun unmapFromView(p: Pt, srcW: Int, srcH: Int, viewW: Float, viewH: Float): Pt? {
+        if (srcW <= 0 || srcH <= 0 || viewW <= 0f || viewH <= 0f) return null
+        val scale = maxOf(viewW / srcW, viewH / srcH)
+        val dx = (viewW - srcW * scale) / 2f
+        val dy = (viewH - srcH * scale) / 2f
+        return Pt((p.x - dx) / scale, (p.y - dy) / scale)
+    }
+
+    /** Test d'impact point-dans-polygone (lancer de rayon) — hit-test du tap sur un quad détecté. */
+    fun pointInPolygon(p: Pt, poly: List<Pt>): Boolean {
+        if (poly.size < 3) return false
+        var inside = false
+        var j = poly.size - 1
+        for (i in poly.indices) {
+            val a = poly[i]
+            val b = poly[j]
+            if ((a.y > p.y) != (b.y > p.y) &&
+                p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x
+            ) inside = !inside
+            j = i
+        }
+        return inside
+    }
+
     /** Aire d'un polygone par la formule du lacet (toujours ≥ 0). */
     fun polygonArea(pts: List<Pt>): Float {
         if (pts.size < 3) return 0f
