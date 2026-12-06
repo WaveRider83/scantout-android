@@ -448,8 +448,10 @@ fun GroupEditScreen(
             }
         }
         if (showShare) {
-            val files = group.pages.map { File(scansDir, it) }.filter { it.exists() }
-            ShareFormatDialog(files, listOf(group.id)) { showShare = false }
+            val sub = GroupsStore.subtree(context, group.id).map { it.second }
+            val tree = listOf(group) + sub
+            val files = tree.flatMap { it.pages.map { p -> File(scansDir, p) } }.filter { it.exists() }
+            ShareFormatDialog(files, tree.map { it.id }) { showShare = false }
         }
     }
 }
