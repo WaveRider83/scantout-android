@@ -153,10 +153,10 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_STAB_DEBUG, value).apply()
 
     fun stabShots(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_STAB_SHOTS, 1).coerceIn(1, 5)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_STAB_SHOTS, 1).coerceIn(1, 2)
 
     fun setStabShots(context: Context, value: Int) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_STAB_SHOTS, value.coerceIn(1, 5)).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_STAB_SHOTS, value.coerceIn(1, 2)).apply()
 
     fun oneDriveTreeUri(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ONEDRIVE_URI, null)

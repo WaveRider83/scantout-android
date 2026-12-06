@@ -367,7 +367,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
     }
 
-    // Auto stab : N clichés (réglage 2-5), le meilleur par netteté, départage OCR des 2 meilleurs
+    // Auto stab : N clichés (réglage 1-2, 1 par défaut), le meilleur par netteté, départage OCR des 2 meilleurs
     suspend fun captureBestOfStable() {
         if (capturing) return
         capturing = true
@@ -947,7 +947,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         leadingIcon = { Icon(Icons.Default.MotionPhotosOn, contentDescription = null) },
                         text = { Text("Stab. auto : $stabShots photos") },
                         onClick = {
-                            stabShots = if (stabShots >= 5) 1 else stabShots + 1
+                            stabShots = if (stabShots >= 2) 1 else stabShots + 1
                             Settings.setStabShots(context, stabShots)
                         }
                     )
