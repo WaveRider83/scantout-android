@@ -100,7 +100,7 @@ private const val NIVEAU_THRESHOLD_DEG = 1.5f
 /** Haptique : un coup court quand on repasse sur 0 (à ±0,5°, bruit capteur). */
 private const val NIVEAU_HAPTIC_ZERO_DEG = 0.5f
 /** Lissage passe-bas du tilt (0..1) : plus bas = moins nerveux. */
-private const val NIVEAU_SMOOTH = 0.05f
+private const val NIVEAU_SMOOTH = 0.04f
 /** Inclinaison qui amène la bulle d'un bord à l'autre de la piste (au-delà : butée). */
 private const val NIVEAU_FULL_TILT_DEG = 30f
 /** Piste du niveau à bulle : largeur, place réservée à la pastille d'angle, hauteur de la zone tap. */
@@ -659,6 +659,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
             var zeroLock = true
+            var shownDeg = Float.NaN
             val listener = object : SensorEventListener {
                 var smooth = Float.NaN
                 override fun onSensorChanged(e: SensorEvent) {
@@ -672,11 +673,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         return
                     }
                     smooth = if (smooth.isNaN()) raw else smooth + (raw - smooth) * NIVEAU_SMOOTH
-                    // Bulle stabilisée : lissage fort + hystérésis autour de 0 (entrée <0,8°, sortie >1,2°)
+                    // Bulle stabilisée : lissage fort + hystérésis 0 (entrée <0,8°, sortie >1,2°)
+                    // + affichage « cranté » : la bulle ne bouge que par pas d'au moins 1°
                     val deg7raw = Math.toDegrees(smooth.toDouble()).toFloat()
                     if (zeroLock) { if (kotlin.math.abs(deg7raw) > 1.2f) zeroLock = false } else if (kotlin.math.abs(deg7raw) < 0.8f) zeroLock = true
-                    horizonTilt = Math.toRadians(if (zeroLock) 0.0 else deg7raw.toDouble()).toFloat()
-                    niveauLevel = kotlin.math.abs(Math.toDegrees(horizonTilt.toDouble()).toFloat()) <= NIVEAU_HAPTIC_ZERO_DEG
+                    val eff = if (zeroLock) 0f else deg7raw
+                    if (shownDeg.isNaN() || kotlin.math.abs(eff - shownDeg) >= 1.0f) shownDeg = eff
+                    horizonTilt = Math.toRadians(shownDeg.toDouble()).toFloat()
+                    niveauLevel = zeroLock
                 }
                 override fun onAccuracyChanged(s: Sensor?, a: Int) {}
             }
