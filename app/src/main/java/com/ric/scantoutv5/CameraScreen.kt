@@ -147,14 +147,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
     var focusMode by remember { mutableStateOf(Settings.focusMode(context)) }
     val imageCapture = remember(focusMode) {
+        // NOTE : le mode macro n'injecte plus CONTROL_AF_MODE_OFF ici — sinon le bind CameraX échoue
+        // sur certains capteurs (session rejetée → capture « not bound to a valid camera »).
+        // La mise au point fixe ~40 cm est appliquée APRÈS liaison via Camera2CameraControl.
         val builder = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
-        if (focusMode == "macro") {
-            Camera2Interop.Extender(builder)
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 2.5f) // ~40 cm
-        }
         builder.build().apply {
             flashMode = when (Settings.flashStep(context)) {
                 1 -> ImageCapture.FLASH_MODE_ON
@@ -416,6 +414,38 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
     // Prise de vue unique asynchrone (pour la rafale).
     var lastCaptureError: String? = null
+    /** AF avant déclenchement : verrouille sur le centre du quad OCV (ou le centre du viseur) et ATTEND le résultat. */
+    suspend fun focusBeforeCapture() {
+        if (focusMode == "macro") return // macro = distance fixe 40 cm, AF volontairement coupé
+        val cam = camera ?: return
+        val view = previewHolder.view ?: return
+        val w = view.width.coerceAtLeast(1)
+        val h = view.height.coerceAtLeast(1)
+        var cx = w / 2f
+        var cy = h / 2f
+        val f = docFrameState.value
+        if (f != null) {
+            val mapped = DocGeometry.mapToView(f.quad, f.width, f.height, w.toFloat(), h.toFloat())
+            if (mapped.size == 4) {
+                cx = mapped.sumOf { it.x.toDouble() }.toFloat() / 4f
+                cy = mapped.sumOf { it.y.toDouble() }.toFloat() / 4f
+            }
+        }
+        val point = view.meteringPointFactory.createPoint(cx, cy)
+        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
+            .setAutoCancelDuration(2, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(1800L) {
+                kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+                    cam.cameraControl.startFocusAndMetering(action)
+                        .addListener({ if (cont.isActive) cont.resumeWith(Result.success(Unit)) },
+                            ContextCompat.getMainExecutor(context))
+                }
+            }
+        } catch (_: Exception) { /* on capture quand même */ }
+    }
+
     suspend fun takePhotoOnce(): File? = suspendCancellableCoroutine { cont ->
         (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
             imageCapture.targetRotation = it
@@ -562,6 +592,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     fun triggerMainCapture() {
         if (capturing) return
         capturing = true
+        autoScope.launch {
+            focusBeforeCapture()
         (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
             imageCapture.targetRotation = it
         }
@@ -582,6 +614,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
             }
         )
+        }
     }
 
     // Auto stab : attente fenêtre stable (gyro), puis N clichés, meilleur gardé
@@ -602,6 +635,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             capturing = true
             val job = autoScope.launch {
                 try {
+                    focusBeforeCapture()
                     val f = takePhotoOnce()
                     if (f != null) processCaptured(f) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
@@ -613,6 +647,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             capturing = true
             val job = autoScope.launch {
                 try {
+                    focusBeforeCapture()
                     val shot = takePhotoOnce()
                     if (shot != null) processCaptured(shot) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
@@ -624,6 +659,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         stabQuality = 0f
         val job = autoScope.launch {
             try {
+                focusBeforeCapture()
                 // Fenêtre stable non trouvée en 2 s : on prend quand même les N clichés et on garde le meilleur
                 val stable = awaitStableWindow(2000L, updateUi = true)
                 stabilizing = false
@@ -761,6 +797,20 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             }
                             TorchController.attach(camera?.cameraControl)
                             if (zoomRatio != 1f) camera?.cameraControl?.setZoomRatio(zoomRatio)
+                            if (focusMode == "macro") {
+                                try {
+                                    val cam2 = androidx.camera.camera2.interop.Camera2CameraControl.from(camera!!.cameraControl)
+                                    cam2.setCaptureRequestOptions(
+                                        androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
+                                            .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                                            .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 2.5f) // ~40 cm
+                                            .build()
+                                    )
+                                } catch (e: Exception) {
+                                    AppToast.post("Macro non supporté sur ce capteur — AF conservé")
+                                    android.util.Log.w("ScantoutCam", "macro non supporté", e)
+                                }
+                            }
                         } catch (e: Exception) {
                             AppToast.post("Caméra indisponible: ${e.message}")
                         }
