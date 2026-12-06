@@ -1161,9 +1161,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
             prevDocAligned = docAligned
         }
-        // AF auto : se déclenche dès qu'OCV « encadre » une zone (quad fermé OU approximé),
-        // une fois par acquisition — pas seulement à l'alignement parfait.
-        val docFramed by remember { derivedStateOf { docMode != Settings.DOC_DETECT_OFF && docFrameState.value != null } }
+        // AF auto : muet pendant la recherche — se déclenche seulement quand OCV a VÉROUILLÉ
+        // une cible (lockState LOCKED), une fois par acquisition.
+        val docFramed by remember { derivedStateOf {
+            docMode != Settings.DOC_DETECT_OFF &&
+                docFrameState.value?.lockState == com.ric.scantoutv5.DocLockState.LOCKED
+        } }
         var prevDocFramed by remember { mutableStateOf(false) }
         LaunchedEffect(docFramed) {
             if (docFramed && !prevDocFramed) {
@@ -1676,7 +1679,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 56.dp)
+                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 82.dp else 56.dp)
                     .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
@@ -1689,7 +1692,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 56.dp)
+                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 82.dp else 56.dp)
                     .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
@@ -1707,7 +1710,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 56.dp)
+                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 82.dp else 56.dp)
                     .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {

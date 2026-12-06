@@ -48,7 +48,7 @@ object AppToast {
 fun AppToastHost() {
     val msg by produceState<AppToast.Msg?>(initialValue = null) { AppToast.state.collect { value = it } }
     Box(
-        modifier = Modifier.padding(top = 44.dp, start = 24.dp, end = 24.dp),
+        modifier = Modifier.padding(top = 116.dp, start = 24.dp, end = 24.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
         msg?.let { m ->
