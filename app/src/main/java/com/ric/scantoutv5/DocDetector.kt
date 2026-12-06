@@ -145,7 +145,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         val core = kernel ?: return null
         Imgproc.GaussianBlur(src, blur, Size(5.0, 5.0), 0.0)
         Imgproc.Canny(blur, canny, CANNY_LOW, CANNY_HIGH)
-        Imgproc.dilate(canny, canny, core)
+        Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
 
         val contours = ArrayList<MatOfPoint>()
         Imgproc.findContours(canny, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
@@ -157,16 +157,23 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 val area = Imgproc.contourArea(contour)
                 if (area <= bestArea) continue
                 val curve = MatOfPoint2f(*contour.toArray())
-                val approx = MatOfPoint2f()
                 try {
-                    Imgproc.approxPolyDP(curve, approx, 0.02 * Imgproc.arcLength(curve, true), true)
-                    if (approx.total() != 4L) continue
-                    val pts = approx.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
-                    if (!DocGeometry.isConvexQuad(pts)) continue
-                    best = pts
+                    // epsilon adaptatif : on accepte jusqu'à 5 % de l'arc (contours de papier pas toujours nets)
+                    var found: List<Pt>? = null
+                    for (eps in doubleArrayOf(0.02, 0.035, 0.05)) {
+                        val approx = MatOfPoint2f()
+                        Imgproc.approxPolyDP(curve, approx, eps * Imgproc.arcLength(curve, true), true)
+                        if (approx.total() == 4L) {
+                            val pts = approx.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
+                            if (DocGeometry.isConvexQuad(pts)) { found = pts; approx.release(); break }
+                        }
+                        approx.release()
+                    }
+                    if (found == null) continue
+                    best = found
                     bestArea = area
                 } finally {
-                    curve.release(); approx.release()
+                    curve.release()
                 }
             } finally {
                 contour.release()
@@ -213,8 +220,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         /** Mémoire courte du dernier quad valide (anti-clignotement sur frame ratée). */
         private const val HOLD_MS = 450L
         private const val LOG_INTERVAL_MS = 1_000L
-        private const val MIN_AREA_RATIO = 0.10
-        private const val CANNY_LOW = 60.0
-        private const val CANNY_HIGH = 180.0
+        private const val MIN_AREA_RATIO = 0.05
+        private const val CANNY_LOW = 40.0
+        private const val CANNY_HIGH = 130.0
     }
 }
