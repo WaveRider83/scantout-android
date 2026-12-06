@@ -730,8 +730,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     // Bulle stabilisée : lissage fort + hystérésis 0 (entrée <0,8°, sortie >1,2°)
                     // + affichage « cranté » : la bulle ne bouge que par pas d'au moins 1°
                     val deg7raw = Math.toDegrees(smooth.toDouble()).toFloat()
-                    if (zeroLock) { if (kotlin.math.abs(deg7raw) > 9.0f) zeroLock = false } else if (kotlin.math.abs(deg7raw) < 6.0f) zeroLock = true
-                    val eff = if (zeroLock) 0f else deg7raw
+                    if (zeroLock) { if (kotlin.math.abs(deg7raw) > 7.0f) zeroLock = false } else if (kotlin.math.abs(deg7raw) < 4.0f) zeroLock = true
+                    // Verrou 0° : amorti (la ligne bouge encore légèrement) au lieu d'être totalement figée
+                    val eff = if (zeroLock) deg7raw * 0.15f else deg7raw
                     // très grosse quantification : la bulle ne réagit qu'aux vraies inclinaisons (pas de 2°)
                     val quant = Math.round(eff / 3.0).toFloat() * 3f
                     if (shownDeg.isNaN() || shownDeg != quant) shownDeg = quant
