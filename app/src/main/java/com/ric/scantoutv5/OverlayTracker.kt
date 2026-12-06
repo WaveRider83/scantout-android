@@ -31,7 +31,7 @@ class OverlayTracker {
     private val VEL_EMA_OLD = 0.8f
     private val VEL_CLAMP_OLD = 2500f
     private val VEL_CLAMP = 2500f       // px/s max par axe
-    private val TARGET_EMA = 0.35f      // forte inertie : l'aimant résiste au frémissement
+    private val TARGET_EMA = 0.3f      // forte inertie : l'aimant résiste au frémissement
 
     /** Quadri interpolé vers la détection courante, null si rien n'a jamais été vu. */
     fun onFrame(quad: FloatArray?, nowNs: Long) {
@@ -76,7 +76,7 @@ class OverlayTracker {
             // et que le ressort bouge lentement, on colle exactement (plus de frémissement résiduel).
             var closeAll = true
             for (i in 0 until 8) {
-                if (kotlin.math.abs(px[i] - disp[i]) >= 6f || kotlin.math.abs(dispVel[i]) >= 30f) { closeAll = false; break }
+                if (kotlin.math.abs(px[i] - disp[i]) >= 8f || kotlin.math.abs(dispVel[i]) >= 30f) { closeAll = false; break }
             }
             if (closeAll) {
                 px.copyInto(disp)
