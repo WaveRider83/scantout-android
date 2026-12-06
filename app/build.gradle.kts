@@ -21,8 +21,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            // Livraison à Ric : signé avec le debug.keystore (pas de keystore release dédié).
+            // Release : R8 (code mort + obfuscation) + ressources non référencées retirées.
+            // Signature : debug.keystore (identité inchangée — pas de keystore release dédié ;
+            // en changer casserait les mises à jour in-place sur les appareils installés).
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
     }
