@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
@@ -322,13 +323,13 @@ private fun buildPerGroupPdfs(context: android.content.Context, sections: List<S
         if (pdf != null) safe + ".pdf" to pdf else null
     }
 
-private fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null) {
+private suspend fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
-    val plainText = if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files)
+    val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files) }
     val safe = sanitizeFileName(baseName)
     if (asPdf) {
         if (sections != null && sections.size > 1) {
-            val perGroup = buildPerGroupPdfs(context, sections)
+            val perGroup = withContext(Dispatchers.IO) { buildPerGroupPdfs(context, sections) }
             if (perGroup.isNotEmpty()) {
                 val uris = ArrayList(perGroup.map { FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", it.second) })
                 val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
@@ -344,7 +345,7 @@ private fun shareCaptures(context: android.content.Context, files: List<File>, a
                 return
             }
         }
-        val pdfFile = buildSharePdf(context, files, safe, sections)
+        val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections) }
         if (pdfFile != null) {
             val pdfUri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", pdfFile)
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -366,12 +367,14 @@ private fun shareCaptures(context: android.content.Context, files: List<File>, a
         return
     }
     val cacheDir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
-    val uris = ArrayList(files.mapIndexed { i, f ->
-        val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
-        val src = CapturesStore.displayFile(context, f)
-        val dest = java.io.File(cacheDir, name)
-        val ok = runCatching { src.copyTo(dest, overwrite = true) }.isSuccess
-        FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", if (ok) dest else f)
+    val uris = ArrayList(withContext(Dispatchers.IO) {
+        files.mapIndexed { i, f ->
+            val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
+            val src = CapturesStore.displayFile(context, f)
+            val dest = java.io.File(cacheDir, name)
+            val ok = runCatching { src.copyTo(dest, overwrite = true) }.isSuccess
+            FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", if (ok) dest else f)
+        }
     })
     val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
         type = "image/jpeg"
@@ -419,8 +422,8 @@ private fun RenameCaptureDialog(file: File, suggestions: List<String>, onDismiss
     )
 }
 
-private fun saveToPhone(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null): Boolean {
-    if (files.isEmpty() && sections.isNullOrEmpty()) return false
+private suspend fun saveToPhone(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null): Boolean = withContext(Dispatchers.IO) {
+    if (files.isEmpty() && sections.isNullOrEmpty()) return@withContext false
     val safe = sanitizeFileName(baseName)
     fun putFile(displayName: String, mime: String, source: File): Boolean = runCatching {
         if (android.os.Build.VERSION.SDK_INT >= 29) {
@@ -437,13 +440,13 @@ private fun saveToPhone(context: android.content.Context, files: List<File>, asP
             true
         }
     }.getOrDefault(false)
-    return if (asPdf) {
+    if (asPdf) {
         if (sections != null && sections.size > 1) {
             val perGroup = buildPerGroupPdfs(context, sections)
-            if (perGroup.isEmpty()) return false
+            if (perGroup.isEmpty()) return@withContext false
             perGroup.all { (name, pdf) -> putFile(name, "application/pdf", pdf) }
         } else {
-            val pdf = buildSharePdf(context, files, safe, sections) ?: return false
+            val pdf = buildSharePdf(context, files, safe, sections) ?: return@withContext false
             putFile("$safe.pdf", "application/pdf", pdf)
         }
     } else {
@@ -466,6 +469,7 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
     var name by remember(files) { mutableStateOf(allSuggestions.firstOrNull() ?: "captures_ocr") }
     val suggestions = allSuggestions
     val step = asPdf
+    val scope = rememberCoroutineScope()
     if (step == null) {
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -493,15 +497,22 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
         confirmButton = {
             Row {
                 TextButton(onClick = {
-                    val ok = saveToPhone(context, files, step, name, sections)
-                    android.widget.Toast.makeText(
-                        context,
-                        if (ok) "Enregistré dans Téléchargements/Scantout" else "Échec de l'enregistrement",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
-                    if (ok) onDismiss()
+                    if (step) android.widget.Toast.makeText(context, "Génération du PDF…", android.widget.Toast.LENGTH_SHORT).show()
+                    scope.launch {
+                        val ok = saveToPhone(context, files, step, name, sections)
+                        android.widget.Toast.makeText(
+                            context,
+                            if (ok) "Enregistré dans Téléchargements/Scantout" else "Échec de l'enregistrement",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                        if (ok) onDismiss()
+                    }
                 }) { Text("Ce téléphone") }
-                TextButton(onClick = { onDismiss(); shareCaptures(context, files, step, name, sections) }) { Text("Partager") }
+                TextButton(onClick = {
+                    if (step) android.widget.Toast.makeText(context, "Génération du PDF…", android.widget.Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                    scope.launch { shareCaptures(context, files, step, name, sections) }
+                }) { Text("Partager") }
             }
         },
         dismissButton = {
