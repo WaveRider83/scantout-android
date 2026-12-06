@@ -100,6 +100,7 @@ import java.util.Date
 import java.util.Locale
 import com.ric.scantoutv5.CopyIconButton
 import com.ric.scantoutv5.SuggestionChips
+import com.ric.scantoutv5.AppToast
 
 private val DATE_FMT = SimpleDateFormat("dd/MM/yyyy", Locale.FRANCE)
 private val TIME_FMT = SimpleDateFormat("HH:mm", Locale.FRANCE)
@@ -1433,7 +1434,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         BackgroundWork.submit("ocr-sync") {
                             val n = OcrCapturesSync.sync(context)
                             Handler(Looper.getMainLooper()).post {
-                                Toast.makeText(context, "$n capture(s) synchronisée(s)", Toast.LENGTH_SHORT).show()
+                                AppToast.post("$n capture(s) synchronisée(s)")
                                 ocrSyncTick++
                             }
                         }
@@ -1970,7 +1971,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         sourceOf = { t -> tokenSrc(at, t) },
                         isVatOf = { t -> val src = tokenSrc(at, t); val bf = baseFieldLabelOf(src); src == "vat" || bf.contains("tva") || bf.contains("vat") },
                         vatConfirmed = vatConfirmed,
-                        onVatValidate = { if (vat.isBlank()) { Toast.makeText(context, "TVA vide — impossible de valider", Toast.LENGTH_SHORT).show() } else { vatConfirmed = true; Toast.makeText(context, "TVA validee", Toast.LENGTH_SHORT).show() } },
+                        onVatValidate = { if (vat.isBlank()) { AppToast.post("TVA vide — impossible de valider") } else { vatConfirmed = true; AppToast.post("TVA validee") } },
                         isSirenOf = { t -> val src = tokenSrc(at, t); val bf = baseFieldLabelOf(src); src == "siren" || src == "siret" || bf.contains("siren") || bf.contains("siret") },
                         onVatInfo = { vatInfoOpen = true; viesInfo = null },
                     scopeBar = scopeBar,

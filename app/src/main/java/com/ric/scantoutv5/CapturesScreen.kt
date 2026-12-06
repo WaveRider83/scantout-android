@@ -233,6 +233,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     val bandPaint2 = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(32, 37, 50) }
     val accentPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 229, 255) }
     val bandKicker = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 10f; isFakeBoldText = true; color = android.graphics.Color.rgb(0, 229, 255); letterSpacing = 0.22f }
+    val bandAncestor = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 13f; isFakeBoldText = true; color = android.graphics.Color.rgb(150, 160, 180) }
     val bandTitle = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 22f; isFakeBoldText = true; color = android.graphics.Color.WHITE }
     val bandSub = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f; color = android.graphics.Color.rgb(180, 188, 205) }
     val bandNotes = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f; color = android.graphics.Color.rgb(226, 232, 244) }
@@ -269,8 +270,26 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
         c.drawRect(0f, 300f, pageW.toFloat(), 304f, accentPaint)
         c.drawText("G R O U P E", margin, 84f, bandKicker)
         var y = 122f
-        for (line in PdfKit.wrapText(bandTitle, sec.title ?: "", pageW - 2 * margin)) {
-            c.drawText(line, margin, y, bandTitle); y += 28f
+        val segs = (sec.title ?: "").split(" / ").map { it.trim() }.filter { it.isNotEmpty() }
+        if (segs.isEmpty()) {
+            // pas de titre -> on ne dessine rien de plus
+        } else {
+            val maxX = pageW.toFloat() - margin
+            var x = margin
+            segs.forEachIndexed { i, seg ->
+                val isLeaf = i == segs.lastIndex
+                val p = if (isLeaf) bandTitle else bandAncestor
+                val segW = p.measureText(seg)
+                if (x > margin && x + segW > maxX) { y += 26f; x = margin }
+                c.drawText(seg, x, y, p)
+                x += segW
+                if (!isLeaf) {
+                    val sep = "  ›  "
+                    val sepW = bandSub.measureText(sep)
+                    if (x + sepW <= maxX) { c.drawText(sep, x, y, bandSub); x += sepW } else { y += 26f; x = margin }
+                }
+            }
+            y += 28f
         }
         y += 6f
         c.drawText("${sec.files.size} capture(s)", margin, y, bandSub)
@@ -399,37 +418,11 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     doc.close()
     out
 }.getOrNull()
-/** Un PDF par groupe (ou par section) quand il y a plusieurs groupes. */
-private fun buildPerGroupPdfs(context: android.content.Context, sections: List<ShareSection>, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): List<Pair<String, File>> =
-    sections.mapNotNull { sec ->
-        if (sec.files.isEmpty() && sec.title == null) return@mapNotNull null
-        val safe = sanitizeFileName((sec.title ?: "fiche").replace('/', '_'))
-        val pdf = buildSharePdf(context, sec.files, safe, listOf(sec), layout, qualityMaxDim)
-        if (pdf != null) safe + ".pdf" to pdf else null
-    }
-
 private suspend fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
     val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files) }
     val safe = sanitizeFileName(baseName)
     if (asPdf) {
-        if (sections != null && sections.size > 1) {
-            val perGroup = withContext(Dispatchers.IO) { buildPerGroupPdfs(context, sections, layout, qualityMaxDim) }
-            if (perGroup.isNotEmpty()) {
-                val uris = ArrayList(perGroup.map { FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", it.second) })
-                val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                    type = "application/pdf"
-                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                    if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
-                    clipData = android.content.ClipData.newUri(context.contentResolver, "fiches", uris.first()).apply {
-                        uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) }
-                    }
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(Intent.createChooser(intent, "Partager ${uris.size} PDF (un par groupe)"))
-                return
-            }
-        }
         val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) }
         if (pdfFile != null) {
             val pdfUri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", pdfFile)
@@ -526,14 +519,8 @@ private suspend fun saveToPhone(context: android.content.Context, files: List<Fi
         }
     }.getOrDefault(false)
     if (asPdf) {
-        if (sections != null && sections.size > 1) {
-            val perGroup = buildPerGroupPdfs(context, sections, layout, qualityMaxDim)
-            if (perGroup.isEmpty()) return@withContext false
-            perGroup.all { (name, pdf) -> putFile(name, "application/pdf", pdf) }
-        } else {
-            val pdf = buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) ?: return@withContext false
-            putFile("$safe.pdf", "application/pdf", pdf)
-        }
+        val pdf = buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) ?: return@withContext false
+        putFile("$safe.pdf", "application/pdf", pdf)
     } else {
         files.indices.all { i ->
             val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
@@ -626,7 +613,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
             fun startExport(toPhone: Boolean) {
                 if (analyzing) return
                 analyzing = true
-                if (step) android.widget.Toast.makeText(context, "Génération du PDF…", android.widget.Toast.LENGTH_SHORT).show()
+                if (step) AppToast.post("Génération du PDF…")
                 if (!toPhone && !(step == true && analyzeMissing && missingOcr > 0)) onDismiss()
                 appShareScope.launch {
                     if (step == true && analyzeMissing && missingOcr > 0) {
@@ -634,11 +621,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                     }
                     if (toPhone) {
                         val ok = saveToPhone(context, files, step, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
-                        android.widget.Toast.makeText(
-                            context,
-                            if (ok) "Enregistré dans Téléchargements/Scantout" else "Échec de l'enregistrement",
-                            android.widget.Toast.LENGTH_LONG
-                        ).show()
+                        AppToast.post(if (ok) "Enregistré dans Téléchargements/Scantout" else "Échec de l'enregistrement")
                         if (ok) onDismiss() else analyzing = false
                     } else {
                         onDismiss()
@@ -670,7 +653,7 @@ private fun fmtDateMs(ms: Long): String =
     java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ms))
 
 private fun toast(context: android.content.Context, msg: String) =
-    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+    AppToast.post(msg)
 
 private fun fmtSize(f: File): String {
     val kb = f.length() / 1024.0
@@ -1825,7 +1808,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             if (!selectionMode) {
                 IconButton(modifier = Modifier.size(40.dp), onClick = {
                     if (activeGroupId != null) editGroupId = activeGroupId
-                    else android.widget.Toast.makeText(context, "Touchez d'abord un groupe pour l'activer", android.widget.Toast.LENGTH_SHORT).show()
+                    else AppToast.post("Touchez d'abord un groupe pour l'activer")
                 }) {
                     Icon(Icons.Default.Description, modifier = Modifier.size(20.dp),
                         contentDescription = "Fiche du groupe actif",
@@ -2988,7 +2971,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 }
             } catch (e: Exception) {
                 restored = true
-                android.widget.Toast.makeText(context, "OCR échoué: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                AppToast.post("OCR échoué: ${e.message}")
             } finally {
                 loading = false
             }

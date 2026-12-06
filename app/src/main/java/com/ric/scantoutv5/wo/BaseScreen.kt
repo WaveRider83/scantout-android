@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ric.scantoutv5.CopyIconButton
+import com.ric.scantoutv5.AppToast
 
 /** Base locale : navigation entre les tables du modèle, édition des lignes, import. */
 @Composable
@@ -178,7 +179,7 @@ fun BaseScreen(onClose: () -> Unit) {
                     BackgroundWork.submit("ocr-sync") {
                         val n = OcrCapturesSync.sync(context)
                         Handler(Looper.getMainLooper()).post {
-                            Toast.makeText(context, "$n capture(s) synchronisée(s)", Toast.LENGTH_SHORT).show()
+                            AppToast.post("$n capture(s) synchronisée(s)")
                             revision++
                         }
                     }

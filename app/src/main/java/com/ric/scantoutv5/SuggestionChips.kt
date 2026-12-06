@@ -65,7 +65,7 @@ fun copyToClipboard(context: android.content.Context, text: String) {
     if (text.isBlank()) return
     val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
     cm.setPrimaryClip(android.content.ClipData.newPlainText("suggestion", text))
-    android.widget.Toast.makeText(context, "Copié : ${text.take(40)}", android.widget.Toast.LENGTH_SHORT).show()
+    AppToast.post("Copié : ${text.take(40)}")
 }
 
 /** Icône copier compacte pour une suggestion (chip). */

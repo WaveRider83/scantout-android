@@ -312,7 +312,7 @@ fun GroupEditScreen(
                         batchProgress = ""
                         batchRunning = false
                         reload++
-                        Toast.makeText(context, "OCR auto ($done nouvelle(s) capture(s))", Toast.LENGTH_SHORT).show()
+                        AppToast.post("OCR auto ($done nouvelle(s) capture(s))")
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
@@ -351,7 +351,7 @@ fun GroupEditScreen(
                             batchProgress = ""
                             batchRunning = false
                             reload++
-                            Toast.makeText(context, "OCR auto : $done capture(s) traitée(s)", Toast.LENGTH_SHORT).show()
+                            AppToast.post("OCR auto : $done capture(s) traitée(s)")
                         }
                     }) {
                         Text(if (batchRunning && batchMode == "all") (batchProgress.ifBlank { "OCR…" }) else "Tout valider auto", style = MaterialTheme.typography.labelMedium)
@@ -436,7 +436,7 @@ fun GroupEditScreen(
                     onClick = {
                         GroupsStore.rename(context, group.id, name)
                         GroupsStore.setNotes(context, group.id, notes)
-                        Toast.makeText(context, "Groupe enregistré", Toast.LENGTH_SHORT).show()
+                        AppToast.post("Groupe enregistré")
                         onClose()
                     },
                     modifier = Modifier.fillMaxWidth()

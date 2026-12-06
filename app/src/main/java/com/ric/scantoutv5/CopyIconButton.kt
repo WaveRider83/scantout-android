@@ -20,7 +20,7 @@ fun CopyIconButton(text: String) {
         if (text.isNotEmpty()) {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("texte", text))
-            Toast.makeText(context, "Copié", Toast.LENGTH_SHORT).show()
+            AppToast.post("Copié")
         }
     }, modifier = Modifier.size(36.dp)) {
         Icon(
