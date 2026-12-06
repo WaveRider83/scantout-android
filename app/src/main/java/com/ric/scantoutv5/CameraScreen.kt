@@ -899,20 +899,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
             prevDocAligned = docAligned
         }
-        if (docAligned) {
-            Text(
-                text = "ALIGNÉ",
-                color = Color(0xFF05070F),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 38.dp else 10.dp)
-                    .background(Color(0xFF00E676), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 3.dp)
-            )
-        }
-
         // Sélecteur de groupe (haut gauche) + badge traitement de fond
         Row(modifier = Modifier.align(Alignment.TopStart).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box {
