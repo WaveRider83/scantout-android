@@ -6,8 +6,6 @@ import android.content.pm.PackageManager
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
-import androidx.camera.camera2.interop.Camera2Interop
-import android.hardware.camera2.CaptureRequest
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
@@ -145,11 +143,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         return
     }
 
-    var focusMode by remember { mutableStateOf(Settings.focusMode(context)) }
+    var focusMode by remember { mutableStateOf(Settings.focusMode(context).takeIf { it != "macro" } ?: "spot") }
     val imageCapture = remember(focusMode) {
-        // NOTE : le mode macro n'injecte plus CONTROL_AF_MODE_OFF ici — sinon le bind CameraX échoue
-        // sur certains capteurs (session rejetée → capture « not bound to a valid camera »).
-        // La mise au point fixe ~40 cm est appliquée APRÈS liaison via Camera2CameraControl.
+        // Pas d'AF forcé au binding (CONTROL_AF_MODE_OFF rejetait la session sur certains capteurs) —
+        // l'AF est piloté au déclenchement et au tap via Camera2CameraControl.
         val builder = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
@@ -163,6 +160,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var zoomRatio by remember { mutableStateOf(1f) }
+    val lastAfAt = remember { mutableLongStateOf(0L) }
 
     var flashStep by remember { mutableStateOf(Settings.flashStep(context)) } // 0=off 1=on 2=auto 3=torche
     var menuOpen by remember { mutableStateOf(false) }
@@ -416,7 +414,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var lastCaptureError: String? = null
     /** AF avant déclenchement : verrouille sur le centre du quad OCV (ou le centre du viseur) et ATTEND le résultat. */
     suspend fun focusBeforeCapture() {
-        if (focusMode == "macro") return // macro = distance fixe 40 cm, AF volontairement coupé
+        if (System.currentTimeMillis() - lastAfAt.longValue < 2000L) return // AF déjà frais (< 2 s)
         val cam = camera ?: return
         val view = previewHolder.view ?: return
         val w = view.width.coerceAtLeast(1)
@@ -435,6 +433,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
             .setAutoCancelDuration(2, java.util.concurrent.TimeUnit.SECONDS)
             .build()
+        lastAfAt.longValue = System.currentTimeMillis()
         try {
             kotlinx.coroutines.withTimeoutOrNull(1800L) {
                 kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
@@ -562,13 +561,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         val view = previewHolder.view ?: return
         val point = view.meteringPointFactory.createPoint(pos.x, pos.y)
         // Verrouillage AF sans auto-annulation : la capture n'a pas à relancer l'AF si l'image est déjà nette.
-        // Un nouveau tap ailleurs pose un nouveau verrou ; le passage en macro n'utilise pas l'AF.
+        // Un nouveau tap ailleurs pose un nouveau verrou.
         val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
             .disableAutoCancel()
             .build()
         cam.cameraControl.startFocusAndMetering(action)
         focusPoint = pos
         focusTick++
+        lastAfAt.longValue = System.currentTimeMillis()
     }
 
     /**
@@ -766,11 +766,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     val provider = future.get()
                     val previewBuilder = Preview.Builder()
                         .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
-                    if (focusMode == "macro") {
-                        Camera2Interop.Extender(previewBuilder)
-                            .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                            .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 2.5f) // ~40 cm
-                    }
                     val preview = previewBuilder.build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
@@ -780,37 +775,18 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         try {
                             provider.unbindAll()
                             camera = if (withDoc) {
-                                provider.bindToLifecycle(
-                                    ctx as androidx.lifecycle.LifecycleOwner,
-                                    CameraSelector.DEFAULT_BACK_CAMERA,
-                                    preview,
-                                    imageCapture,
-                                    imageAnalysis
-                                )
+                                try {
+                                    provider.bindToLifecycle(ctx as androidx.lifecycle.LifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture, imageAnalysis)
+                                } catch (e1: Exception) {
+                                    android.util.Log.w("ScantoutCam", "bind avec analyse refusé, retry sans analyse", e1)
+                                    provider.unbindAll()
+                                    provider.bindToLifecycle(ctx as androidx.lifecycle.LifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+                                }
                             } else {
-                                provider.bindToLifecycle(
-                                    ctx as androidx.lifecycle.LifecycleOwner,
-                                    CameraSelector.DEFAULT_BACK_CAMERA,
-                                    preview,
-                                    imageCapture
-                                )
+                                provider.bindToLifecycle(ctx as androidx.lifecycle.LifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
                             }
                             TorchController.attach(camera?.cameraControl)
                             if (zoomRatio != 1f) camera?.cameraControl?.setZoomRatio(zoomRatio)
-                            if (focusMode == "macro") {
-                                try {
-                                    val cam2 = androidx.camera.camera2.interop.Camera2CameraControl.from(camera!!.cameraControl)
-                                    cam2.setCaptureRequestOptions(
-                                        androidx.camera.camera2.interop.CaptureRequestOptions.Builder()
-                                            .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                                            .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 2.5f) // ~40 cm
-                                            .build()
-                                    )
-                                } catch (e: Exception) {
-                                    AppToast.post("Macro non supporté sur ce capteur — AF conservé")
-                                    android.util.Log.w("ScantoutCam", "macro non supporté", e)
-                                }
-                            }
                         } catch (e: Exception) {
                             AppToast.post("Caméra indisponible: ${e.message}")
                         }
@@ -1211,13 +1187,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = {
-                focusMode = if (focusMode == "spot") "macro" else "spot"
-                Settings.setFocusMode(context, focusMode)
-            }) {
-                Icon(Icons.Default.LocalFlorist, contentDescription = "Mode macro (focus fixe ~40 cm)",
-                    tint = if (focusMode == "macro") Color(0xFF00E5FF) else Color(0x55FFFFFF))
-            }
             if (focusMode == "spot") {
                 IconButton(onClick = {
                     tapFocusOn = !tapFocusOn
