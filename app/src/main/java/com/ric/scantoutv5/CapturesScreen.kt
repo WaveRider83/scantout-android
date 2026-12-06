@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -473,6 +474,7 @@ private suspend fun saveToPhone(context: android.content.Context, files: List<Fi
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyList(), onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -512,7 +514,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                 if (step == true) {
                     Spacer(Modifier.height(8.dp))
                     Text("Disposition", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), maxItemsInEachRow = 4) {
                         listOf(
                             "2x1" to ("2×1" to Icons.Default.ViewColumn),
                             "2x2" to ("2×2" to Icons.Default.GridView),
