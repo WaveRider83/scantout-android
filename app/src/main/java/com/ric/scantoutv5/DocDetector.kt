@@ -33,7 +33,9 @@ data class DocFrame(
     /** Verrou de cible : RECHERCHE → CADÉ → VERROUILLÉ. */
     val lockState: DocLockState = DocLockState.SEARCH,
     /** Âge du verrou en ms (0 hors VERROUILLÉ). */
-    val lockAgeMs: Long = 0L
+    val lockAgeMs: Long = 0L,
+    /** Quad APPROXIMÉ (contour ouvert) : affichage seul, jamais de verrou, d'haptique ni de capture. */
+    val approx: Boolean = false
 )
 
 /** Machine d'état du verrou de cible : recherche libre, puis cadre, puis cible tenue. */
@@ -75,6 +77,15 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     private var lastQuad: List<Pt>? = null
     private var lastQuadRot = -1
     private var lastQuadAt = 0L
+    /** Voie de détection retenue à la dernière frame (canny / adaptive / approx), pour le log. */
+    private var lastPath = "none"
+    /** Compteur de frames analysées (index des lignes `detect[n]`). */
+    private var frameCount = 0L
+    /**
+     * Log plein régime : les [BURST_FRAMES] premières frames sont journalisées à chaque analyse
+     * (mesure de la médiane sur 20 frames consécutives), puis 1 ligne/s comme avant.
+     */
+    private var logBurst = BURST_FRAMES
     // Verrou de cible : RECHERCHE → CADÉ (>= 4 frames) → VERROUILLÉ (>= 500 ms de CADÉ)
     private var lockState = DocLockState.SEARCH
     private var seenStreak = 0
@@ -83,6 +94,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     private var lockFailures = 0
     /** Candidats de la dernière frame, en repère capteur ET en repère écran (hit-test du tap). */
     private var lastCands: List<Pair<List<Pt>, List<Pt>>> = emptyList()
+    /** Quad approximé de la dernière frame (contour ouvert), null quand un quad fermé est trouvé. */
+    private var approxQuad: List<Pt>? = null
     /** Tap en attente (repère image redressée), consommé par [analyze]. */
     @Volatile
     private var pendingLockAt: Pt? = null
@@ -136,9 +149,13 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             val pool = if (lockState == DocLockState.LOCKED && ref != null) {
                 candidates.filter { meanVertexDist(ref, alignCyclic(ref, it.first)) < diag * LOCK_RADIUS_RATIO }
             } else candidates
-            val quad = stabilize(pool, rotationDeg, now, srcW, srcH)
-            stepLock(quad != null, now)
-            val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
+            val closedQuad = stabilize(pool, rotationDeg, now, srcW, srcH)
+            // Quad approximé : uniquement quand aucun quad fermé n'est trouvé ET qu'aucune cible
+            // n'est suivie. Affichage seul (heuristique de visée) : ni verrou, ni haptique, ni capture.
+            val useApprox = closedQuad == null && lockState == DocLockState.SEARCH && approxQuad != null
+            val quad = closedQuad ?: if (useApprox) approxQuad else null
+            stepLock(closedQuad != null, now)
+            frameCount++
 
             val frame: DocFrame?
             if (quad != null) {
@@ -147,7 +164,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 val tilt = DocGeometry.quadTiltDeg(upright)
                 var sharp = Float.NaN
                 val lapMat = lap
-                if (lapMat != null) {
+                // Netteté : inutile sur un quad approximé (pas d'haptique ni d'AF associés).
+                if (lapMat != null && !useApprox) {
                     Imgproc.Laplacian(src, lapMat, CvType.CV_64F)
                     val m = MatOfDouble(); val sd = MatOfDouble()
                     Core.meanStdDev(lapMat, m, sd)
@@ -156,7 +174,10 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                     m.release(); sd.release()
                 }
                 val lockAge = if (lockState == DocLockState.LOCKED) now - lockedAt else 0L
-                frame = DocFrame(upright, dims.first, dims.second, tilt, DocGeometry.isAligned(tilt), sharp, lockState, lockAge)
+                frame = DocFrame(
+                    upright, dims.first, dims.second, tilt, DocGeometry.isAligned(tilt), sharp,
+                    lockState, lockAge, useApprox
+                )
                 lastValidAt = now
                 lastEmitted = frame
                 post(frame)
@@ -167,15 +188,18 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 post(null)
             }
 
-            if (now - lastLogAt >= LOG_INTERVAL_MS) {
+            if (logBurst > 0 || now - lastLogAt >= LOG_INTERVAL_MS) {
+                if (logBurst > 0) logBurst--
                 lastLogAt = now
                 val f = lastEmitted
+                // Temps plein pipeline (copie du plan Y, CLAHE, détection, netteté, projection).
+                val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
                 Log.d(
                     TAG,
                     String.format(
                         Locale.US,
-                        "detect %.1f ms (%dx%d rot=%d) quad=%s tilt=%s lock=%s",
-                        elapsedMs, srcW, srcH, rotationDeg,
+                        "detect[%d] %.1f ms (%dx%d rot=%d) path=%s quad=%s tilt=%s lock=%s",
+                        frameCount, elapsedMs, srcW, srcH, rotationDeg, lastPath,
                         if (f == null) "non" else "oui",
                         if (f == null) "-" else String.format(Locale.US, "%.1f°", f.tiltDeg),
                         lockState.name
@@ -392,6 +416,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
      * ne rend aucun contour.
      */
     private fun findQuadCandidates(src: Mat): List<Pair<List<Pt>, Double>> {
+        approxQuad = null
+        lastPath = "none"
         val enh = enhanced ?: return emptyList()
         val blur = blurred ?: return emptyList()
         val canny = edges ?: return emptyList()
@@ -405,14 +431,82 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         Imgproc.bilateralFilter(enh, blur, BILATERAL_D, BILATERAL_SIGMA, BILATERAL_SIGMA)
         Imgproc.Canny(blur, canny, CANNY_LOW, CANNY_HIGH)
         Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
-        quadCandidatesIn(canny, src, hier).let { if (it.isNotEmpty()) return it }
+        quadCandidatesIn(canny, src, hier).let { if (it.isNotEmpty()) { lastPath = "canny"; return it } }
         val bw = adaptive ?: return emptyList()
         for (type in intArrayOf(Imgproc.THRESH_BINARY, Imgproc.THRESH_BINARY_INV)) {
             Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type, ADAPTIVE_BLOCK, ADAPTIVE_C)
             Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
-            quadCandidatesIn(bw, src, hier).let { if (it.isNotEmpty()) return it }
+            quadCandidatesIn(bw, src, hier).let {
+                if (it.isNotEmpty()) {
+                    lastPath = if (type == Imgproc.THRESH_BINARY) "adaptive" else "adaptive-inv"
+                    return it
+                }
+            }
         }
+        // Aucun quad fermé : repli « contour ouvert » (page partiellement visible / bord coupé).
+        approxQuad = approxQuadIn(canny, src, hier) ?: approxQuadIn(bw, src, hier)
+        if (approxQuad != null) lastPath = "approx"
         return emptyList()
+    }
+
+    /**
+     * Repli « contour ouvert » : plus grand contour externe ≥ [MIN_AREA_RATIO] de l'image dont la
+     * forme approxime un rectangle (voir [approximatesRectangle]). Les sommets manquants viennent du
+     * [Imgproc.minAreaRect] du contour — d'où un quad APPROXIMÉ, heuristique de visée uniquement.
+     */
+    private fun approxQuadIn(bin: Mat, src: Mat, hier: Mat): List<Pt>? {
+        val contours = ArrayList<MatOfPoint>()
+        Imgproc.findContours(bin, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+        val minArea = src.cols().toDouble() * src.rows() * MIN_AREA_RATIO
+        var best: List<Pt>? = null
+        var bestArea = 0.0
+        for (contour in contours) {
+            try {
+                val area = Imgproc.contourArea(contour)
+                if (area < minArea || area <= bestArea) continue
+                val curve = MatOfPoint2f(*contour.toArray())
+                try {
+                    val approx = MatOfPoint2f()
+                    try {
+                        Imgproc.approxPolyDP(curve, approx, APPROX_EPS * Imgproc.arcLength(curve, true), true)
+                        if (approx.total() != 3L && approx.total() != 4L) continue
+                        val pts = approx.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
+                        if (!approximatesRectangle(pts, curve)) continue
+                        val box = MatOfPoint2f()
+                        try {
+                            Imgproc.boxPoints(Imgproc.minAreaRect(curve), box)
+                            best = box.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
+                            bestArea = area
+                        } finally {
+                            box.release()
+                        }
+                    } finally {
+                        approx.release()
+                    }
+                } finally {
+                    curve.release()
+                }
+            } finally {
+                contour.release()
+            }
+        }
+        return best
+    }
+
+    /**
+     * Forme « qui approche un rectangle » : 4 points → tous les angles à ±[APPROX_MAX_ANGLE_DEV] de
+     * 90° ; 3 points (contour ouvert en L, un coin coupé) → un angle droit à ±30° et un triangle qui
+     * remplit au moins [APPROX_TRI_FILL] de son minAreaRect.
+     */
+    private fun approximatesRectangle(pts: List<Pt>, curve: MatOfPoint2f): Boolean {
+        if (pts.size == 4) return DocGeometry.isRectangleLike(pts, APPROX_MAX_ANGLE_DEV)
+        var maxAngle = 0f
+        for (i in pts.indices) maxAngle = maxOf(maxAngle, DocGeometry.interiorAngleDeg(pts, i))
+        if (maxAngle.isNaN() || kotlin.math.abs(maxAngle - 90f) > APPROX_MAX_ANGLE_DEV) return false
+        val rect = Imgproc.minAreaRect(curve)
+        val rectArea = rect.size.width * rect.size.height
+        if (rectArea <= 0.0) return false
+        return DocGeometry.polygonArea(pts) / rectArea.toFloat() >= APPROX_TRI_FILL
     }
 
     private fun ensureOpenCv(): Boolean {
@@ -458,6 +552,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         /** Mémoire courte du dernier quad valide (anti-clignotement sur frame ratée). */
         private const val HOLD_MS = 800L
         private const val LOG_INTERVAL_MS = 1_000L
+        /** Nombre de frames journalisées à chaque analyse au démarrage (médiane mesurable sur 20 frames). */
+        private const val BURST_FRAMES = 20
         private const val MIN_AREA_RATIO = 0.05
         // Verrou de cible : CADÉ après 4 frames, VERROUILLÉ après 500 ms de CADÉ, HOLD 1500 ms
         // verrouillé, rayon d'acceptation 0.35 × diagonale, perte après 3 frames sans cible.
@@ -478,5 +574,9 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         // Score de forme des quads candidats (angles droits + remplissage du minAreaRect).
         private const val MAX_ANGLE_DEV_DEG = 25f
         private const val MIN_RECTANGULARITY = 0.75f
+        // Quad approximé (contour ouvert) : tolérance angulaire et remplissage minimal du triangle.
+        private const val APPROX_EPS = 0.03
+        private const val APPROX_MAX_ANGLE_DEV = 30f
+        private const val APPROX_TRI_FILL = 0.45f
     }
 }

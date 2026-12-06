@@ -590,7 +590,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // Contrôle de cadrage OCV pour la capture en appui maintien : exiger un quad détecté
         if (requireFraming && docMode == Settings.DOC_DETECT_OPENCV) {
             val frame = docFrameState.value
-            if (frame == null) {
+            // Un quad approximé ne vaut pas cadrage : pas de capture « maintien » dessus.
+            if (frame == null || frame.approx) {
                 if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 AppToast.post("Cadrage OCV : document non détecté — capture annulée")
                 return
@@ -1056,6 +1057,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val docLocked = docFrameNow?.lockState == DocLockState.LOCKED
             val (docLabel, docFg, docBg) = when {
                 docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
+                // Quad approximé : jamais l'état vert « aligné » (ce n'est pas une cible fiable).
+                docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
                 docFrameNow.aligned -> Triple("ALIGNÉ ($docTag)", Color(0xFF05070F), Color(0xFF00E676))
                 else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
@@ -1079,7 +1082,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // Alignement document : UNE impulsion haptique à la transition non-aligné → aligné
         // (état mémorisé, pas de re-déclenchement tant qu'on reste aligné).
         // derivedStateOf : le parent n'est invalidé que quand le booléen change, pas à chaque frame.
-        val docAligned by remember { derivedStateOf { docMode != Settings.DOC_DETECT_OFF && docFrameState.value?.aligned == true } }
+        val docAligned by remember { derivedStateOf {
+            val f = docFrameState.value
+            docMode != Settings.DOC_DETECT_OFF && f?.aligned == true && !f.approx
+        } }
         var prevDocAligned by remember { mutableStateOf(false) }
         LaunchedEffect(docAligned) {
             if (docAligned && !prevDocAligned) {
@@ -1789,7 +1795,11 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, size.width, size.height)
             .map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
         if (mapped.size != 4) return@Canvas
-        val col = if (frame.aligned) Color(0xFF00E676) else Color(0xFF00E5FF)
+        val col = when {
+            frame.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
+            frame.aligned -> Color(0xFF00E676)
+            else -> Color(0xFF00E5FF)
+        }
         // interpolation magnétique (persistante entre frames via remember)
         val cur = shown.value
         val next = if (cur == null) mapped else cur.mapIndexed { i, p ->
@@ -1803,8 +1813,20 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             for (i in 1 until 4) lineTo(next[i].x, next[i].y)
             close()
         }
-        drawPath(path, color = col.copy(alpha = 0.28f),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+        drawPath(path, color = col.copy(alpha = if (frame.approx) 0.9f else 0.28f),
+            style = if (frame.approx) {
+                androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = 2.5.dp.toPx(),
+                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
+                )
+            } else {
+                androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
+            })
+        if (frame.approx) {
+            // Pas d'équerres de cadrage : un quad approximé n'est pas une cible fiable.
+            for (p in next) drawCircle(col, radius = 3.dp.toPx(), center = p)
+            return@Canvas
+        }
         // équerres de cadrage aux 4 coins (halo + trait net)
         val arm = 30.dp.toPx()
         val stroke = 4.5.dp.toPx()
