@@ -27,9 +27,7 @@ object Settings {
     private const val KEY_SECOND_SHUTTER_Y = "second_shutter_y"
     private const val KEY_TAP_FOCUS = "tap_focus"
     private const val KEY_STAB_AUTO = "stab_auto"
-    private const val KEY_BURST = "burst_mode"
-    private const val KEY_BURST_COUNT = "burst_count"
-    private const val KEY_STAB_TIMEOUT = "stab_timeout_ms"
+    private const val KEY_STAB_SHOTS = "stab_shots"
     private const val KEY_FOCUS_MODE = "focus_mode"
     private const val KEY_FLASH = "flash_step"
 
@@ -127,18 +125,6 @@ object Settings {
     fun setStabAuto(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_STAB_AUTO, value).apply()
 
-    fun burstEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BURST, false)
-
-    fun setBurstEnabled(context: Context, value: Boolean) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BURST, value).apply()
-
-    fun burstCount(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_BURST_COUNT, 4).coerceIn(2, 8)
-
-    fun setBurstCount(context: Context, value: Int) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_BURST_COUNT, value.coerceIn(2, 8)).apply()
-
     // "infinity" = focus fixe infini (AF off) | "spot" = AF sur tap (AF ponctuel)
     fun focusMode(context: Context): String {
         val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FOCUS_MODE, "spot") ?: "spot"
@@ -156,11 +142,11 @@ object Settings {
     fun setFlashStep(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_FLASH, (if (value == 3) 2 else value).coerceIn(0, 3)).apply()
 
-    fun stabTimeoutMs(context: Context): Long =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_STAB_TIMEOUT, 2000L).coerceIn(500L, 5000L)
+    fun stabShots(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_STAB_SHOTS, 3).coerceIn(2, 5)
 
-    fun setStabTimeoutMs(context: Context, value: Long) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_STAB_TIMEOUT, value.coerceIn(500L, 5000L)).apply()
+    fun setStabShots(context: Context, value: Int) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_STAB_SHOTS, value.coerceIn(2, 5)).apply()
 
     fun oneDriveTreeUri(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ONEDRIVE_URI, null)
