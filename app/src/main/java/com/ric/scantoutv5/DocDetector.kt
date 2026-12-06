@@ -152,9 +152,13 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             val closedQuad = stabilize(pool, rotationDeg, now, srcW, srcH)
             // Quad approximé : uniquement quand aucun quad fermé n'est trouvé ET qu'aucune cible
             // n'est suivie. Affichage seul (heuristique de visée) : ni verrou, ni haptique, ni capture.
-            val useApprox = closedQuad == null && lockState == DocLockState.SEARCH && approxQuad != null
-            val quad = closedQuad ?: if (useApprox) approxQuad else null
-            stepLock(closedQuad != null, now)
+            val approx = approxQuad
+            // Verroué : si aucun quad fermé n'est trouvé (flou de mouvement…), on suit le quad
+            // approximé comme « prothèse » d'affichage — ni capture ni haptique (useApprox), mais le verrou ne décroche pas.
+            val trackApprox = closedQuad == null && lockState == DocLockState.LOCKED && approx != null
+            val useApprox = (closedQuad == null && lockState == DocLockState.SEARCH && approx != null) || trackApprox
+            val quad = closedQuad ?: if (useApprox) approx else null
+            stepLock(closedQuad != null || trackApprox, now)
             frameCount++
 
             val frame: DocFrame?
@@ -563,11 +567,11 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         private const val MIN_AREA_RATIO = 0.05
         // Verrou de cible : CADÉ après 4 frames, VERROUILLÉ après 500 ms de CADÉ, HOLD 1500 ms
         // verrouillé, rayon d'acceptation 0.35 × diagonale, perte après 3 frames sans cible.
-        private const val LOCK_FRAMES = 4
-        private const val LOCK_MS = 500L
+        private const val LOCK_FRAMES = 2
+        private const val LOCK_MS = 150L
         private const val LOCK_HOLD_MS = 1500L
-        private const val LOCK_RADIUS_RATIO = 0.35f
-        private const val LOCK_LOST_FRAMES = 3
+        private const val LOCK_RADIUS_RATIO = 0.5f
+        private const val LOCK_LOST_FRAMES = 30
         private const val CANNY_LOW = 40.0
         private const val CANNY_HIGH = 130.0
         // Bas contraste : CLAHE (2.0, 8x8), bilateral 7/50/50 et seuillage adaptatif à grande fenêtre.
