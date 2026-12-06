@@ -100,7 +100,7 @@ private const val NIVEAU_THRESHOLD_DEG = 1.5f
 /** Haptique : un coup court quand on repasse sur 0 (à ±0,5°, bruit capteur). */
 private const val NIVEAU_HAPTIC_ZERO_DEG = 0.5f
 /** Lissage passe-bas du tilt (0..1) : plus bas = moins nerveux. */
-private const val NIVEAU_SMOOTH = 0.06f
+private const val NIVEAU_SMOOTH = 0.05f
 /** Inclinaison qui amène la bulle d'un bord à l'autre de la piste (au-delà : butée). */
 private const val NIVEAU_FULL_TILT_DEG = 30f
 /** Piste du niveau à bulle : largeur, place réservée à la pastille d'angle, hauteur de la zone tap. */
@@ -671,10 +671,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         return
                     }
                     smooth = if (smooth.isNaN()) raw else smooth + (raw - smooth) * NIVEAU_SMOOTH
-                    var tilt = smooth
-                    // zone morte : sous 0,3°, on affiche 0 pour un niveau qui ne tremble pas
-                    if (kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) < 0.7f) tilt = 0f
-                    horizonTilt = tilt
+                    // Bulle stabilisée : lissage fort + zone morte large + pas de 0,5° (affichage stable)
+                    var deg7 = Math.toDegrees(smooth.toDouble()).toFloat()
+                    if (kotlin.math.abs(deg7) < 1.0f) deg7 = 0f
+                    deg7 = (Math.round(deg7 * 2f) / 2f)
+                    horizonTilt = Math.toRadians(deg7.toDouble()).toFloat()
                     niveauLevel = kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) <= NIVEAU_HAPTIC_ZERO_DEG
                 }
                 override fun onAccuracyChanged(s: Sensor?, a: Int) {}
