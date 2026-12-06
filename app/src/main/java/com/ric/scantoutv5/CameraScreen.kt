@@ -653,11 +653,22 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
+        // Angle vertical du téléphone (0° = téléphone droit, 90° = à plat), adapté à l'orientation écran
+        var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
         DisposableEffect(Unit) {
             val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            var displayRotation = 0
+            val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+            val dispListener = object : android.hardware.display.DisplayManager.DisplayListener {
+                override fun onDisplayAdded(id: Int) {}
+                override fun onDisplayRemoved(id: Int) {}
+                override fun onDisplayChanged(id: Int) { displayRotation = dm?.getDisplay(id)?.rotation ?: displayRotation }
+            }
+            dm?.registerDisplayListener(dispListener, null)
+            displayRotation = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation ?: 0
             var zeroLock = true
             var shownDeg = Float.NaN
             val listener = object : SensorEventListener {
@@ -681,11 +692,23 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     if (shownDeg.isNaN() || kotlin.math.abs(eff - shownDeg) >= 1.0f) shownDeg = eff
                     horizonTilt = Math.toRadians(shownDeg.toDouble()).toFloat()
                     niveauLevel = zeroLock
+                    // Angle vertical réel : angle entre l'axe « haut » de l'écran et la verticale monde
+                    val mag = kotlin.math.sqrt(gx * gx + gy * gy + gz * gz)
+                    if (mag > 0.5f) {
+                        val up = when (displayRotation) {
+                            android.view.Surface.ROTATION_0, android.view.Surface.ROTATION_180 -> kotlin.math.abs(gy)
+                            else -> kotlin.math.abs(gx)
+                        }
+                        verticalTilt = Math.toDegrees(kotlin.math.acos((up / mag).coerceIn(0f, 1f).toDouble())).toFloat()
+                    }
                 }
                 override fun onAccuracyChanged(s: Sensor?, a: Int) {}
             }
             if (grav != null) sm?.registerListener(listener, grav, SensorManager.SENSOR_DELAY_GAME)
-            onDispose { sm?.unregisterListener(listener) }
+            onDispose {
+                sm?.unregisterListener(listener)
+                dm?.unregisterDisplayListener(dispListener)
+            }
         }
         // Haptique : un coup court par passage depuis hors-0 vers ≈0 (≤ 0,5°, jamais en boucle)
         var prevNiveauLevel by remember { mutableStateOf<Boolean?>(null) }
@@ -759,13 +782,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
             }
         }
-        // Lecture de l'angle en haut d'écran (masquée téléphone à plat)
-        if (niveauOn && !horizonTilt.isNaN()) {
-            val degTop = Math.toDegrees(horizonTilt.toDouble()).toFloat()
-            val levelTop = kotlin.math.abs(degTop) < NIVEAU_THRESHOLD_DEG
+        // Lecture de l'angle vertical du téléphone en haut d'écran (0° droit, 90° à plat)
+        if (niveauOn && !verticalTilt.isNaN()) {
             Text(
-                text = String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(degTop)),
-                color = if (levelTop) Color(0xFF00E676) else Color(0xFFECEFF8),
+                text = String.format(java.util.Locale.FRANCE, "↕ %.0f°", verticalTilt),
+                color = Color(0xFFECEFF8),
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
