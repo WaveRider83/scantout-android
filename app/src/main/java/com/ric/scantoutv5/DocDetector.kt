@@ -16,6 +16,7 @@ import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Size
 import org.opencv.imgproc.CLAHE
 import org.opencv.imgproc.Imgproc
+import org.opencv.video.Video
 import java.util.Locale
 
 /**
@@ -102,6 +103,14 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     @Volatile
     private var pendingUnlock = false
 
+    // --- Coins manuels (double tap) : l'utilisateur pose 4 coins, suivi Lucas-Kanade ---
+    @Volatile private var pendingManualAdd: FloatArray? = null   // viewX, viewY, viewW, viewH
+    @Volatile private var pendingManualClear = false
+    private val manualPts = ArrayList<Pt>(4)                     // repère capteur (brut)
+    private var manualPrev: Mat? = null
+    private var manualLost = IntArray(4)
+    private var manualLockedAt = 0L
+
     /**
      * Tap sur le preview (coordonnées de l'image redressée) : verrouille le candidat sous le doigt,
      * ou libère la cible si le tap ne tombe sur aucun candidat. La requête est appliquée sur le
@@ -114,6 +123,16 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     /** Libère la cible suivie (tap hors de tout quad, ou plus rien à suivre). */
     fun requestUnlock() {
         pendingUnlock = true
+    }
+
+    /** Ajoute un coin manuel (coordonnées de la vue + taille de la vue au moment du tap). */
+    fun requestManualCorner(viewX: Float, viewY: Float, viewW: Float, viewH: Float) {
+        pendingManualAdd = floatArrayOf(viewX, viewY, viewW, viewH)
+    }
+
+    /** Efface les coins manuels et repasse en détection automatique. */
+    fun requestManualClear() {
+        pendingManualClear = true
     }
 
     override fun analyze(image: ImageProxy) {
@@ -129,6 +148,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             val rotationDeg = image.imageInfo.rotationDegrees
             val srcW = src.cols()
             val srcH = src.rows()
+            // Mode coins manuels prioritaire : suivi LK, court-circuite la détection auto.
+            if (handleManual(now, rotationDeg, srcW, srcH, src)) return
             val candidates = findQuadCandidates(src)
             // Mêmes candidats dans le repère écran, pour le hit-test du tap.
             lastCands = candidates.map { it.first to DocGeometry.rotateToUpright(it.first, rotationDeg, srcW, srcH).first }
@@ -519,6 +540,89 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         return DocGeometry.polygonArea(pts) / rectArea.toFloat() >= APPROX_TRI_FILL
     }
 
+    /**
+     * Coins manuels : double tap à l'écran. 1 à 3 coins = en attente, 4 = quad suivi par
+     * optical flow pyramidal (Lucas-Kanade) d'une frame à l'autre — ancré sur le document,
+     * indépendant du contraste. Retourne true si le mode manuel est actif (détection auto coupée).
+     */
+    private fun handleManual(now: Long, rot: Int, srcW: Int, srcH: Int, src: Mat): Boolean {
+        if (pendingManualClear) {
+            pendingManualClear = false
+            manualPts.clear(); manualLost = IntArray(4); manualLockedAt = 0L
+            manualPrev?.release(); manualPrev = null
+            lastEmitted = null
+            post(null)
+        }
+        pendingManualAdd?.let { req ->
+            pendingManualAdd = null
+            if (manualPts.size < 4) {
+                val uprightW = if (rot == 90 || rot == 270) srcH else srcW
+                val uprightH = if (rot == 90 || rot == 270) srcW else srcH
+                val p = DocGeometry.unmapFromView(Pt(req[0], req[1]), uprightW, uprightH, req[2], req[3])
+                if (p != null) manualPts.add(unrotateToRaw(p, rot, srcW, srcH))
+            }
+        }
+        if (manualPts.isEmpty()) return false
+
+        // Moins de 4 coins : on n'émet rien (le HUD affiche les pastilles), on coupe l'auto-détection.
+        if (manualPts.size < 4) {
+            lastEmitted = null
+            post(null)
+            return true
+        }
+        // Suivi Lucas-Kanade sur la trame grise brute (repère constant quelle que soit l'orientation).
+        val prev = manualPrev
+        if (prev != null && prev.cols() == src.cols() && prev.rows() == src.rows()) {
+            try {
+                val from = org.opencv.core.MatOfPoint2f(
+                    *manualPts.map { org.opencv.core.Point(it.x.toDouble(), it.y.toDouble()) }.toTypedArray()
+                )
+                val to = org.opencv.core.MatOfPoint2f()
+                val status = org.opencv.core.MatOfByte()
+                val err = org.opencv.core.MatOfFloat()
+                Video.calcOpticalFlowPyrLK(prev, src, from, to, status, err, Size(21.0, 21.0), 3)
+                val toArr = to.toArray(); val st = status.toArray()
+                for (i in 0 until 4) {
+                    if (i < st.size && st[i].toInt() == 1 && i < toArr.size) {
+                        manualPts[i] = Pt(toArr[i].x.toFloat(), toArr[i].y.toFloat())
+                        manualLost[i] = 0
+                    } else {
+                        manualLost[i]++
+                    }
+                }
+                from.release(); to.release(); status.release(); err.release()
+            } catch (t: Throwable) {
+                Log.w(TAG, "LK coins manuels : ${t.message}")
+            }
+        }
+        manualPrev?.release()
+        manualPrev = src.clone()
+        if (manualLockedAt == 0L) manualLockedAt = now
+        val anyLost = manualLost.any { it > 5 }
+        val (upright, dims) = DocGeometry.rotateToUpright(ArrayList(manualPts), rot, srcW, srcH)
+        val tilt = DocGeometry.quadTiltDeg(upright)
+        val frame = DocFrame(
+            upright, dims.first, dims.second, tilt,
+            DocGeometry.isAligned(tilt),
+            Float.NaN,               // netteté non mesurée (inutile : quad imposé par l'utilisateur)
+            DocLockState.LOCKED, now - manualLockedAt,
+            approx = anyLost         // un coin perdu ⇒ quad orange (ni capture forcée aveugle)
+        )
+        lastValidAt = now
+        lastEmitted = frame
+        post(frame)
+        return true
+    }
+
+    /** Inverse de [DocGeometry.rotateToUpright] : point redressé → point capteur brut. */
+    private fun unrotateToRaw(p: Pt, rot: Int, srcW: Int, srcH: Int): Pt =
+        when (((rot % 360) + 360) % 360) {
+            90 -> Pt(p.y, (srcH - 1f) - p.x)
+            180 -> Pt((srcW - 1f) - p.x, (srcH - 1f) - p.y)
+            270 -> Pt((srcW - 1f) - p.y, p.x)
+            else -> p
+        }
+
     private fun ensureOpenCv(): Boolean {
         if (openCvState == 1) return true
         if (openCvState == -1) return false
@@ -551,6 +655,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         enabled = false
         gray?.release(); blurred?.release(); edges?.release(); enhanced?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release(); lap?.release()
         gray = null; blurred = null; edges = null; enhanced = null; hierarchy = null; kernel = null; adaptive = null; lap = null
+        manualPrev?.release(); manualPrev = null
         clahe?.collectGarbage()
         clahe = null
     }
