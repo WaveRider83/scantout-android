@@ -1357,26 +1357,53 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     LaunchedEffect(gridState) { snapshotFlow { gridState.firstVisibleItemIndex }.collectLatest { Settings.setScrollPos(context, "GRID", it) } }
     LaunchedEffect(listState) { snapshotFlow { listState.firstVisibleItemIndex }.collectLatest { Settings.setScrollPos(context, "LIST", it) } }
     LaunchedEffect(detailState) { snapshotFlow { detailState.firstVisibleItemIndex }.collectLatest { Settings.setScrollPos(context, "DETAIL", it) } }
+    // Ne scroller que le mode de vue actif (scrollToItem suspend à l'infini sur un layout non composé)
+    suspend fun scrollAllTo(idx: Int, animate: Boolean = false) {
+        when (viewMode) {
+            ViewMode.GRID -> if (animate) gridState.animateScrollToItem(idx) else gridState.scrollToItem(idx)
+            ViewMode.LIST, ViewMode.COMPACT -> if (animate) listState.animateScrollToItem(idx) else listState.scrollToItem(idx)
+            ViewMode.DETAIL -> if (animate) detailState.animateScrollToItem(idx) else detailState.scrollToItem(idx)
+        }
+    }
     // À l'ouverture de l'historique : déplie les groupes contenant la dernière capture et y défile
     var jumpDone by remember { mutableStateOf(false) }
     LaunchedEffect(entries) {
         if (jumpDone) return@LaunchedEffect
-        val newest = captures.maxByOrNull { CapturesStore.photoTime(it) } ?: return@LaunchedEffect
-        jumpDone = true // une seule tentative : ne jamais contredire un collapse manuel ensuite
+        // Priorité à la dernière capture du groupe actif (lui + sous-groupes) ; sinon la plus récente globale
+        val activePathGroups: List<CaptureGroup> = activeGroupId?.let { id ->
+            val out = mutableListOf<CaptureGroup>()
+            val byParent = groups.groupBy { it.parentId }
+            groups.firstOrNull { it.id == id }?.let { out.add(it) }
+            fun addRec(pid: String) { byParent[pid].orEmpty().forEach { out.add(it); addRec(it.id) } }
+            addRec(id)
+            out
+        }.orEmpty()
+        val scopeNames = activePathGroups.flatMap { it.pages }.toSet()
+        val newest = (if (scopeNames.isNotEmpty()) captures.filter { it.name in scopeNames } else emptyList())
+            .maxByOrNull { CapturesStore.photoTime(it) }
+            ?: captures.maxByOrNull { CapturesStore.photoTime(it) }
+            ?: return@LaunchedEffect
+        if (filterText.isNotBlank()) return@LaunchedEffect // filtre actif : pas de saut auto
         val missing = groups.filter { it.pages.contains(newest.name) }
             .flatMap { g -> generateSequence(g) { it2 -> it2.parentId?.let { p -> groups.firstOrNull { x -> x.id == p } } }.map { it.id } }
             .filter { it !in expandedGroups }
             .toSet()
         if (missing.isNotEmpty()) {
+            // Déplie les groupes puis redonne la main ; l'effet sera relancé par le changement d'`entries`
             expandedGroups = expandedGroups + missing
             return@LaunchedEffect
         }
+        // Laisse la grille/liste se composer après le dépliement avant de défiler (sinon scroll sans effet)
+        kotlinx.coroutines.delay(150)
         val idx = entries.indexOfFirst { it is CaptureEntry && it.file.name == newest.name }
         if (idx >= 0) {
-            gridState.scrollToItem(idx)
-            listState.scrollToItem(idx)
-            detailState.scrollToItem(idx)
+            scrollAllTo(idx)
+            jumpDone = true // une seule tentative : ne jamais contredire une navigation manuelle ensuite
         }
+    }
+    // Filtre actif : revenir en haut, la position sauvegardée n'a pas de sens hors contexte
+    LaunchedEffect(filterText) {
+        if (filterText.isNotBlank()) scrollAllTo(0)
     }
     // Deep-link « dernière capture » : déplier les groupes, se positionner, ouvrir la capture
     var focusHandled by remember(focusName) { mutableStateOf(false) }
@@ -1390,11 +1417,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             .toSet()
         if (missing.isNotEmpty()) { expandedGroups = expandedGroups + missing; return@LaunchedEffect }
         val idx = entries.indexOfFirst { it is CaptureEntry && it.file.name == name }
-        if (idx >= 0) {
-            gridState.scrollToItem(idx)
-            listState.scrollToItem(idx)
-            detailState.scrollToItem(idx)
-        }
+        if (idx >= 0) scrollAllTo(idx)
         captures.firstOrNull { it.name == name }?.let { selected = it }
         focusHandled = true
     }
@@ -1403,11 +1426,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     LaunchedEffect(entries, expandScrollTarget) {
         val target = expandScrollTarget ?: return@LaunchedEffect
         val idx = entries.indexOfFirst { it is GroupEntry && it.group.id == target }
-        if (idx >= 0) {
-            gridState.animateScrollToItem(idx)
-            listState.animateScrollToItem(idx)
-            detailState.animateScrollToItem(idx)
-        }
+        if (idx >= 0) scrollAllTo(idx, animate = true)
         expandScrollTarget = null
     }
     // Rafraîchit la liste au retour au premier plan (captures faites/importées ailleurs)
