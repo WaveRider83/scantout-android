@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.List
@@ -208,6 +209,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var secondShutterPos by remember { mutableStateOf(Settings.secondShutterPos(context)) }
     var holdingShutter by remember { mutableStateOf(false) }
     var stabStep by remember { mutableStateOf<Int?>(null) }
+    var stabDebugOn by remember { mutableStateOf(Settings.stabDebug(context)) }
+    var stabDebugInfo by remember { mutableStateOf<String?>(null) }
     var stabilizing by remember { mutableStateOf(false) }
     var stabQuality by remember { mutableStateOf(0f) }
     var showValidated by remember { mutableStateOf(false) }
@@ -247,7 +250,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Post-traitement commun (capture simple et rafale) : recadrage, compression, analyse, groupe, historique.
     fun processCaptured(out: File) {
         val pv = previewHolder.view
-        if (pv != null) cropToPreviewView(out, pv.width, pv.height)
+        // Le recadrage ne doit jamais empêcher l'assignation au groupe actif
+        if (pv != null) runCatching { cropToPreviewView(out, pv.width, pv.height) }
+            .onFailure { android.util.Log.w("ScantoutCam", "cropToPreviewView a échoué: ${it.message}", it) }
         if (Settings.autoCompress(context)) {
             BackgroundWork.submit("compress") { CapturesStore.ensureCompressed(context, out) }
         }
@@ -270,8 +275,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 } finally { BackgroundWork.end("ocr", System.currentTimeMillis() - t0) }
             }
         }
-        val gid = GroupsStore.activeGroupId(context)
+        var gid = GroupsStore.activeGroupId(context)
         if (gid != activeGroupId) activeGroupId = gid
+        if (gid == null) android.util.Log.w("ScantoutCam", "capture ${out.name} : aucun groupe actif -> non classée")
         if (gid != null) {
             GroupsStore.addPage(context, gid, out.name)
             ContextCompat.getMainExecutor(context).execute {
@@ -353,22 +359,39 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         capturing = true
         try {
             val shots = mutableListOf<File>()
+            val scores = mutableListOf<Double>()
+            val times = mutableListOf<Long>()
             val total = Settings.stabShots(context)
             repeat(total) { i ->
                 // Contrôle gyro avant CHAQUE prise (best effort, 1 s max, on tire quand même ensuite)
+                val tShot = System.currentTimeMillis()
                 awaitStableWindow(1000L, updateUi = false)
                 stabStep = i + 1
-                takePhotoOnce()?.let { shots.add(it) }
+                takePhotoOnce()?.let { f ->
+                    times.add(System.currentTimeMillis() - tShot)
+                    val sc = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        CapturesStore.decodeBitmap(f, 512)?.let { b -> BlurDetector.varianceCentered(b) } ?: -1.0
+                    }
+                    shots.add(f); scores.add(sc)
+                    // Aperçu figé : la meilleure prise jusqu'ici remplace la vignette
+                    val bi = scores.indices.maxByOrNull { scores[it] } ?: 0
+                    lastCaptured = shots[bi]
+                }
                 if (i < total - 1) kotlinx.coroutines.delay(150)
             }
             stabStep = null
+            if (Settings.stabDebug(context) && shots.isNotEmpty()) {
+                val bi = scores.indices.maxByOrNull { scores[it] } ?: 0
+                val spread = (scores.maxOrNull() ?: 0.0) - (scores.minOrNull() ?: 0.0)
+                stabDebugInfo = "stab ${shots.size}p: " + scores.mapIndexed { i, sc -> "#${i + 1} %.3f (${times.getOrElse(i) { 0 }}ms)".format(sc) }.joinToString(" · ") +
+                    " → retenu #${bi + 1} · écart %.3f".format(spread)
+                android.util.Log.d("StabDebug", stabDebugInfo!!)
+            }
             if (shots.isEmpty()) {
                 Toast.makeText(context, "Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""), Toast.LENGTH_LONG).show()
                 return
             }
-            var scored = kotlinx.coroutines.withContext(Dispatchers.Default) {
-                shots.map { f -> f to (CapturesStore.decodeBitmap(f, 512)?.let { b -> BlurDetector.varianceCentered(b) } ?: -1.0) }
-            }
+            var scored = shots.zip(scores)
             var best = scored.maxByOrNull { it.second }!!.first
             val top2 = scored.sortedByDescending { it.second }.take(2).map { it.first }
             if (top2.size == 2) {
@@ -472,6 +495,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
         }
         stabJobRef.set(job)
+    }
+
+    LaunchedEffect(stabDebugInfo) {
+        if (stabDebugInfo != null) { kotlinx.coroutines.delay(8000); stabDebugInfo = null }
     }
 
     // Torche : extinction après 30 s sans toucher l'écran
@@ -588,6 +615,48 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         )
         } // key(focusMode)
 
+        // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
+        var horizonTilt by remember { mutableStateOf(Float.NaN) }
+        DisposableEffect(Unit) {
+            val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(e: SensorEvent) {
+                    val gx = e.values[0]; val gy = e.values[1]; val gz = e.values[2]
+                    val inPlane = kotlin.math.hypot(gx, gy)
+                    horizonTilt = if (inPlane < 2.5f) Float.NaN else kotlin.math.atan2(gx, -gy)
+                }
+                override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+            }
+            if (grav != null) sm?.registerListener(listener, grav, SensorManager.SENSOR_DELAY_GAME)
+            onDispose { sm?.unregisterListener(listener) }
+        }
+        if (!horizonTilt.isNaN()) {
+            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                val tilt = horizonTilt
+                val deg = Math.toDegrees(tilt.toDouble()).toFloat()
+                val level = kotlin.math.abs(deg) < 1.5f
+                // Pendant une stab : la ligne passe rouge -> jaune -> vert selon la stabilité mesurée
+                val c = if (stabilizing) {
+                    val q = stabQuality.coerceIn(0f, 1f)
+                    if (q < 0.5f) androidx.compose.ui.graphics.lerp(Color(0xFFFF5252), Color(0xFFFFD54A), q / 0.5f)
+                    else androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (q - 0.5f) / 0.5f)
+                } else if (stabStep != null) Color(0xFF00E676) // rafale en cours : vert plein
+                else if (level) Color(0xFF00E676) else Color(0xE6FFFFFF)
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val half = 110.dp.toPx()
+                val rad = Math.toRadians(tilt.toDouble())
+                val dx = (kotlin.math.cos(rad) * half).toFloat()
+                val dy = (kotlin.math.sin(rad) * half).toFloat()
+                val nx = (-kotlin.math.sin(rad) * 12f).toFloat()
+                val ny = (kotlin.math.cos(rad) * 12f).toFloat()
+                drawLine(c, androidx.compose.ui.geometry.Offset(cx - dx, cy - dy), androidx.compose.ui.geometry.Offset(cx + dx, cy + dy), strokeWidth = 3f)
+                drawLine(c, androidx.compose.ui.geometry.Offset(cx - dx - nx, cy - dy - ny), androidx.compose.ui.geometry.Offset(cx - dx + nx, cy - dy + ny), strokeWidth = 3f)
+                drawLine(c, androidx.compose.ui.geometry.Offset(cx + dx - nx, cy + dy - ny), androidx.compose.ui.geometry.Offset(cx + dx + nx, cy + dy + ny), strokeWidth = 3f)
+            }
+        }
+
         // Sélecteur de groupe (haut gauche) + badge traitement de fond
         Row(modifier = Modifier.align(Alignment.TopStart).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box {
@@ -598,7 +667,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             ) {
                 Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.size(6.dp))
-                Text(activeGroup?.name ?: "Sans groupe", maxLines = 1)
+                Text(activeGroup?.name ?: "SANS GROUPE", maxLines = 1,
+                    color = if (activeGroup == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = if (activeGroup == null) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal)
             }
             if (groupMenuOpen) {
                 GroupExplorerDialog(
@@ -785,6 +856,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Science, contentDescription = null) },
+                        text = { Text(if (stabDebugOn) "Debug stab : ON" else "Debug stab : OFF") },
+                        onClick = {
+                            stabDebugOn = !stabDebugOn
+                            Settings.setStabDebug(context, stabDebugOn)
+                            menuOpen = false
+                        }
+                    )
+                    DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
                         text = { Text(if (barcodesOn) "QR / codes-barres : ON" else "QR / codes-barres : OFF (forcé par SN↔code-barres)") },
                         onClick = {
@@ -853,7 +933,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         leadingIcon = { Icon(Icons.Default.MotionPhotosOn, contentDescription = null) },
                         text = { Text("Stab. auto : $stabShots photos") },
                         onClick = {
-                            stabShots = if (stabShots >= 5) 2 else stabShots + 1
+                            stabShots = if (stabShots >= 5) 1 else stabShots + 1
                             Settings.setStabShots(context, stabShots)
                         }
                     )
@@ -1054,6 +1134,20 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
                 Text("STABILISATION… ${(stabQuality * 100).toInt()}%", color = Color(0xFFFFD54A), style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        // Debug stab : scores par cliché (8 s)
+        stabDebugInfo?.let { info ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 92.dp)
+                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .clickable { stabDebugInfo = null }
+            ) {
+                Text(info, color = Color(0xFF80DEEA), style = MaterialTheme.typography.labelSmall)
             }
         }
 
