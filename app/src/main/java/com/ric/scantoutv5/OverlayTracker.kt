@@ -31,7 +31,7 @@ class OverlayTracker {
     private val VEL_EMA_OLD = 0.8f
     private val VEL_CLAMP_OLD = 2500f
     private val VEL_CLAMP = 2500f       // px/s max par axe
-    private val TARGET_EMA = 0.42f      // forte inertie : l'aimant résiste au frémissement
+    private val TARGET_EMA = 0.52f      // forte inertie : l'aimant résiste au frémissement
 
     /** Quadri interpolé vers la détection courante, null si rien n'a jamais été vu. */
     fun onFrame(quad: FloatArray?, nowNs: Long) {
