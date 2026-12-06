@@ -239,12 +239,26 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         val scale = maxOf(viewW.toFloat() / bmp.width, viewH.toFloat() / bmp.height)
         val visW = (viewW / scale).toInt().coerceAtMost(bmp.width)
         val visH = (viewH / scale).toInt().coerceAtMost(bmp.height)
-        if (visW >= bmp.width && visH >= bmp.height) { bmp.recycle(); return }
         val x = (bmp.width - visW) / 2
         val y = (bmp.height - visH) / 2
+        if (x == 0 && y == 0 && visW == bmp.width && visH == bmp.height) { bmp.recycle(); return } // no-op : ne pas réencoder
         val cropped = android.graphics.Bitmap.createBitmap(bmp, x, y, visW, visH)
-        java.io.FileOutputStream(file).use { cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, it) }
+        // Préserver la date de prise (les pixels sont déjà orientés par decodeBitmap -> orientation NORMAL)
+        val dt = try {
+            androidx.exifinterface.media.ExifInterface(file.absolutePath).let {
+                it.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL)
+                    ?: it.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME)
+            }
+        } catch (e: Exception) { null }
+        java.io.FileOutputStream(file).use { cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, Settings.optQuality(context), it) }
         cropped.recycle(); bmp.recycle()
+        try {
+            val outExif = androidx.exifinterface.media.ExifInterface(file.absolutePath)
+            outExif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL.toString())
+            if (!dt.isNullOrBlank()) outExif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL, dt)
+            outExif.saveAttributes()
+        } catch (e: Exception) { android.util.Log.w("ScantoutCam", "EXIF post-crop non écrit: ${e.message}") }
     }
 
     // Post-traitement commun (capture simple et rafale) : recadrage, compression, analyse, groupe, historique.
