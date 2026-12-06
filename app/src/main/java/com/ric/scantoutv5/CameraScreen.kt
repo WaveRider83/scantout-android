@@ -391,8 +391,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Auto stab : attente fenêtre stable (gyro), puis N clichés, meilleur gardé
     fun stabCapture() {
         if (capturing) return
-        // Flash actif (on/auto) : un seul cliché, pas de rafale ni de best-of-3
-        if (flashStep == 1 || flashStep == 2) {
+        // Flash forcé (ON) : un seul cliché (pas de rafale de flash). Flash auto / torche : la stab fonctionne normalement.
+        if (flashStep == 1) {
             capturing = true
             autoScope.launch {
                 val f = takePhotoOnce()
