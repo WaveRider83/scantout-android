@@ -71,7 +71,6 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     private var hierarchy: Mat? = null
     private var kernel: Mat? = null
     private var adaptive: Mat? = null
-    private var gradient: Mat? = null
     private var lap: Mat? = null
     private var clahe: CLAHE? = null
     // Stabilisation inter-frames du quad cible (évite les sauts de cible)
@@ -454,28 +453,6 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 }
             }
         }
-        // Voie faible contraste : gradient morphologique (révèle les dégradés de quelques % de
-        // luminance — papier quasi même ton que le fond) + seuillage adaptatif grand bloc.
-        val grad = gradient
-        if (grad != null) {
-            Imgproc.morphologyEx(blur, grad, Imgproc.MORPH_GRADIENT, core)
-            Core.normalize(grad, grad, 0.0, 255.0, Core.NORM_MINMAX)
-            Imgproc.threshold(grad, grad, 0.0, 255.0, Imgproc.THRESH_BINARY + Imgproc.THRESH_OTSU)
-            Imgproc.morphologyEx(grad, grad, Imgproc.MORPH_CLOSE, core)
-            quadCandidatesIn(grad, src, hier).let {
-                if (it.isNotEmpty()) { lastPath = "gradient"; return it }
-            }
-            for (type in intArrayOf(Imgproc.THRESH_BINARY, Imgproc.THRESH_BINARY_INV)) {
-                Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type, ADAPTIVE_BLOCK_LARGE, ADAPTIVE_C_LARGE)
-                Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
-                quadCandidatesIn(bw, src, hier).let {
-                    if (it.isNotEmpty()) {
-                        lastPath = if (type == Imgproc.THRESH_BINARY) "adaptive-large" else "adaptive-large-inv"
-                        return it
-                    }
-                }
-            }
-        }
         // Aucun quad fermé : repli « contour ouvert » (page partiellement visible / bord coupé).
         approxQuad = approxQuadIn(canny, src, hier) ?: approxQuadIn(bw, src, hier)
         if (approxQuad != null) lastPath = "approx"
@@ -555,7 +532,6 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             hierarchy = Mat()
             kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
             adaptive = Mat()
-            gradient = Mat()
             lap = Mat()
             clahe = Imgproc.createCLAHE(CLAHE_CLIP, Size(CLAHE_TILE, CLAHE_TILE))
         } else {
@@ -573,8 +549,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     override fun close() {
         closed = true
         enabled = false
-        gray?.release(); blurred?.release(); edges?.release(); enhanced?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release(); gradient?.release(); lap?.release()
-        gray = null; blurred = null; edges = null; enhanced = null; hierarchy = null; kernel = null; adaptive = null; gradient = null; lap = null
+        gray?.release(); blurred?.release(); edges?.release(); enhanced?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release(); lap?.release()
+        gray = null; blurred = null; edges = null; enhanced = null; hierarchy = null; kernel = null; adaptive = null; lap = null
         clahe?.collectGarbage()
         clahe = null
     }
@@ -604,8 +580,6 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         private const val BILATERAL_D = 7
         private const val BILATERAL_SIGMA = 50.0
         private const val ADAPTIVE_BLOCK = 51
-        private const val ADAPTIVE_BLOCK_LARGE = 71
-        private const val ADAPTIVE_C_LARGE = 4.0
         private const val ADAPTIVE_C = 9.0
         // Score de forme des quads candidats (angles droits + remplissage du minAreaRect).
         private const val MAX_ANGLE_DEV_DEG = 38f
