@@ -868,6 +868,26 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             )
         }
 
+        // Détection doc : indication discrète quand l'option est ON (sinon aucun feedback visible)
+        if (docDetectOn) {
+            val docFrameNow = docFrameState.value
+            val (docLabel, docFg, docBg) = when {
+                docFrameNow == null -> Triple("Recherche document…", Color(0xFFECEFF8), Color(0x6605070F))
+                docFrameNow.aligned -> Triple("ALIGNÉ", Color(0xFF05070F), Color(0xFF00E676))
+                else -> Triple("Document détecté", Color(0xFF00E5FF), Color(0x6605070F))
+            }
+            Text(
+                text = docLabel,
+                color = docFg,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 40.dp else 12.dp)
+                    .background(docBg, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            )
+        }
+
         // Alignement document : UNE impulsion haptique à la transition non-aligné → aligné
         // (état mémorisé, pas de re-déclenchement tant qu'on reste aligné).
         // derivedStateOf : le parent n'est invalidé que quand le booléen change, pas à chaque frame.
