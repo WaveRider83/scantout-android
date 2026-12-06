@@ -286,7 +286,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     DisposableEffect(Unit) {
         onDispose {
             imageAnalysis.clearAnalyzer()
-            docAnalyzer.close()
+            // Libération des Mats sérialisée sur le thread d'analyse : clearAnalyzer() n'attend pas
+            // la fin de l'analyse en vol, donc close() doit s'exécuter APRÈS elle sur le même
+            // mono-thread (FIFO), sinon release() natif concurrent de findLargestQuad = UB/SIGSEGV.
+            docExecutor.execute { docAnalyzer.close() }
             docExecutor.shutdown()
         }
     }
