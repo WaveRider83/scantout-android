@@ -202,6 +202,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var confirmClear by remember { mutableStateOf(false) }
     var lastCaptured by remember { mutableStateOf<File?>(null) }
     var capturing by remember { mutableStateOf(false) }
+    // Job de la séquence stab en cours (pour annulation au relâché)
+    val stabJobRef = remember { java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Job?>(null) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     var secondShutterPos by remember { mutableStateOf(Settings.secondShutterPos(context)) }
     var holdingShutter by remember { mutableStateOf(false) }
@@ -310,23 +312,59 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         )
     }
 
+    // Attente d'une fenêtre stable (gyro) — true si stable, false si timeout. true si pas de gyro.
+    suspend fun awaitStableWindow(timeoutMs: Long, updateUi: Boolean): Boolean {
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) ?: return true
+        val stableAt = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var stableSince = 0L
+        var lastTier = 0
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) {
+                val mag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                val now = System.currentTimeMillis()
+                val target = ((0.9f - mag) / 0.9f).coerceIn(0f, 1f)
+                if (updateUi) {
+                    if (kotlin.math.abs(target - stabQuality) > 0.05f) stabQuality = target
+                    val tier = (target * 4f).toInt().coerceIn(0, 4)
+                    if (tier > lastTier && tier >= 2) {
+                        if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        lastTier = tier
+                    } else if (tier < lastTier) lastTier = tier
+                }
+                if (mag < 0.25f) {
+                    if (stableSince == 0L) stableSince = now
+                    if (now - stableSince >= 250L) stableAt.complete(Unit)
+                } else stableSince = 0L
+            }
+            override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
+        }
+        sm.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME)
+        return try {
+            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { stableAt.await() } != null
+        } finally {
+            sm.unregisterListener(listener)
+        }
+    }
+
     // Auto stab : N clichés (réglage 2-5), le meilleur par netteté, départage OCR des 2 meilleurs
-    fun captureBestOfStable() {
+    suspend fun captureBestOfStable() {
         if (capturing) return
         capturing = true
-        autoScope.launch {
+        try {
             val shots = mutableListOf<File>()
             val total = Settings.stabShots(context)
             repeat(total) { i ->
+                // Contrôle gyro avant CHAQUE prise (best effort, 1 s max, on tire quand même ensuite)
+                awaitStableWindow(1000L, updateUi = false)
                 stabStep = i + 1
                 takePhotoOnce()?.let { shots.add(it) }
-                if (i < total - 1) kotlinx.coroutines.delay(250)
+                if (i < total - 1) kotlinx.coroutines.delay(150)
             }
             stabStep = null
             if (shots.isEmpty()) {
-                capturing = false
                 Toast.makeText(context, "Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""), Toast.LENGTH_LONG).show()
-                return@launch
+                return
             }
             var scored = kotlinx.coroutines.withContext(Dispatchers.Default) {
                 shots.map { f -> f to (CapturesStore.decodeBitmap(f, 512)?.let { b -> BlurDetector.varianceCentered(b) } ?: -1.0) }
@@ -347,6 +385,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
             shots.filter { it != best }.forEach { it.delete() }
             processCaptured(best)
+        } finally {
+            stabStep = null
             capturing = false
         }
     }
@@ -390,65 +430,48 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
     // Auto stab : attente fenêtre stable (gyro), puis N clichés, meilleur gardé
     fun stabCapture() {
-        if (capturing) return
+        if (capturing || stabJobRef.get() != null) return
         // Flash forcé (ON) : un seul cliché (pas de rafale de flash). Flash auto / torche : la stab fonctionne normalement.
         if (flashStep == 1) {
             capturing = true
-            autoScope.launch {
-                val f = takePhotoOnce()
-                capturing = false
-                if (f != null) processCaptured(f) else Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+            val job = autoScope.launch {
+                try {
+                    val f = takePhotoOnce()
+                    if (f != null) processCaptured(f) else Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+                } finally { capturing = false; stabJobRef.set(null) }
             }
+            stabJobRef.set(job)
             return
         }
         if (!Settings.stabAuto(context)) {
             capturing = true
-            autoScope.launch {
-                val shot = takePhotoOnce()
-                capturing = false
-                if (shot != null) processCaptured(shot) else Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+            val job = autoScope.launch {
+                try {
+                    val shot = takePhotoOnce()
+                    if (shot != null) processCaptured(shot) else Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+                } finally { capturing = false; stabJobRef.set(null) }
             }
-            return
-        }
-        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-        if (sm == null || gyro == null) {
-            captureBestOfStable()
+            stabJobRef.set(job)
             return
         }
         stabilizing = true
         stabQuality = 0f
-        val stableAt = kotlinx.coroutines.CompletableDeferred<Unit>()
-        var stableSince = 0L
-        var lastTier = 0
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(e: SensorEvent) {
-                val mag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
-                val now = System.currentTimeMillis()
-                val target = ((0.9f - mag) / 0.9f).coerceIn(0f, 1f)
-                if (kotlin.math.abs(target - stabQuality) > 0.05f) stabQuality = target
-                val tier = (target * 4f).toInt().coerceIn(0, 4)
-                if (tier > lastTier && tier >= 2) {
-                    if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    lastTier = tier
-                } else if (tier < lastTier) lastTier = tier
-                if (mag < 0.25f) {
-                    if (stableSince == 0L) stableSince = now
-                    if (now - stableSince >= 250L) stableAt.complete(Unit)
-                } else stableSince = 0L
+        val job = autoScope.launch {
+            try {
+                // Fenêtre stable non trouvée en 2 s : on prend quand même les N clichés et on garde le meilleur
+                val stable = awaitStableWindow(2000L, updateUi = true)
+                stabilizing = false
+                stabQuality = 0f
+                if (stable && Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                captureBestOfStable()
+            } finally {
+                stabilizing = false
+                stabQuality = 0f
+                stabStep = null
+                stabJobRef.set(null)
             }
-            override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
         }
-        autoScope.launch {
-            sm.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME)
-            // Fenêtre stable non trouvée en 2 s : on prend quand même les N clichés et on garde le meilleur
-            val stable = kotlinx.coroutines.withTimeoutOrNull(2000L) { stableAt.await() } != null
-            sm.unregisterListener(listener)
-            stabilizing = false
-            stabQuality = 0f
-            if (stable && Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            captureBestOfStable()
-        }
+        stabJobRef.set(job)
     }
 
     // Torche : extinction après 30 s sans toucher l'écran
@@ -725,6 +748,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     if (!fired) {
                                         if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         triggerMainCapture()
+                                    } else {
+                                        // Relâché pendant la séquence stab : on l'arrête
+                                        stabJobRef.getAndSet(null)?.cancel()
                                     }
                                     break
                                 }
