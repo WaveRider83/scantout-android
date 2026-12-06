@@ -658,6 +658,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         DisposableEffect(Unit) {
             val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            var zeroLock = true
             val listener = object : SensorEventListener {
                 var smooth = Float.NaN
                 override fun onSensorChanged(e: SensorEvent) {
@@ -671,12 +672,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         return
                     }
                     smooth = if (smooth.isNaN()) raw else smooth + (raw - smooth) * NIVEAU_SMOOTH
-                    // Bulle stabilisée : lissage fort + zone morte large + pas de 0,5° (affichage stable)
-                    var deg7 = Math.toDegrees(smooth.toDouble()).toFloat()
-                    if (kotlin.math.abs(deg7) < 1.0f) deg7 = 0f
-                    deg7 = (Math.round(deg7 * 2f) / 2f)
-                    horizonTilt = Math.toRadians(deg7.toDouble()).toFloat()
-                    niveauLevel = kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) <= NIVEAU_HAPTIC_ZERO_DEG
+                    // Bulle stabilisée : lissage fort + hystérésis autour de 0 (entrée <0,8°, sortie >1,2°)
+                    val deg7raw = Math.toDegrees(smooth.toDouble()).toFloat()
+                    if (zeroLock) { if (kotlin.math.abs(deg7raw) > 1.2f) zeroLock = false } else if (kotlin.math.abs(deg7raw) < 0.8f) zeroLock = true
+                    horizonTilt = Math.toRadians(if (zeroLock) 0.0 else deg7raw.toDouble()).toFloat()
+                    niveauLevel = kotlin.math.abs(Math.toDegrees(horizonTilt.toDouble()).toFloat()) <= NIVEAU_HAPTIC_ZERO_DEG
                 }
                 override fun onAccuracyChanged(s: Sensor?, a: Int) {}
             }
@@ -703,7 +703,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 if (q < 0.5f) androidx.compose.ui.graphics.lerp(Color(0xFFFF5252), Color(0xFFFFD54A), q / 0.5f)
                 else androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (q - 0.5f) / 0.5f)
             } else if (stabStep != null) Color(0xFF00E676) // rafale en cours : vert plein
-            else if (level) Color(0xFF00E676) else Color(0xE6FFFFFF)
+            else if (level) Color(0xCC00E676) else Color(0xB3FFFFFF)
             // Zone tap (piste + pastille, 64 dp de haut) : un tap éteint le niveau.
             // La levée est consommée (pas l'appui) pour que le tap-focus du parent l'ignore, tout en
             // laissant le pincement/zoom démarré sur la bande fonctionner normalement.
@@ -740,12 +740,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         val r = 8.dp.toPx()
                         val thin = 1.5.dp.toPx()
                         // Piste fine
-                        drawLine(Color(0x40FFFFFF), androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = thin)
+                        drawLine(Color(0x2EFFFFFF), androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = thin)
                         // Repères d'extrémité et repère central
                         val cap = 5.dp.toPx()
-                        drawLine(Color(0x66FFFFFF), androidx.compose.ui.geometry.Offset(0f, cy - cap), androidx.compose.ui.geometry.Offset(0f, cy + cap), strokeWidth = thin)
-                        drawLine(Color(0x66FFFFFF), androidx.compose.ui.geometry.Offset(size.width, cy - cap), androidx.compose.ui.geometry.Offset(size.width, cy + cap), strokeWidth = thin)
-                        drawLine(Color(0x59FFFFFF), androidx.compose.ui.geometry.Offset(half, cy - cap * 1.4f), androidx.compose.ui.geometry.Offset(half, cy + cap * 1.4f), strokeWidth = 1.dp.toPx())
+                        drawLine(Color(0x40FFFFFF), androidx.compose.ui.geometry.Offset(0f, cy - cap), androidx.compose.ui.geometry.Offset(0f, cy + cap), strokeWidth = thin)
+                        drawLine(Color(0x40FFFFFF), androidx.compose.ui.geometry.Offset(size.width, cy - cap), androidx.compose.ui.geometry.Offset(size.width, cy + cap), strokeWidth = thin)
+                        drawLine(Color(0x33FFFFFF), androidx.compose.ui.geometry.Offset(half, cy - cap * 1.4f), androidx.compose.ui.geometry.Offset(half, cy + cap * 1.4f), strokeWidth = 1.dp.toPx())
                         // Bulle : glisse vers le côté surélevé (sens d'un vrai niveau à bulle),
                         // bornée à l'intérieur de la piste
                         val bx = half - (deg / NIVEAU_FULL_TILT_DEG).coerceIn(-1f, 1f) * (half - r)
@@ -766,7 +766,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 10.dp)
-                    .background(Color(0x5505070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .background(Color(0x3D05070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                     .padding(horizontal = 8.dp, vertical = 2.dp)
             )
         }
