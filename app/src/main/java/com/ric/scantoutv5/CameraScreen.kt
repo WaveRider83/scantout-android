@@ -188,9 +188,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 val n = CapturesStore.backfillCompressed(context) { done, total ->
                     main.post { compressProgress = done to total }
                 }
-                main.post { Toast.makeText(context, "Compression : $n scan(s) optimisé(s)", Toast.LENGTH_LONG).show() }
+                main.post { AppToast.post("Compression : $n scan(s) optimisé(s)") }
             } catch (e: Exception) {
-                main.post { Toast.makeText(context, "Échec compression : ${e.message}", Toast.LENGTH_LONG).show() }
+                main.post { AppToast.post("Échec compression : ${e.message}") }
             } finally {
                 main.post { compressProgress = null; backfillRunning.set(false) }
             }
@@ -295,11 +295,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             ContextCompat.getMainExecutor(context).execute {
                 groups = GroupsStore.list(context)
                 val gname = groups.firstOrNull { it.id == gid }?.name ?: "groupe"
-                Toast.makeText(context, "Ajoutée à « $gname »", Toast.LENGTH_SHORT).show()
+                AppToast.post("Ajoutée à « $gname »")
             }
         } else {
             ContextCompat.getMainExecutor(context).execute {
-                Toast.makeText(context, "Capture hors groupe (aucun groupe actif)", Toast.LENGTH_SHORT).show()
+                AppToast.post("Capture hors groupe (aucun groupe actif)")
             }
         }
         lastCaptured = out
@@ -393,7 +393,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
             stabStep = null
             if (shots.isEmpty()) {
-                Toast.makeText(context, "Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""), Toast.LENGTH_LONG).show()
+                AppToast.post("Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""))
                 return
             }
             var scored = shots.zip(scores)
@@ -451,7 +451,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 override fun onError(exc: ImageCaptureException) {
                     capturing = false
                     ContextCompat.getMainExecutor(context).execute {
-                        Toast.makeText(context, "Échec capture: ${exc.message}", Toast.LENGTH_LONG).show()
+                        AppToast.post("Échec capture: ${exc.message}")
                     }
                 }
             }
@@ -467,7 +467,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val job = autoScope.launch {
                 try {
                     val f = takePhotoOnce()
-                    if (f != null) processCaptured(f) else Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+                    if (f != null) processCaptured(f) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
             }
             stabJobRef.set(job)
@@ -478,7 +478,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val job = autoScope.launch {
                 try {
                     val shot = takePhotoOnce()
-                    if (shot != null) processCaptured(shot) else Toast.makeText(context, "Échec capture", Toast.LENGTH_SHORT).show()
+                    if (shot != null) processCaptured(shot) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
             }
             stabJobRef.set(job)
@@ -610,7 +610,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         )
                         TorchController.attach(camera?.cameraControl)
                     } catch (e: Exception) {
-                        Toast.makeText(ctx, "Caméra indisponible: ${e.message}", Toast.LENGTH_LONG).show()
+                        AppToast.post("Caméra indisponible: ${e.message}")
                     }
                 }, ContextCompat.getMainExecutor(ctx))
                 previewView
@@ -1043,7 +1043,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                                     override fun onError(exc: ImageCaptureException) {
                                                         capturing = false
                                                         ContextCompat.getMainExecutor(context).execute {
-                                                            Toast.makeText(context, "Échec capture: ${exc.message}", Toast.LENGTH_LONG).show()
+                                                            AppToast.post("Échec capture: ${exc.message}")
                                                         }
                                                     }
                                                 }
@@ -1294,7 +1294,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     groups = emptyList()
                     lastCaptured = null
                     confirmClear = false
-                    Toast.makeText(context, "Historique effacé", Toast.LENGTH_SHORT).show()
+                    AppToast.post("Historique effacé")
                 }) { Text("Effacer") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Annuler") } }

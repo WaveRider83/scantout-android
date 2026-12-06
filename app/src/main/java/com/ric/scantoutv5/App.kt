@@ -70,6 +70,7 @@ fun App() {
                 Screen.Base -> com.ric.scantoutv5.wo.BaseScreen(onClose = { screen = Screen.Camera })
                 Screen.Templates -> com.ric.scantoutv5.wo.TemplatesScreen(onClose = { screen = Screen.Camera }, onGenerate = null)
             }
+            AppToastHost()
         }
         }
         }

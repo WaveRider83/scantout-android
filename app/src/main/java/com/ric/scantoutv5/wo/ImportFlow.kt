@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.ric.scantoutv5.CopyIconButton
+import com.ric.scantoutv5.AppToast
 
 private const val IGNORE = "__ignore__"
 
@@ -136,7 +137,7 @@ fun ImportFlow(onClose: (importedCount: Int) -> Unit, initialUris: List<Uri>? = 
             }
             loading = false
             if (result == null || result.second.isEmpty()) {
-                Toast.makeText(context, "Fichier illisible ou format non supporté", Toast.LENGTH_LONG).show()
+                AppToast.post("Fichier illisible ou format non supporté")
                 val next = position + 1
                 if (next < queue.size) { currentIndex = next; loadUri(queue[next], next) } else onClose(totalImported)
                 return@launch
@@ -173,11 +174,11 @@ fun ImportFlow(onClose: (importedCount: Int) -> Unit, initialUris: List<Uri>? = 
             n.endsWith(".xlsx") || n.endsWith(".csv") || n.endsWith(".tsv")
         }
         if (ok.isEmpty()) {
-            Toast.makeText(context, "Aucun tableur sélectionné (.xlsx, .csv, .tsv)", Toast.LENGTH_LONG).show()
+            AppToast.post("Aucun tableur sélectionné (.xlsx, .csv, .tsv)")
             onClose(0)
             return@rememberLauncherForActivityResult
         }
-        if (ok.size != uris.size) Toast.makeText(context, "Certains fichiers ignorés (format non supporté)", Toast.LENGTH_LONG).show()
+        if (ok.size != uris.size) AppToast.post("Certains fichiers ignorés (format non supporté)")
         queueFiles(ok)
     }
 
@@ -276,7 +277,7 @@ fun ImportFlow(onClose: (importedCount: Int) -> Unit, initialUris: List<Uri>? = 
                 ImportProfiles2.save(context, t.id, signature, headerLabels, clean)
                 tableNonce++
                 totalImported += added + updated
-                Toast.makeText(context, "Table « ${t.label} » : +$added ligne(s), $updated mise(s) à jour", Toast.LENGTH_LONG).show()
+                AppToast.post("Table « ${t.label} » : +$added ligne(s), $updated mise(s) à jour")
                 goNext()
             }
 
