@@ -308,73 +308,84 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     val gridBottom = pageH - margin - 22f
     val cellW = (pageW - 2 * margin - gap * (layout.cols - 1)) / layout.cols
     val cellH = (gridBottom - gridTop - gap * (layout.rows - 1)) / layout.rows
-    // OCR in-cell : hauteur réservée avant de dessiner l'image.
-    // K lignes max selon le layout ; l'image garde au moins 40 % de la cellule.
+    // OCR in-cell : texte complet, jamais tronqué. La hauteur d'image cède la place au texte ;
+    // la hauteur de chaque rangée = max des cellules de la rangée ; saut de page si nécessaire.
     val ocrPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 9f; color = android.graphics.Color.rgb(60, 66, 80) }
     val ocrLineH = 11.5f
     val captionH = 16f
-    val maxOcrLines = when (layout) {
-        PdfLayout.GRID_2X1 -> 8
-        PdfLayout.GRID_2X2 -> 4
-        PdfLayout.GRID_2X3 -> 2
-        PdfLayout.FULL_PAGE -> Int.MAX_VALUE
-    }
-    val fitOcrLines = (((cellH - captionH - 0.4f * cellH) - 4f) / ocrLineH).toInt().coerceAtLeast(0)
+    val usableH = gridBottom - gridTop
 
     val sectionList = sections ?: listOf(ShareSection(null, null, files))
     for (sec in sectionList) {
         if (sec.title != null) drawSectionHeader(sec)
         for (chunk in sec.files.chunked(layout.perPage)) {
             freshPage()
-            for ((i, f) in chunk.withIndex()) {
-                val col = i % layout.cols; val row = i / layout.cols
-                val cellX = margin + col * (cellW + gap)
-                val cellY = gridTop + row * (cellH + gap)
-                val ocrAll = ocrTextOf(context, f)?.takeIf { it.isNotBlank() }
-                    ?.let { PdfKit.wrapText(ocrPaint, it, cellW) } ?: emptyList()
-                val cap = minOf(maxOcrLines, fitOcrLines)
-                val truncated = ocrAll.size > cap
-                val ocrLines = if (layout == PdfLayout.FULL_PAGE) ocrAll.take(fitOcrLines) else ocrAll.take(cap)
-                val ocrBlockH = if (ocrLines.isEmpty()) 0f else 4f + ocrLines.size * ocrLineH
-                val imgH = cellH - captionH - ocrBlockH
-                loadRotatedBitmap(context, f, qualityMaxDim)?.let { bmp ->
-                    val scale = minOf(cellW / bmp.width, imgH / bmp.height, 1f)
-                    val w = bmp.width * scale; val h = bmp.height * scale
-                    val left = cellX + (cellW - w) / 2f
-                    val top = cellY + (imgH - h) / 2f
-                    val dst = android.graphics.RectF(left, top, left + w, top + h)
-                    canvas!!.drawRect(dst, borderPaint)
-                    canvas!!.drawBitmap(bmp, null, dst, paint)
-                    bmp.recycle()
+            var y = gridTop
+            var rowStart = 0
+            while (rowStart < chunk.size) {
+                val rowItems = chunk.subList(rowStart, minOf(rowStart + layout.cols, chunk.size))
+                // Pré-calcul OCR par cellule de la rangée
+                val cellOcr = rowItems.map { f ->
+                    ocrTextOf(context, f)?.takeIf { it.isNotBlank() }
+                        ?.let { PdfKit.wrapText(ocrPaint, it, cellW) } ?: emptyList()
                 }
-                var ty = cellY + imgH + 11f
-                val dateStr = shortDate(f)
-                val dateW = cellDate.measureText(dateStr)
-                canvas!!.drawText(ellipsize(f.name, cellCaption, cellW - dateW - 8f), cellX, ty, cellCaption)
-                canvas!!.drawText(dateStr, cellX + cellW - dateW, ty, cellDate)
-                if (ocrLines.isNotEmpty()) {
-                    var oy = ty + 4f + ocrLineH
-                    for ((idx, line) in ocrLines.withIndex()) {
-                        var l = line
-                        if (layout != PdfLayout.FULL_PAGE && truncated && idx == ocrLines.lastIndex) l = ellipsize("$l…", ocrPaint, cellW)
-                        canvas!!.drawText(l, cellX, oy, ocrPaint)
-                        oy += ocrLineH
+                val maxLines = cellOcr.maxOf { it.size }
+                val ocrBlockH = if (maxLines == 0) 0f else 4f + maxLines * ocrLineH
+                val baseH = if (layout == PdfLayout.FULL_PAGE) usableH else cellH
+                var imgH = if (maxLines == 0) baseH - captionH
+                           else (baseH - captionH - ocrBlockH).coerceAtLeast(baseH * 0.33f)
+                var rowH = captionH + ocrBlockH + imgH
+                if (rowH > usableH) { // texte seul dépasse la page : image à 0, texte paginé plus bas
+                    imgH = (usableH - captionH - ocrBlockH).coerceAtLeast(0f)
+                    rowH = captionH + ocrBlockH + imgH
+                }
+                if (y > gridTop && y + rowH > gridBottom) { finishPage(); freshPage(); y = gridTop }
+                for ((j, f) in rowItems.withIndex()) {
+                    val i = rowStart + j
+                    val col = i % layout.cols
+                    val cellX = margin + col * (cellW + gap)
+                    val cellY = y
+                    val ocrAll = cellOcr[j]
+                    val cellImgH = imgH
+                    if (cellImgH > 0f) loadRotatedBitmap(context, f, qualityMaxDim)?.let { bmp ->
+                        val scale = minOf(cellW / bmp.width, cellImgH / bmp.height, 1f)
+                        val w = bmp.width * scale; val h = bmp.height * scale
+                        val left = cellX + (cellW - w) / 2f
+                        val top = cellY + (cellImgH - h) / 2f
+                        val dst = android.graphics.RectF(left, top, left + w, top + h)
+                        canvas!!.drawRect(dst, borderPaint)
+                        canvas!!.drawBitmap(bmp, null, dst, paint)
+                        bmp.recycle()
                     }
-                    // FULL_PAGE : le texte excédentaire continue sur une page dédiée
-                    if (layout == PdfLayout.FULL_PAGE && ocrAll.size > ocrLines.size) {
-                        finishPage()
-                        freshPage()
-                        var cy = margin + 16f
-                        canvas!!.drawText("OCR — ${f.name} (suite)", margin, cy, cellCaption)
-                        cy += 18f
-                        for (line in ocrAll.drop(ocrLines.size)) {
-                            if (cy + ocrLineH > pageH - margin - 20f) { finishPage(); freshPage(); cy = margin + 16f }
-                            canvas!!.drawText(line, margin, cy, ocrPaint)
-                            cy += ocrLineH
+                    var ty = cellY + cellImgH + 11f
+                    val dateStr = shortDate(f)
+                    val dateW = cellDate.measureText(dateStr)
+                    canvas!!.drawText(ellipsize(f.name, cellCaption, cellW - dateW - 8f), cellX, ty, cellCaption)
+                    canvas!!.drawText(dateStr, cellX + cellW - dateW, ty, cellDate)
+                    if (ocrAll.isNotEmpty()) {
+                        var oy = ty + 4f + ocrLineH
+                        var idx = 0
+                        while (idx < ocrAll.size) {
+                            if (oy + ocrLineH > gridBottom + 0.5f) {
+                                // débordement : suite sur une page dédiée, texte complet
+                                finishPage(); freshPage()
+                                var cy = margin + 16f
+                                canvas!!.drawText("OCR — ${f.name} (suite)", margin, cy, cellCaption)
+                                cy += 18f
+                                while (idx < ocrAll.size) {
+                                    if (cy + ocrLineH > pageH - margin - 20f) { finishPage(); freshPage(); cy = margin + 16f }
+                                    canvas!!.drawText(ocrAll[idx], margin, cy, ocrPaint)
+                                    cy += ocrLineH; idx++
+                                }
+                                break
+                            }
+                            canvas!!.drawText(ocrAll[idx], cellX, oy, ocrPaint)
+                            oy += ocrLineH; idx++
                         }
-                        // la page de continuation reste ouverte ; le finishPage() du chunk la clôturera
                     }
                 }
+                y += rowH + gap
+                rowStart += layout.cols
             }
             finishPage()
         }
