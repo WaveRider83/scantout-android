@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.List
@@ -1456,6 +1457,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             .map { File(dir, it).absolutePath }
         return checked + fromGroups
     }
+    /** Inclure les sous-groupes lors du cochage d'un groupe. */
+    var includeSubGroups by remember { mutableStateOf(true) }
     /** Ids du sous-arbre (racine incluse) de g. */
     fun subtreeIds(g: CaptureGroup): List<String> {
         val byParent = groups.groupBy { it.parentId }
@@ -1465,7 +1468,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         return out
     }
     fun toggleGroup(g: CaptureGroup) {
-        val ids = subtreeIds(g)
+        val ids = if (includeSubGroups) subtreeIds(g) else listOf(g.id)
         checkedGroups = if (g.id in checkedGroups) checkedGroups - ids else checkedGroups + ids
     }
     fun isDescendantOf(candidateId: String, ancestorId: String): Boolean {
@@ -1816,6 +1819,16 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     .clickable(onClickLabel = if (allVisibleChecked) "Tout désélectionner" else "Tout sélectionner") { toggleSelectAll() }
                     .padding(start = 2.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
             )
+            IconButton(
+                modifier = Modifier.size(40.dp),
+                onClick = { includeSubGroups = !includeSubGroups }
+            ) {
+                Icon(
+                    Icons.Default.AccountTree,
+                    contentDescription = if (includeSubGroups) "Cochage : groupe + sous-groupes" else "Cochage : groupe seul",
+                    tint = if (includeSubGroups) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             BasicTextField(
                 value = filterText,
                 onValueChange = { filterText = it },
