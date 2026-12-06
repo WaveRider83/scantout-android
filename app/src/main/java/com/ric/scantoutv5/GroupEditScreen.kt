@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -121,6 +122,7 @@ fun GroupEditScreen(
         var batchProgress by remember { mutableStateOf("") }
         val batchScope = androidx.compose.runtime.rememberCoroutineScope()
         var coverSel by remember { mutableStateOf(group.cover) }
+        var showShare by remember { mutableStateOf(false) }
         var textSel by remember { mutableStateOf(group.textPage) }
         var showCoverPicker by remember { mutableStateOf(false) }
         var showTextPicker by remember { mutableStateOf(false) }
@@ -129,6 +131,7 @@ fun GroupEditScreen(
                 IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
                 Text("Fiche groupe", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
+                IconButton(onClick = { showShare = true }) { Icon(Icons.Default.Share, contentDescription = "Partager le groupe") }
                 onCreateDocument?.let { act ->
                     IconButton(onClick = { act(groupId) }) { Icon(Icons.Default.Description, contentDescription = "Créer un document pour ce groupe") }
                 }
@@ -443,6 +446,10 @@ fun GroupEditScreen(
                     Text("Enregistrer")
                 }
             }
+        }
+        if (showShare) {
+            val files = group.pages.map { File(scansDir, it) }.filter { it.exists() }
+            ShareFormatDialog(files, listOf(group.id)) { showShare = false }
         }
     }
 }

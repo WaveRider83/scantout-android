@@ -59,6 +59,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.ViewList
@@ -191,6 +193,7 @@ private fun buildShareSections(context: android.content.Context, files: List<Fil
 private val appShareScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
 private enum class PdfLayout(val key: String, val cols: Int, val rows: Int) {
+    GRID_2X1("2x1", 2, 1),
     GRID_2X2("2x2", 2, 2),
     GRID_2X3("2x3", 2, 3),
     FULL_PAGE("1", 1, 1);
@@ -200,7 +203,7 @@ private enum class PdfLayout(val key: String, val cols: Int, val rows: Int) {
     }
 }
 
-private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 800): File? = runCatching {
+private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
     val pageW = PdfKit.PAGE_W; val pageH = PdfKit.PAGE_H; val margin = PdfKit.MARGIN
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
@@ -328,7 +331,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     out
 }.getOrNull()
 /** Un PDF par groupe (ou par section) quand il y a plusieurs groupes. */
-private fun buildPerGroupPdfs(context: android.content.Context, sections: List<ShareSection>, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 800): List<Pair<String, File>> =
+private fun buildPerGroupPdfs(context: android.content.Context, sections: List<ShareSection>, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): List<Pair<String, File>> =
     sections.mapNotNull { sec ->
         if (sec.files.isEmpty() && sec.title == null) return@mapNotNull null
         val safe = sanitizeFileName((sec.title ?: "fiche").replace('/', '_'))
@@ -336,7 +339,7 @@ private fun buildPerGroupPdfs(context: android.content.Context, sections: List<S
         if (pdf != null) safe + ".pdf" to pdf else null
     }
 
-private suspend fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 800) {
+private suspend fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
     val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files) }
     val safe = sanitizeFileName(baseName)
@@ -435,7 +438,7 @@ private fun RenameCaptureDialog(file: File, suggestions: List<String>, onDismiss
     )
 }
 
-private suspend fun saveToPhone(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 800): Boolean = withContext(Dispatchers.IO) {
+private suspend fun saveToPhone(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): Boolean = withContext(Dispatchers.IO) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return@withContext false
     val safe = sanitizeFileName(baseName)
     fun putFile(displayName: String, mime: String, source: File): Boolean = runCatching {
@@ -471,7 +474,7 @@ private suspend fun saveToPhone(context: android.content.Context, files: List<Fi
 }
 
 @Composable
-private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyList(), onDismiss: () -> Unit) {
+internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyList(), onDismiss: () -> Unit) {
     val context = LocalContext.current
     val sections = remember(files, groupIds) {
         val secs = buildShareSections(context, files, groupIds)
@@ -510,8 +513,19 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
                     Spacer(Modifier.height(8.dp))
                     Text("Disposition", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("2x2" to "2×2", "2x3" to "2×3", "1" to "1/page").forEach { (key, label) ->
-                            FilterChip(selected = pdfLayoutKey == key, onClick = { pdfLayoutKey = key; Settings.setPdfLayout(context, key) }, label = { Text(label) })
+                        listOf(
+                            "2x1" to ("2×1" to Icons.Default.ViewColumn),
+                            "2x2" to ("2×2" to Icons.Default.GridView),
+                            "2x3" to ("2×3" to Icons.Default.GridOn),
+                            "1" to ("1/page" to Icons.Default.ViewAgenda),
+                        ).forEach { (key, pair) ->
+                            val (label, icon) = pair
+                            FilterChip(
+                                selected = pdfLayoutKey == key,
+                                onClick = { pdfLayoutKey = key; Settings.setPdfLayout(context, key) },
+                                label = { Text(label) },
+                                leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
                         }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -1697,6 +1711,10 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             BackgroundWorkBadge()
             if (selectionMode) {
                 Text("${checked.size + checkedGroups.size}", style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
+                IconButton(modifier = Modifier.size(40.dp), onClick = { shareFiles(selectedFiles(), checkedGroups.toList()) }) {
+                    Icon(Icons.Default.Share, modifier = Modifier.size(20.dp), contentDescription = "Partager la sélection",
+                        tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             } else {
                 Spacer(Modifier.weight(1f))
             }
