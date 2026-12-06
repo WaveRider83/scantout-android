@@ -186,24 +186,10 @@ private fun buildShareSections(context: android.content.Context, files: List<Fil
     return sections
 }
 
-private fun exifDateString(f: File): String {
-    val raw = runCatching {
-        val exif = android.media.ExifInterface(f.absolutePath)
-        exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL)
-            ?: exif.getAttribute(android.media.ExifInterface.TAG_DATETIME)
-    }.getOrNull()
-    val fmt = java.text.SimpleDateFormat("yyyy:MM:dd HH:mm:ss", java.util.Locale.US)
-    val out = java.text.SimpleDateFormat("dd/MM/yyyy à HH:mm", java.util.Locale.FRANCE)
-    return raw?.let { runCatching { out.format(fmt.parse(it)!!) }.getOrNull() }
-        ?: out.format(java.util.Date(f.lastModified())) + " (fichier)"
-}
-
 private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
     val pageW = PdfKit.PAGE_W; val pageH = PdfKit.PAGE_H; val margin = PdfKit.MARGIN
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-    val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f; color = android.graphics.Color.BLACK }
-    val headPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 10f; color = android.graphics.Color.GRAY }
     val bandPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(24, 28, 38) }
     val bandPaint2 = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(32, 37, 50) }
     val accentPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 229, 255) }
@@ -211,10 +197,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     val bandTitle = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 22f; isFakeBoldText = true; color = android.graphics.Color.WHITE }
     val bandSub = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f; color = android.graphics.Color.rgb(180, 188, 205) }
     val bandNotes = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f; color = android.graphics.Color.rgb(226, 232, 244) }
-    val kickerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 8.5f; isFakeBoldText = true; color = android.graphics.Color.rgb(120, 128, 150); letterSpacing = 0.18f }
-    val titlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 12.5f; isFakeBoldText = true; color = android.graphics.Color.rgb(30, 34, 46) }
     val linePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 229, 255); strokeWidth = 2.5f }
-    val cardPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(240, 243, 248) }
     val footPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 8.5f; color = android.graphics.Color.rgb(140, 146, 160) }
     val borderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { style = android.graphics.Paint.Style.STROKE; strokeWidth = 1.5f; color = android.graphics.Color.rgb(205, 212, 224) }
 
@@ -267,52 +250,63 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
         finishPage()
     }
 
+    // Grille 2 x 3 = 6 captures par page. Images bornées à 1600 px (loadRotatedBitmap)
+    // puis ré-encodées en JPEG q77 (aplatit l'alpha, borne le poids embarqué dans le PDF).
+    fun jpegRoundTrip(src: android.graphics.Bitmap): android.graphics.Bitmap {
+        val bos = java.io.ByteArrayOutputStream()
+        src.compress(android.graphics.Bitmap.CompressFormat.JPEG, 77, bos)
+        val bytes = bos.toByteArray()
+        return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: src
+    }
+    fun shortDate(f: File): String {
+        val t = CapturesStore.exifTime(f) ?: f.lastModified()
+        return java.text.SimpleDateFormat("dd/MM/yy", java.util.Locale.FRANCE).format(java.util.Date(t))
+    }
+    fun ellipsize(s: String, p: android.graphics.Paint, maxW: Float): String {
+        if (p.measureText(s) <= maxW) return s
+        var cut = s
+        while (cut.isNotEmpty() && p.measureText(cut + "…") > maxW) cut = cut.dropLast(1)
+        return cut + "…"
+    }
+    val cellCaption = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 8f; isFakeBoldText = true; color = android.graphics.Color.rgb(30, 34, 46) }
+    val cellSub = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 7f; color = android.graphics.Color.rgb(110, 116, 132) }
+    val cellDate = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 7f; color = android.graphics.Color.rgb(120, 128, 150) }
+    val gap = 12f
+    val gridTop = margin + 4f
+    val gridBottom = pageH - margin - 22f
+    val cellW = (pageW - 2 * margin - gap) / 2f
+    val cellH = (gridBottom - gridTop - 2 * gap) / 3f
+    val imgMaxH = cellH - 30f
+
     val sectionList = sections ?: listOf(ShareSection(null, null, files))
-    val totalFiles = sectionList.sumOf { it.files.size }
-    var fileIdx = 0
     for (sec in sectionList) {
         if (sec.title != null) drawSectionHeader(sec)
-        for (f in sec.files) {
-            fileIdx += 1
+        for (chunk in sec.files.chunked(6)) {
             freshPage()
-            var y = margin + 6f
-            val kicker = "CAPTURE $fileIdx / $totalFiles" + (sec.title?.let { "  ·  ${it.uppercase()}" } ?: "")
-            canvas!!.drawText(kicker, margin, y, kickerPaint)
-            val dateStr = exifDateString(f)
-            canvas!!.drawText(dateStr, pageW - margin - kickerPaint.measureText(dateStr), y, kickerPaint)
-            y += 17f
-            canvas!!.drawText(f.name, margin, y + 6f, titlePaint)
-            y += 14f
-            canvas!!.drawRect(margin, y, pageW - margin, y + 2f, linePaint)
-            y += 14f
-            loadRotatedBitmap(context, f)?.let { bmp ->
-                val maxW = pageW - 2 * margin
-                val maxH = pageH * 0.55f
-                val scale = minOf(maxW / bmp.width, maxH / bmp.height, 1f)
-                val w = bmp.width * scale; val h = bmp.height * scale
-                val left = margin + (maxW - w) / 2f
-                val dst = android.graphics.RectF(left, y, left + w, y + h)
-                canvas!!.drawRect(dst, borderPaint)
-                canvas!!.drawBitmap(bmp, null, dst, paint)
-                y += h + 14f
-            }
-            fun newPageIfNeeded() {
-                if (y > pageH - margin) {
-                    finishPage(); freshPage()
-                    y = margin + textPaint.textSize
+            for ((i, f) in chunk.withIndex()) {
+                val col = i % 2; val row = i / 2
+                val cellX = margin + col * (cellW + gap)
+                val cellY = gridTop + row * (cellH + gap)
+                loadRotatedBitmap(context, f, 1600)?.let { raw ->
+                    val bmp = jpegRoundTrip(raw)
+                    val scale = minOf(cellW / bmp.width, imgMaxH / bmp.height, 1f)
+                    val w = bmp.width * scale; val h = bmp.height * scale
+                    val left = cellX + (cellW - w) / 2f
+                    val top = cellY + (imgMaxH - h) / 2f
+                    val dst = android.graphics.RectF(left, top, left + w, top + h)
+                    canvas!!.drawRect(dst, borderPaint)
+                    canvas!!.drawBitmap(bmp, null, dst, paint)
+                    if (bmp !== raw) bmp.recycle()
+                    raw.recycle()
                 }
-            }
-            ocrTextOf(context, f)?.let { t ->
-                for (rawLine in t.lines()) {
-                    var line = rawLine
-                    while (line.isNotEmpty()) {
-                        var count = textPaint.breakText(line, true, pageW - 2 * margin, null)
-                        if (count <= 0) count = line.length
-                        newPageIfNeeded()
-                        canvas!!.drawText(line.substring(0, count), margin, y, textPaint)
-                        y += textPaint.textSize * 1.35f
-                        line = line.substring(count)
-                    }
+                var ty = cellY + imgMaxH + 11f
+                val dateStr = shortDate(f)
+                val dateW = cellDate.measureText(dateStr)
+                canvas!!.drawText(ellipsize(f.name, cellCaption, cellW - dateW - 8f), cellX, ty, cellCaption)
+                canvas!!.drawText(dateStr, cellX + cellW - dateW, ty, cellDate)
+                ocrTextOf(context, f)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { note ->
+                    ty += 11f
+                    canvas!!.drawText(ellipsize(note.trim(), cellSub, cellW), cellX, ty, cellSub)
                 }
             }
             finishPage()
