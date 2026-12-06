@@ -190,7 +190,17 @@ private fun buildShareSections(context: android.content.Context, files: List<Fil
 // Scope applicatif pour les tâches lancées depuis un dialogue qui va se fermer
 private val appShareScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
-private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null): File? = runCatching {
+private enum class PdfLayout(val key: String, val cols: Int, val rows: Int) {
+    GRID_2X2("2x2", 2, 2),
+    GRID_2X3("2x3", 2, 3),
+    FULL_PAGE("1", 1, 1);
+    val perPage: Int get() = cols * rows
+    companion object {
+        fun fromKey(k: String?): PdfLayout = values().firstOrNull { it.key == k } ?: GRID_2X2
+    }
+}
+
+private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 800): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
     val pageW = PdfKit.PAGE_W; val pageH = PdfKit.PAGE_H; val margin = PdfKit.MARGIN
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
@@ -254,7 +264,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
         finishPage()
     }
 
-    // Grille 2 x 2 = 4 captures par page. Images bornées à 800 px (loadRotatedBitmap),
+    // Grille selon le layout choisi. Images bornées à qualityMaxDim px (loadRotatedBitmap),
     // dessinées directement (alpha composité sur la page blanche, pas de round-trip JPEG).
     fun shortDate(f: File): String {
         val t = CapturesStore.exifTime(f) ?: f.lastModified()
@@ -272,20 +282,20 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     val gap = 12f
     val gridTop = margin + 4f
     val gridBottom = pageH - margin - 22f
-    val cellW = (pageW - 2 * margin - gap) / 2f
-    val cellH = (gridBottom - gridTop - gap) / 2f
+    val cellW = (pageW - 2 * margin - gap * (layout.cols - 1)) / layout.cols
+    val cellH = (gridBottom - gridTop - gap * (layout.rows - 1)) / layout.rows
     val imgMaxH = cellH - 30f
 
     val sectionList = sections ?: listOf(ShareSection(null, null, files))
     for (sec in sectionList) {
         if (sec.title != null) drawSectionHeader(sec)
-        for (chunk in sec.files.chunked(4)) {
+        for (chunk in sec.files.chunked(layout.perPage)) {
             freshPage()
             for ((i, f) in chunk.withIndex()) {
-                val col = i % 2; val row = i / 2
+                val col = i % layout.cols; val row = i / layout.cols
                 val cellX = margin + col * (cellW + gap)
                 val cellY = gridTop + row * (cellH + gap)
-                loadRotatedBitmap(context, f, 800)?.let { bmp ->
+                loadRotatedBitmap(context, f, qualityMaxDim)?.let { bmp ->
                     val scale = minOf(cellW / bmp.width, imgMaxH / bmp.height, 1f)
                     val w = bmp.width * scale; val h = bmp.height * scale
                     val left = cellX + (cellW - w) / 2f
@@ -318,21 +328,21 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     out
 }.getOrNull()
 /** Un PDF par groupe (ou par section) quand il y a plusieurs groupes. */
-private fun buildPerGroupPdfs(context: android.content.Context, sections: List<ShareSection>): List<Pair<String, File>> =
+private fun buildPerGroupPdfs(context: android.content.Context, sections: List<ShareSection>, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 800): List<Pair<String, File>> =
     sections.mapNotNull { sec ->
         if (sec.files.isEmpty() && sec.title == null) return@mapNotNull null
         val safe = sanitizeFileName((sec.title ?: "fiche").replace('/', '_'))
-        val pdf = buildSharePdf(context, sec.files, safe, listOf(sec))
+        val pdf = buildSharePdf(context, sec.files, safe, listOf(sec), layout, qualityMaxDim)
         if (pdf != null) safe + ".pdf" to pdf else null
     }
 
-private suspend fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null) {
+private suspend fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 800) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
     val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files) }
     val safe = sanitizeFileName(baseName)
     if (asPdf) {
         if (sections != null && sections.size > 1) {
-            val perGroup = withContext(Dispatchers.IO) { buildPerGroupPdfs(context, sections) }
+            val perGroup = withContext(Dispatchers.IO) { buildPerGroupPdfs(context, sections, layout, qualityMaxDim) }
             if (perGroup.isNotEmpty()) {
                 val uris = ArrayList(perGroup.map { FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", it.second) })
                 val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
@@ -348,7 +358,7 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
                 return
             }
         }
-        val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections) }
+        val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) }
         if (pdfFile != null) {
             val pdfUri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", pdfFile)
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -425,7 +435,7 @@ private fun RenameCaptureDialog(file: File, suggestions: List<String>, onDismiss
     )
 }
 
-private suspend fun saveToPhone(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null): Boolean = withContext(Dispatchers.IO) {
+private suspend fun saveToPhone(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 800): Boolean = withContext(Dispatchers.IO) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return@withContext false
     val safe = sanitizeFileName(baseName)
     fun putFile(displayName: String, mime: String, source: File): Boolean = runCatching {
@@ -445,11 +455,11 @@ private suspend fun saveToPhone(context: android.content.Context, files: List<Fi
     }.getOrDefault(false)
     if (asPdf) {
         if (sections != null && sections.size > 1) {
-            val perGroup = buildPerGroupPdfs(context, sections)
+            val perGroup = buildPerGroupPdfs(context, sections, layout, qualityMaxDim)
             if (perGroup.isEmpty()) return@withContext false
             perGroup.all { (name, pdf) -> putFile(name, "application/pdf", pdf) }
         } else {
-            val pdf = buildSharePdf(context, files, safe, sections) ?: return@withContext false
+            val pdf = buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) ?: return@withContext false
             putFile("$safe.pdf", "application/pdf", pdf)
         }
     } else {
@@ -469,6 +479,8 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
     }
     val allSuggestions = remember(files, groupIds) { shareSuggestions(context, files, groupIds) }
     var asPdf by remember { mutableStateOf<Boolean?>(null) }
+    var pdfLayoutKey by remember { mutableStateOf(Settings.pdfLayout(context)) }
+    var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
     var name by remember(files) { mutableStateOf(allSuggestions.firstOrNull() ?: "captures_ocr") }
     val suggestions = allSuggestions
     val step = asPdf
@@ -494,6 +506,22 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
                     trailingIcon = { CopyIconButton(name) })
                                     SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
+                if (step == true) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Disposition", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("2x2" to "2×2", "2x3" to "2×3", "1" to "1/page").forEach { (key, label) ->
+                            FilterChip(selected = pdfLayoutKey == key, onClick = { pdfLayoutKey = key; Settings.setPdfLayout(context, key) }, label = { Text(label) })
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("Qualité", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(800 to "Légère", 1280 to "Standard", 1600 to "Max").forEach { (dim, label) ->
+                            FilterChip(selected = pdfQuality == dim, onClick = { pdfQuality = dim; Settings.setPdfQualityMaxDim(context, dim) }, label = { Text(label) })
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -501,7 +529,7 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
                 TextButton(onClick = {
                     if (step) android.widget.Toast.makeText(context, "Génération du PDF…", android.widget.Toast.LENGTH_SHORT).show()
                     appShareScope.launch {
-                        val ok = saveToPhone(context, files, step, name, sections)
+                        val ok = saveToPhone(context, files, step, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
                         android.widget.Toast.makeText(
                             context,
                             if (ok) "Enregistré dans Téléchargements/Scantout" else "Échec de l'enregistrement",
@@ -513,7 +541,7 @@ private fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyL
                 TextButton(onClick = {
                     if (step) android.widget.Toast.makeText(context, "Génération du PDF…", android.widget.Toast.LENGTH_SHORT).show()
                     onDismiss()
-                    appShareScope.launch { shareCaptures(context, files, step, name, sections) }
+                    appShareScope.launch { shareCaptures(context, files, step, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality) }
                 }) { Text("Partager") }
             }
         },
