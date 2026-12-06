@@ -1439,13 +1439,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         return out
     }
     fun groupSelected(g: CaptureGroup): Boolean = g.id in checkedGroups
-    fun selectedPaths(): Set<String> {
-        val dir = CapturesStore.scansDir(context)
-        val fromGroups = groups.filter { it.id in checkedGroups }
-            .flatMap { groupAllPageNames(it) }
-            .map { File(dir, it).absolutePath }
-        return checked + fromGroups
-    }
     /** Groupes cochés dont aucun ancêtre n'est coché (les sous-groupes cochés remontent avec leur parent coché). */
     fun topSelectedGroups(): List<CaptureGroup> {
         val byId = groups.associateBy { it.id }
@@ -1456,8 +1449,24 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         }
         return groups.filter { it.id in checkedGroups && !hasSelectedAncestor(it) }
     }
+    fun selectedPaths(): Set<String> {
+        val dir = CapturesStore.scansDir(context)
+        val fromGroups = topSelectedGroups()
+            .flatMap { groupAllPageNames(it) }
+            .map { File(dir, it).absolutePath }
+        return checked + fromGroups
+    }
+    /** Ids du sous-arbre (racine incluse) de g. */
+    fun subtreeIds(g: CaptureGroup): List<String> {
+        val byParent = groups.groupBy { it.parentId }
+        val out = mutableListOf(g.id)
+        fun walk(id: String) { byParent[id]?.forEach { out.add(it.id); walk(it.id) } }
+        walk(g.id)
+        return out
+    }
     fun toggleGroup(g: CaptureGroup) {
-        checkedGroups = if (g.id in checkedGroups) checkedGroups - g.id else checkedGroups + g.id
+        val ids = subtreeIds(g)
+        checkedGroups = if (g.id in checkedGroups) checkedGroups - ids else checkedGroups + ids
     }
     fun isDescendantOf(candidateId: String, ancestorId: String): Boolean {
         val byId = groups.associateBy { it.id }
@@ -1783,9 +1792,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 checkedGroups = checkedGroups + visibleGroupIds
             }
         }
-        val selGroupCount = checkedGroups.size
+        val selGroupCount = topSelectedGroups().size
         val selCaptureCount = remember(checked, checkedGroups, groups) {
-            checked.size + groups.filter { it.id in checkedGroups }.sumOf { groupAllPageNames(it).size }
+            checked.size + topSelectedGroups().sumOf { groupAllPageNames(it).size }
         }
         val selTotal = selGroupCount + checked.size
         Row(
