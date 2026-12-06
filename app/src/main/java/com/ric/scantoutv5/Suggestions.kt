@@ -5,8 +5,8 @@ import java.io.File
 
 /**
  * Suggestions de nommage hiérarchisées :
- *  1. OCR de la capture ancre (renommage) puis des pages adjacentes de son groupe
- *     (ou des fichiers fournis quand pas d'ancre — ex. partage d'une sélection) ;
+ *  1. OCR de la capture ancre SEULE en premier (renommage d'une capture), puis pages
+ *     adjacentes du groupe ; sans ancre : OCR des fichiers fournis (ex. partage d'une sélection) ;
  *  2. suggestions directes de l'élément choisi (nom + notes du/des groupes, OCR de ses pages) ;
  *  3. suggestions des sous-groupes (noms, notes, OCR de leurs pages) ;
  *  4. index global (SuggestIndex) en dernier recours.
@@ -65,11 +65,13 @@ object Suggestions {
         val byId = groups.associateBy { it.id }
         val selected = groupIds.mapNotNull { byId[it] }
 
-        // 1. Ancre + pages les plus proches (sinon fichiers fournis)
+        // 1a. OCR de la capture en cours, seul (prioritaire)
         if (anchor != null) {
+            addAll(tokensOf(context, listOf(anchor.name)))
+            // 1b. Pages voisines du même groupe (moins prioritaires)
             val groupOfAnchor = selected.firstOrNull { anchor.name in it.pages }
                 ?: GroupsStore.groupsOf(context, anchor.name).firstOrNull()
-            val near = groupOfAnchor?.let { nearestPages(it, anchor.name).take(6) } ?: listOf(anchor.name)
+            val near = groupOfAnchor?.let { nearestPages(it, anchor.name).drop(1).take(6) } ?: emptyList()
             addAll(tokensOf(context, near))
         } else {
             addAll(tokensOf(context, files.map { it.name }))
