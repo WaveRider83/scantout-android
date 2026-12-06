@@ -766,7 +766,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
      * Écrit la TVA trouvée dans la base (mémorisée) et retourne les valeurs override.
      * À appeler HORS thread principal.
      */
-    fun resolveVatLookups(): Pair<Map<String, String>, List<String>> {
+    suspend fun resolveVatLookups(): Pair<Map<String, String>, List<String>> {
         val overrides = mutableMapOf<String, String>()
         val logs = mutableListOf<String>()
         val key = sn.trim()
@@ -785,7 +785,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 if (row.values[f.id]?.isNotBlank() == true) continue
                 val src = row.values[f.lookup]?.trim().orEmpty()
                 if (src.isBlank()) continue
-                val match = kotlinx.coroutines.runBlocking { EntrepriseApi.searchAuto(src) }
+                val match = EntrepriseApi.searchAuto(src)
                 val tva = match?.tva
                 if (tva.isNullOrBlank()) {
                     logs += "TVA introuvable pour « $src » (${f.label})"
