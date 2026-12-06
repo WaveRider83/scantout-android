@@ -232,6 +232,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var stabQuality by remember { mutableStateOf(0f) }
     var showValidated by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var overlayResetTick by remember { mutableStateOf(0L) }
     var lastTapAt by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     var focusTick by remember { mutableStateOf(0) }
@@ -729,9 +730,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 val nowTap = System.currentTimeMillis()
                                 val isDoubleTap = nowTap - lastTapAt < 350 &&
                                     (down.position - lastTapPos).getDistance() < 96f
-                                if (isDoubleTap && docMode == Settings.DOC_DETECT_OPENCV) {
-                                    // Double tap : on relâche la cible et on relance la détection à zéro
-                                    docAnalyzer.requestUnlock()
+                                if (isDoubleTap && docMode != Settings.DOC_DETECT_OFF) {
+                                    // Double tap : reset du lissage overlay (+ reset de la cible OCV)
+                                    overlayResetTick = System.currentTimeMillis()
+                                    if (docMode == Settings.DOC_DETECT_OPENCV) docAnalyzer.requestUnlock()
                                     AppToast.post("Nouvelle détection…")
                                     if (Settings.hapticsEnabled(context)) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -836,7 +838,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
         // Détection document : quad projeté dans la vue (cyan = détecté, vert = aligné).
         // Isolé dans son propre composable : seul lui se recompose à chaque frame analysée.
-        DocOverlay(docNeedsFrames, docFrameState)
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick)
 
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
@@ -1833,7 +1835,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
  * Composant séparé pour que seules ces frames (≤ 5 fps) recomposent cet overlay, jamais l'écran.
  */
 @Composable
-private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>) {
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L) {
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
@@ -1853,6 +1855,8 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             tracker.onFrame(arr, System.nanoTime())
         }
     }
+    // Double tap → reset du lissage (recâblage immédiat sur la détection fraîche)
+    LaunchedEffect(resetTick) { if (resetTick != 0L) tracker.reset() }
     // Boucle de rendu : interpolation temporelle à chaque vsync (60/120 Hz)
     var out by remember { mutableStateOf<OverlayTracker.Out?>(null) }
     LaunchedEffect(Unit) {
