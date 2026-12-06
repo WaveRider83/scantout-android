@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.BackgroundWork
+
 import com.ric.scantoutv5.OcrSelectionStore
 import android.content.Intent
 import android.net.Uri
@@ -1428,13 +1430,13 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     Text("$ocrRows capture(s) synchronisée(s) dans la base.", style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(6.dp))
                     OutlinedButton(onClick = {
-                        Thread {
+                        BackgroundWork.submit("ocr-sync") {
                             val n = OcrCapturesSync.sync(context)
                             Handler(Looper.getMainLooper()).post {
                                 Toast.makeText(context, "$n capture(s) synchronisée(s)", Toast.LENGTH_SHORT).show()
                                 ocrSyncTick++
                             }
-                        }.start()
+                        }
                     }) { Text("Synchroniser maintenant") }
                 }
                 Text("Import", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)

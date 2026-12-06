@@ -62,6 +62,11 @@ object GroupsStore {
                 )
             }
         } catch (e: Exception) {
+            // ne jamais écraser silencieusement un fichier illisible : on le conserve pour analyse/récupération
+            runCatching {
+                f.copyTo(File(f.parentFile, "groups.json.corrupt-${System.currentTimeMillis()}"), overwrite = false)
+            }
+            android.util.Log.e("GroupsStore", "groups.json illisible, sauvegardé en .corrupt-*", e)
             emptyList()
         }
     }
@@ -93,9 +98,16 @@ object GroupsStore {
         }
         val root = JSONObject().put("groups", arr)
         if (activeId != null) root.put(ACTIVE_KEY, activeId)
+        val target = File(context.filesDir, FILE_NAME)
+        // backup avant écrasement : le .bak permet de remonter un état précédent en cas de souci
+        if (target.isFile) runCatching { target.copyTo(File(context.filesDir, "$FILE_NAME.bak"), overwrite = true) }
         val tmp = File(context.filesDir, "$FILE_NAME.tmp")
         tmp.writeText(root.toString())
-        tmp.renameTo(file(context))
+        if (!tmp.renameTo(target)) {
+            // renameTo a échoué : copier puis supprimer le .tmp plutôt que perdre l'écriture
+            runCatching { tmp.copyTo(target, overwrite = true); tmp.delete() }
+                .onFailure { android.util.Log.e("GroupsStore", "persist: impossible d'écrire groups.json", it) }
+        }
     }
 
     private fun loadRaw(context: Context): Pair<List<CaptureGroup>, String?> {

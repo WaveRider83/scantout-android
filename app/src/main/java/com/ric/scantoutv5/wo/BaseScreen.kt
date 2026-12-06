@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.BackgroundWork
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -173,13 +175,13 @@ fun BaseScreen(onClose: () -> Unit) {
                     Text("Modèle", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                 }
                 IconButton(onClick = {
-                    Thread {
+                    BackgroundWork.submit("ocr-sync") {
                         val n = OcrCapturesSync.sync(context)
                         Handler(Looper.getMainLooper()).post {
                             Toast.makeText(context, "$n capture(s) synchronisée(s)", Toast.LENGTH_SHORT).show()
                             revision++
                         }
-                    }.start()
+                    }
                 }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Synchroniser OCR", tint = MaterialTheme.colorScheme.primary)
                 }
