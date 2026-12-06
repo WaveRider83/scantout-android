@@ -94,4 +94,47 @@ object DocGeometry {
         val dy = (viewH - srcH * scale) / 2f
         return pts.map { Pt(it.x * scale + dx, it.y * scale + dy) }
     }
+
+    /** Aire d'un polygone par la formule du lacet (toujours ≥ 0). */
+    fun polygonArea(pts: List<Pt>): Float {
+        if (pts.size < 3) return 0f
+        var sum = 0f
+        for (i in pts.indices) {
+            val a = pts[i]
+            val b = pts[(i + 1) % pts.size]
+            sum += a.x * b.y - b.x * a.y
+        }
+        return abs(sum) / 2f
+    }
+
+    /** Angle intérieur (degrés) au sommet [i] d'un polygone fermé, entre arête précédente et suivante. */
+    fun interiorAngleDeg(pts: List<Pt>, i: Int): Float {
+        if (pts.size < 3) return Float.NaN
+        val p = pts[i]
+        val a = pts[(i + pts.size - 1) % pts.size]
+        val b = pts[(i + 1) % pts.size]
+        val ax = a.x - p.x
+        val ay = a.y - p.y
+        val bx = b.x - p.x
+        val by = b.y - p.y
+        val na = kotlin.math.hypot(ax, ay)
+        val nb = kotlin.math.hypot(bx, by)
+        if (na <= 1e-4f || nb <= 1e-4f) return 180f // sommet dégénéré → écart maximal
+        val cosT = ((ax * bx + ay * by) / (na * nb)).coerceIn(-1f, 1f)
+        return Math.toDegrees(kotlin.math.acos(cosT).toDouble()).toFloat()
+    }
+
+    /** Écart maximal (degrés) entre les angles intérieurs d'un quad et 90° ; NaN si ce n'est pas un quad. */
+    fun maxAngleDeviationDeg(pts: List<Pt>): Float {
+        if (pts.size != 4) return Float.NaN
+        var worst = 0f
+        for (i in 0 until 4) worst = maxOf(worst, abs(interiorAngleDeg(pts, i) - 90f))
+        return worst
+    }
+
+    /** Vrai si les 4 angles du quad restent à ±[maxDevDeg] de 90° (score de forme de la détection). */
+    fun isRectangleLike(pts: List<Pt>, maxDevDeg: Float): Boolean {
+        val dev = maxAngleDeviationDeg(pts)
+        return !dev.isNaN() && dev <= maxDevDeg
+    }
 }

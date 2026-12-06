@@ -137,4 +137,38 @@ class DocDetectGeometryTest {
         assertTrue(DocGeometry.mapToView(rect(10f, 10f), 0, 0, 100f, 100f).isEmpty())
         assertTrue(DocGeometry.mapToView(rect(10f, 10f), 640, 360, 0f, 0f).isEmpty())
     }
+
+    @Test
+    fun polygonArea_rectangleEtTriangle() {
+        assertEquals(400f * 200f, DocGeometry.polygonArea(rect(400f, 200f)), 0.01f)
+        // orientation inverse (sens horaire) → toujours positive
+        assertEquals(400f * 200f, DocGeometry.polygonArea(rect(400f, 200f).reversed()), 0.01f)
+        val tri = listOf(Pt(0f, 0f), Pt(100f, 0f), Pt(0f, 100f))
+        assertEquals(5000f, DocGeometry.polygonArea(tri), 0.01f)
+        assertEquals(0f, DocGeometry.polygonArea(listOf(Pt(0f, 0f), Pt(1f, 1f))), 0.001f)
+    }
+
+    @Test
+    fun maxAngleDeviation_quadDroitEstNul_etRejetteUnTrapezePrononce() {
+        assertEquals(0f, DocGeometry.maxAngleDeviationDeg(rect(400f, 200f)), 0.01f)
+        // document en perspective modérée : (0,0) (400,20) (400,200) (0,180)
+        val perspective = listOf(Pt(0f, 0f), Pt(400f, 20f), Pt(400f, 200f), Pt(0f, 180f))
+        assertTrue(DocGeometry.isRectangleLike(perspective, 25f))
+        // parallélogramme cisaillé : angles à 63,4°/116,6° → écart 26,6°, rejeté à 25°
+        val cisaillé = listOf(Pt(0f, 0f), Pt(100f, 0f), Pt(150f, 100f), Pt(50f, 100f))
+        assertEquals(26.57f, DocGeometry.maxAngleDeviationDeg(cisaillé), 0.05f)
+        assertFalse(DocGeometry.isRectangleLike(cisaillé, 25f))
+        assertTrue(DocGeometry.isRectangleLike(cisaillé, 30f))
+        assertTrue(DocGeometry.maxAngleDeviationDeg(listOf(Pt(0f, 0f), Pt(1f, 0f), Pt(1f, 1f))).isNaN())
+    }
+
+    @Test
+    fun interiorAngle_triangleRectangleEtSommetDegeneré() {
+        val tri = listOf(Pt(0f, 0f), Pt(100f, 0f), Pt(0f, 100f))
+        assertEquals(90f, DocGeometry.interiorAngleDeg(tri, 0), 0.01f)
+        assertEquals(45f, DocGeometry.interiorAngleDeg(tri, 1), 0.01f)
+        // sommet confondu avec son voisin → sommet dégénéré (180°) et non une exception
+        val degeneré = listOf(Pt(0f, 0f), Pt(0f, 0f), Pt(0f, 50f), Pt(50f, 50f))
+        assertEquals(180f, DocGeometry.interiorAngleDeg(degeneré, 0), 0.01f)
+    }
 }
