@@ -1,0 +1,140 @@
+package com.ric.scantoutv5
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Tests JVM purs de la géométrie de détection document (aucun Android, aucun OpenCV).
+ * Lancés par `./gradlew :app:testDebugUnitTest`.
+ */
+class DocDetectGeometryTest {
+
+    private fun rect(w: Float, h: Float, cx: Float = 0f, cy: Float = 0f): List<Pt> =
+        listOf(Pt(cx - w / 2, cy - h / 2), Pt(cx + w / 2, cy - h / 2), Pt(cx + w / 2, cy + h / 2), Pt(cx - w / 2, cy + h / 2))
+
+    private fun rotate(pts: List<Pt>, deg: Float): List<Pt> {
+        val r = Math.toRadians(deg.toDouble())
+        val c = cos(r).toFloat()
+        val s = sin(r).toFloat()
+        return pts.map { Pt(it.x * c - it.y * s, it.x * s + it.y * c) }
+    }
+
+    @Test
+    fun orderCorners_remetLes4CoinsDansLordre() {
+        val shuffled = listOf(Pt(90f, 80f), Pt(10f, 20f), Pt(10f, 80f), Pt(90f, 20f))
+        val ordered = DocGeometry.orderCorners(shuffled)
+        assertEquals(Pt(10f, 20f), ordered[0]) // haut-gauche
+        assertEquals(Pt(90f, 20f), ordered[1]) // haut-droit
+        assertEquals(Pt(90f, 80f), ordered[2]) // bas-droit
+        assertEquals(Pt(10f, 80f), ordered[3]) // bas-gauche
+    }
+
+    @Test
+    fun quadTilt_horizontalEstZero() {
+        assertEquals(0f, DocGeometry.quadTiltDeg(rect(400f, 200f)), 0.001f)
+    }
+
+    @Test
+    fun quadTilt_suitLaRotationJusqua45Degres() {
+        val tilt = DocGeometry.quadTiltDeg(rotate(rect(400f, 200f), 3f))
+        assertEquals(3f, tilt, 0.01f)
+    }
+
+    @Test
+    fun quadTilt_replieUneAreteVerticaleSurLHorizontal() {
+        // Document « debout » (tourné de 90°) : ses lignes restent horizontales pour l'utilisateur.
+        val tilt = DocGeometry.quadTiltDeg(rotate(rect(400f, 200f), 90f))
+        assertEquals(0f, abs(tilt), 0.01f)
+    }
+
+    @Test
+    fun quadTilt_robusteALOrdreDesCoins() {
+        val pts = rotate(rect(400f, 200f), 2.5f)
+        val shuffled = listOf(pts[2], pts[0], pts[3], pts[1])
+        assertEquals(2.5f, DocGeometry.quadTiltDeg(shuffled), 0.01f)
+    }
+
+    @Test
+    fun isAligned_seuilDe2DegresInclus() {
+        assertTrue(DocGeometry.isAligned(0f))
+        assertTrue(DocGeometry.isAligned(2f))
+        assertTrue(DocGeometry.isAligned(-2f))
+        assertFalse(DocGeometry.isAligned(2.01f))
+        assertFalse(DocGeometry.isAligned(-2.01f))
+        assertFalse(DocGeometry.isAligned(Float.NaN))
+    }
+
+    @Test
+    fun isConvexQuad_detecteUnQuadrilatereConcave() {
+        val concave = listOf(Pt(0f, 0f), Pt(100f, 0f), Pt(50f, 20f), Pt(0f, 100f))
+        assertFalse(DocGeometry.isConvexQuad(concave))
+        assertTrue(DocGeometry.isConvexQuad(rect(100f, 60f)))
+        assertTrue(DocGeometry.isConvexQuad(rotate(rect(100f, 60f), 12f)))
+    }
+
+    @Test
+    fun rotateToUpright_90DegresRedresseEtEchangeLesDimensions() {
+        val buffer = rect(40f, 20f, cx = 320f, cy = 180f) // buffer 640x360, pixels
+        val (upright, dims) = DocGeometry.rotateToUpright(buffer, 90, 640, 360)
+        assertEquals(360, dims.first)
+        assertEquals(640, dims.second)
+        val (tl, _, br, _) = DocGeometry.orderCorners(upright)
+        // Buffer 640x360, quad 40x20 centré (320,180) ; rotation 90° : (x,y) -> (359-y, x)
+        // TL (300,170) -> (189,300) ; le quad redressé va de x=169..189, y=300..340.
+        assertEquals(169f, tl.x, 0.01f)
+        assertEquals(300f, tl.y, 0.01f)
+        assertEquals(189f, br.x, 0.01f)
+        assertEquals(340f, br.y, 0.01f)
+    }
+
+    @Test
+    fun rotateToUpright_puisTilt_aligneLeDocumentAvecLHorizontaleEcran() {
+        // Document incliné de -4° dans le buffer capteur (paysage) : la rotation 90° doit produire
+        // un écart de -4° par rapport à l'horizontale écran (portrait), donc non aligné.
+        val buffer = rotate(rect(400f, 260f, 320f, 180f), -4f)
+        val (upright, _) = DocGeometry.rotateToUpright(buffer, 90, 640, 360)
+        val tilt = DocGeometry.quadTiltDeg(upright)
+        assertEquals(-4f, tilt, 0.05f)
+        assertFalse(DocGeometry.isAligned(tilt))
+
+        val (flat, _) = DocGeometry.rotateToUpright(rect(400f, 260f, 320f, 180f), 90, 640, 360)
+        val flatTilt = DocGeometry.quadTiltDeg(flat)
+        assertEquals(0f, flatTilt, 0.01f)
+        assertTrue(DocGeometry.isAligned(flatTilt))
+    }
+
+    @Test
+    fun mapToView_fillCenterSansDistorsion() {
+        // Analyse 640x360 (16:9) dans une vue 1080x2400 : échelle = 2400/360, décalage horizontal négatif (crop).
+        val quad = rect(640f, 360f, 320f, 180f)
+        val mapped = DocGeometry.mapToView(quad, 640, 360, 1080f, 2400f)
+        assertEquals(4, mapped.size)
+        val scale = 2400f / 360f
+        assertEquals(640f * scale + (1080f - 640f * scale) / 2f, mapped[2].x, 0.01f)
+        assertEquals(360f * scale + 0f, mapped[2].y, 0.01f)
+        // Le centre de l'image tombe au centre de la vue
+        val center = DocGeometry.mapToView(listOf(Pt(320f, 180f)), 640, 360, 1080f, 2400f)[0]
+        assertEquals(540f, center.x, 0.01f)
+        assertEquals(1200f, center.y, 0.01f)
+    }
+
+    @Test
+    fun mapToView_vuePlusLargeQueLimage_cropVertical() {
+        // Analyse 640x360 dans une vue 1000x400 : échelle = 1000/640, crop vertical.
+        val mapped = DocGeometry.mapToView(listOf(Pt(0f, 0f)), 640, 360, 1000f, 400f)
+        assertEquals(0f, mapped[0].x, 0.01f)
+        val scale = 1000f / 640f
+        assertEquals((400f - 360f * scale) / 2f, mapped[0].y, 0.01f)
+    }
+
+    @Test
+    fun mapToView_tailleInvalideNePlantePas() {
+        assertTrue(DocGeometry.mapToView(rect(10f, 10f), 0, 0, 100f, 100f).isEmpty())
+        assertTrue(DocGeometry.mapToView(rect(10f, 10f), 640, 360, 0f, 0f).isEmpty())
+    }
+}

@@ -63,5 +63,12 @@ dependencies {
     implementation(libs.mlkit.text)
     implementation(libs.onnxruntime.android)
     implementation(libs.mlkit.barcode)
+    // Détection document (Canny + findContours) : OpenCV officiel publié sur Maven Central.
+    // Licence Apache-2.0 (OpenCV ≥ 4.5.0) — compatible. AAR 110 Mo, seules les libs de l'ABI
+    // retenue (abiFilters arm64-v8a) entrent dans l'APK : ~24 Mo (libopencv_java4 22,6 Mo + libc++_shared 1,3 Mo).
+    implementation("org.opencv:opencv:4.11.0")
+
+    // Tests unitaires JVM (géométrie pure de la détection doc) — aucun test instrumenté dans le projet.
+    testImplementation(libs.junit)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

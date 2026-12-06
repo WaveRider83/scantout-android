@@ -9,7 +9,11 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.camera2.interop.Camera2Interop
 import android.hardware.camera2.CaptureRequest
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.camera.core.FocusMeteringAction
@@ -66,6 +70,7 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material3.*
 import kotlin.math.roundToInt
 import androidx.compose.runtime.*
@@ -244,6 +249,47 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val haptics = LocalHapticFeedback.current
     val executor = remember { Executors.newSingleThreadExecutor() }
     val previewHolder = remember { object { var view: PreviewView? = null } }
+
+    // --- Détection document (OpenCV) : OFF par défaut.
+    // La session caméra NE reçoit le flux d'analyse que si la détection est active : OFF ⇒
+    // preview + capture seulement, exactement la configuration d'avant ce lot (aucun 3e flux
+    // HAL, aucune frame livrée à l'analyseur). Le flux est ajouté/retiré au basculement.
+    var docDetectOn by remember { mutableStateOf(Settings.docDetectEnabled(context)) }
+    val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
+    val docAnalyzer = remember { DocAnalyzer { f -> docFrameState.value = f } }
+    val docExecutor = remember { Executors.newSingleThreadExecutor { r -> Thread(r, "doc-detect") } }
+    val sessionRebind = remember { object { var bind: ((Boolean) -> Unit)? = null } }
+    val imageAnalysis = remember {
+        ImageAnalysis.Builder()
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    // Même cadrage que la preview (16:9) ⇒ projection FILL_CENTER exacte, ~640 px de large
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            android.util.Size(640, 360),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+            )
+            .build()
+            .also { it.setAnalyzer(docExecutor, docAnalyzer) }
+    }
+    LaunchedEffect(docDetectOn) {
+        docAnalyzer.enabled = docDetectOn
+        if (!docDetectOn) docFrameState.value = null
+        // no-op tant que la caméra n'est pas liée (le bind initial lit déjà docDetectOn)
+        sessionRebind.bind?.invoke(docDetectOn)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            imageAnalysis.clearAnalyzer()
+            docAnalyzer.close()
+            docExecutor.shutdown()
+        }
+    }
 
     // B: la photo enregistrée = exactement le cadre visible en visée (recadrage centré à l'aspect de l'écran)
     fun cropToPreviewView(file: File, viewW: Int, viewH: Int) {
@@ -615,18 +661,35 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     val preview = previewBuilder.build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
-                    try {
-                        provider.unbindAll()
-                        camera = provider.bindToLifecycle(
-                            ctx as androidx.lifecycle.LifecycleOwner,
-                            CameraSelector.DEFAULT_BACK_CAMERA,
-                            preview,
-                            imageCapture
-                        )
-                        TorchController.attach(camera?.cameraControl)
-                    } catch (e: Exception) {
-                        AppToast.post("Caméra indisponible: ${e.message}")
+                    // Lie la session avec ou sans le flux d'analyse document selon le toggle.
+                    // Rebinder (bascule du toggle) rouvre la caméra : on restaure le zoom courant.
+                    val bindSession: (Boolean) -> Unit = { withDoc ->
+                        try {
+                            provider.unbindAll()
+                            camera = if (withDoc) {
+                                provider.bindToLifecycle(
+                                    ctx as androidx.lifecycle.LifecycleOwner,
+                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                    preview,
+                                    imageCapture,
+                                    imageAnalysis
+                                )
+                            } else {
+                                provider.bindToLifecycle(
+                                    ctx as androidx.lifecycle.LifecycleOwner,
+                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                    preview,
+                                    imageCapture
+                                )
+                            }
+                            TorchController.attach(camera?.cameraControl)
+                            if (zoomRatio != 1f) camera?.cameraControl?.setZoomRatio(zoomRatio)
+                        } catch (e: Exception) {
+                            AppToast.post("Caméra indisponible: ${e.message}")
+                        }
                     }
+                    sessionRebind.bind = bindSession
+                    bindSession(docDetectOn)
                 }, ContextCompat.getMainExecutor(ctx))
                 previewView
             }
@@ -650,6 +713,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 drawLine(c, androidx.compose.ui.geometry.Offset(w, 0f), androidx.compose.ui.geometry.Offset(0f, h), strokeWidth = thin * 0.8f)
             }
         }
+
+        // Détection document : quad projeté dans la vue (cyan = détecté, vert = aligné).
+        // Isolé dans son propre composable : seul lui se recompose à chaque frame analysée.
+        DocOverlay(docDetectOn, docFrameState)
 
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
@@ -770,6 +837,31 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             )
         }
 
+        // Alignement document : UNE impulsion haptique à la transition non-aligné → aligné
+        // (état mémorisé, pas de re-déclenchement tant qu'on reste aligné).
+        // derivedStateOf : le parent n'est invalidé que quand le booléen change, pas à chaque frame.
+        val docAligned by remember { derivedStateOf { docDetectOn && docFrameState.value?.aligned == true } }
+        var prevDocAligned by remember { mutableStateOf(false) }
+        LaunchedEffect(docAligned) {
+            if (docAligned && !prevDocAligned && Settings.hapticsEnabled(context)) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            prevDocAligned = docAligned
+        }
+        if (docAligned) {
+            Text(
+                text = "ALIGNÉ",
+                color = Color(0xFF05070F),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 38.dp else 10.dp)
+                    .background(Color(0xFF00E676), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            )
+        }
+
         // Sélecteur de groupe (haut gauche) + badge traitement de fond
         Row(modifier = Modifier.align(Alignment.TopStart).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box {
@@ -855,8 +947,24 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
         }
 
-        // Flash / torche (haut droite, sous les toggles)
-        IconButton(
+        // Détection doc + Flash / torche (haut droite, sous les toggles)
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 56.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = {
+                docDetectOn = !docDetectOn
+                Settings.setDocDetectEnabled(context, docDetectOn)
+            }) {
+                Icon(
+                    Icons.Default.DocumentScanner,
+                    contentDescription = "Détection doc (lignes du document, haptique alignement)",
+                    tint = if (docDetectOn) Color(0xFF00E5FF) else Color(0x55FFFFFF)
+                )
+            }
+            IconButton(
             onClick = {
                 flashStep = (flashStep + 1) % 4
                 // La torche n'est pas mémorisée : au prochain lancement on repart sur flash auto
@@ -867,10 +975,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     else -> ImageCapture.FLASH_MODE_OFF
                 }
                 camera?.cameraControl?.enableTorch(flashStep == 3)
-            },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 56.dp, end = 8.dp)
+            }
         ) {
             Icon(
                 when (flashStep) {
@@ -882,6 +987,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 contentDescription = "Flash",
                 tint = Color(0xFFFFEB3B)
             )
+        }
         }
 
         // Vignette dernière capture
@@ -1048,6 +1154,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         onClick = {
                             hapticsOn = !hapticsOn
                             Settings.setHapticsEnabled(context, hapticsOn)
+                        }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                        text = { Text(if (docDetectOn) "Détection doc : ON" else "Détection doc : OFF") },
+                        onClick = {
+                            docDetectOn = !docDetectOn
+                            Settings.setDocDetectEnabled(context, docDetectOn)
                         }
                     )
                     DropdownMenuItem(
@@ -1423,5 +1537,31 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Annuler") } }
         )
+    }
+}
+
+/**
+ * Overlay « détection document » : projette le quad analysé dans la vue (cadrage FILL_CENTER,
+ * identique à la preview) et le trace en cyan, ou en vert quand le document est aligné.
+ * Composant séparé pour que seules ces frames (≤ 5 fps) recomposent cet overlay, jamais l'écran.
+ */
+@Composable
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>) {
+    if (!enabled) return
+    val frame = frameState.value ?: return
+    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+        val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, size.width, size.height)
+        if (mapped.size == 4) {
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(mapped[0].x, mapped[0].y)
+                for (i in 1 until mapped.size) lineTo(mapped[i].x, mapped[i].y)
+                close()
+            }
+            drawPath(
+                path = path,
+                color = if (frame.aligned) Color(0xFF00E676) else Color(0xFF00E5FF),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx())
+            )
+        }
     }
 }

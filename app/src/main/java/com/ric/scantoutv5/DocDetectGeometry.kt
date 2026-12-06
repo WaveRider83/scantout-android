@@ -1,0 +1,97 @@
+package com.ric.scantoutv5
+
+import kotlin.math.abs
+import kotlin.math.atan2
+
+/** Point dans un repère image ou écran (pixels). */
+data class Pt(val x: Float, val y: Float)
+
+/**
+ * Géométrie pure de la détection document (aucune dépendance Android/OpenCV → testable en JUnit).
+ *
+ * - [orderCorners] : coins TL, TR, BR, BL.
+ * - [quadTiltDeg]  : inclinaison du quad vs l'horizontale écran, dans [-45°, +45°].
+ * - [isAligned]    : |tilt| ≤ tolérance (2° par défaut).
+ * - [rotateToUpright] : buffer capteur → repère écran (rotation CameraX).
+ * - [mapToView]    : image → vue, même cadrage que PreviewView FILL_CENTER.
+ */
+object DocGeometry {
+
+    /** Ordonne 4 coins en TL, TR, BR, BL (quad convexe, pas tourné de plus de ~45°). */
+    fun orderCorners(pts: List<Pt>): List<Pt> {
+        require(pts.size == 4) { "un quad a 4 coins" }
+        val tl = pts.minByOrNull { it.x + it.y }!!
+        val br = pts.maxByOrNull { it.x + it.y }!!
+        val tr = pts.maxByOrNull { it.x - it.y }!!
+        val bl = pts.minByOrNull { it.x - it.y }!!
+        return listOf(tl, tr, br, bl)
+    }
+
+    /** Vrai si les 4 points forment un quadrilatère convexe (produits vectoriels de même signe). */
+    fun isConvexQuad(pts: List<Pt>): Boolean {
+        if (pts.size != 4) return false
+        var positive = false
+        var negative = false
+        for (i in 0 until 4) {
+            val a = pts[i]
+            val b = pts[(i + 1) % 4]
+            val c = pts[(i + 2) % 4]
+            val cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+            if (cross > 0f) positive = true
+            if (cross < 0f) negative = true
+            if (positive && negative) return false
+        }
+        return true
+    }
+
+    /**
+     * Inclinaison (degrés, signée) du document par rapport à l'horizontale écran, ramenée dans
+     * [-45°, +45°]. Médiane des 4 arêtes repliées : robuste à l'ordre des coins et aux rotations
+     * jusqu'à ±45° (une arête quasi verticale est repliée sur l'horizontale).
+     */
+    fun quadTiltDeg(pts: List<Pt>): Float {
+        if (pts.size != 4) return Float.NaN
+        val angles = FloatArray(4) { i ->
+            val a = pts[i]
+            val b = pts[(i + 1) % 4]
+            foldToHorizontal(Math.toDegrees(atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())).toFloat())
+        }
+        angles.sort()
+        return (angles[1] + angles[2]) / 2f
+    }
+
+    /** Replie un angle quelconque sur l'horizontale la plus proche, dans [-45°, +45°]. */
+    fun foldToHorizontal(deg: Float): Float {
+        var a = deg % 90f
+        if (a > 45f) a -= 90f
+        if (a <= -45f) a += 90f
+        return a
+    }
+
+    /** Aligné si l'inclinaison est connue et |tilt| ≤ tolérance. */
+    fun isAligned(tiltDeg: Float, toleranceDeg: Float = 2f): Boolean =
+        !tiltDeg.isNaN() && abs(tiltDeg) <= toleranceDeg
+
+    /**
+     * Tourne les points de `rotationDegrees` (sens horaire, convention CameraX ImageInfo) pour les
+     * amener dans le repère écran. Retourne les points redressés et les dimensions de l'image redressée.
+     */
+    fun rotateToUpright(pts: List<Pt>, rotationDegrees: Int, srcW: Int, srcH: Int): Pair<List<Pt>, Pair<Int, Int>> {
+        val r = ((rotationDegrees % 360) + 360) % 360
+        return when (r) {
+            90 -> pts.map { Pt(srcH - 1f - it.y, it.x) } to (srcH to srcW)
+            180 -> pts.map { Pt(srcW - 1f - it.x, srcH - 1f - it.y) } to (srcW to srcH)
+            270 -> pts.map { Pt(it.y, srcW - 1f - it.x) } to (srcH to srcW)
+            else -> pts to (srcW to srcH)
+        }
+    }
+
+    /** Projette un quad « image redressée » dans la vue, avec le cadrage FILL_CENTER de PreviewView. */
+    fun mapToView(pts: List<Pt>, srcW: Int, srcH: Int, viewW: Float, viewH: Float): List<Pt> {
+        if (srcW <= 0 || srcH <= 0 || viewW <= 0f || viewH <= 0f) return emptyList()
+        val scale = maxOf(viewW / srcW, viewH / srcH)
+        val dx = (viewW - srcW * scale) / 2f
+        val dy = (viewH - srcH * scale) / 2f
+        return pts.map { Pt(it.x * scale + dx, it.y * scale + dy) }
+    }
+}
