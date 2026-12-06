@@ -35,6 +35,7 @@ object Settings {
     private const val KEY_PDF_QUALITY_MIG1280 = "pdf_quality_mig_1280"
     private const val KEY_NIVEAU = "niveau_enabled"
     private const val KEY_GRID = "grid_enabled"
+    private const val KEY_DOC_DETECT = "doc_detect_enabled"
 
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
@@ -233,6 +234,13 @@ object Settings {
 
     fun setGridEnabled(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_GRID, value).apply()
+
+    /** Détection du document (quad OpenCV + haptique alignement), défaut OFF. */
+    fun docDetectEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DOC_DETECT, false)
+
+    fun setDocDetectEnabled(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DOC_DETECT, value).apply()
 
     fun barcodesEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARCODES, true)
