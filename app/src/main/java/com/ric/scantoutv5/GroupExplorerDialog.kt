@@ -219,9 +219,25 @@ fun GroupExplorerDialog(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (hasKids && (searching || browseAll)) {
-                                IconButton(onClick = { expandedIds = if (isCollapsed) expandedIds + g.id else expandedIds - g.id }, modifier = Modifier.size(22.dp)) {
-                                    Icon(if (isCollapsed) Icons.Default.KeyboardArrowRight else Icons.Default.KeyboardArrowDown, contentDescription = if (isCollapsed) "Déplier" else "Replier", modifier = Modifier.size(20.dp))
+                            // Chevron dédié : navigation (browse) / dépliage (recherche ou « Tous les groupes »)
+                            if (hasKids) {
+                                IconButton(
+                                    onClick = {
+                                        if (searching || browseAll) {
+                                            expandedIds = if (isCollapsed) expandedIds + g.id else expandedIds - g.id
+                                        } else {
+                                            currentId = g.id
+                                        }
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        if (searching || browseAll) {
+                                            if (isCollapsed) Icons.Default.KeyboardArrowRight else Icons.Default.KeyboardArrowDown
+                                        } else Icons.Default.KeyboardArrowRight,
+                                        contentDescription = "Ouvrir le groupe",
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
                             } else {
                                 Spacer(Modifier.width(22.dp))
@@ -231,8 +247,7 @@ fun GroupExplorerDialog(
                                     .weight(1f)
                                     .clickable {
                                         if (pickTarget != null) pickTarget(g.id)
-                                        else if (!searching && !browseAll && (subCounts[g.id] ?: 0) > 0) currentId = g.id
-                                        else { pendingId = g.id }
+                                        else pendingId = g.id
                                     }
                                     .padding(start = (depth * 12).dp + 2.dp, top = 0.dp, bottom = 0.dp, end = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
