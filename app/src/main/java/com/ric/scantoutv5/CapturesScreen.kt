@@ -142,6 +142,19 @@ private fun groupsShareText(context: android.content.Context, sections: List<Sha
 private fun sharePlainText(context: android.content.Context, files: List<File>): String =
     files.mapNotNull { f -> ocrTextOf(context, f)?.let { "— ${f.name} —\n$it" } }.joinToString("\n\n")
 
+private suspend fun ocrCaptureFile(context: android.content.Context, f: File): Boolean = withContext(Dispatchers.Default) {
+    runCatching {
+        val rot = OcrSelectionStore.loadRotation(context, f.name)
+        val bmp = loadRotatedBitmap(context, f, 1600, rot) ?: return@runCatching false
+        val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context))
+        val text = zones.joinToString("\n") { it.text }.trim()
+        if (text.isBlank()) return@runCatching false
+        OcrSelectionStore.save(context, f.name, zones.map { it.text })
+        OcrSelectionStore.saveText(context, f.name, text)
+        true
+    }.getOrElse { e -> android.util.Log.w("ShareOcr", "OCR échoué pour ${f.name}", e); false }
+}
+
 // OCR à la volée pour les captures sans texte, avant génération PDF/partage.
 private suspend fun analyzeMissingOcr(context: android.content.Context, files: List<File>, onProgress: (Int, Int) -> Unit) {
     val todo = files.filter { ocrTextOf(context, it).isNullOrBlank() }
@@ -149,16 +162,7 @@ private suspend fun analyzeMissingOcr(context: android.content.Context, files: L
     withContext(Dispatchers.Default) {
         todo.forEachIndexed { i, f ->
             withContext(Dispatchers.Main) { onProgress(i + 1, todo.size) }
-            runCatching {
-                val rot = OcrSelectionStore.loadRotation(context, f.name)
-                val bmp = loadRotatedBitmap(context, f, 1600, rot) ?: return@runCatching
-                val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context))
-                val text = zones.joinToString("\n") { it.text }.trim()
-                if (text.isNotBlank()) {
-                    OcrSelectionStore.save(context, f.name, zones.map { it.text })
-                    OcrSelectionStore.saveText(context, f.name, text)
-                }
-            }.onFailure { android.util.Log.w("ShareOcr", "OCR échoué pour ${f.name}", it) }
+            ocrCaptureFile(context, f)
         }
     }
 }
@@ -467,9 +471,17 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
 }
 
 @Composable
-private fun RenameCaptureDialog(file: File, suggestions: List<String>, onDismiss: () -> Unit, onRenamed: (File) -> Unit) {
+private fun RenameCaptureDialog(file: File, suggestions: List<String>, onDismiss: () -> Unit, onRenamed: (File) -> Unit, refreshSuggestions: (() -> List<String>)? = null) {
     val context = LocalContext.current
     var name by remember(file.absolutePath) { mutableStateOf(file.nameWithoutExtension) }
+    var dynSuggestions by remember(file.absolutePath) { mutableStateOf(suggestions) }
+    LaunchedEffect(file.absolutePath) {
+        if (ocrTextOf(context, file).isNullOrBlank()) {
+            if (ocrCaptureFile(context, file) && refreshSuggestions != null) {
+                dynSuggestions = refreshSuggestions()
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Renommer la capture") },
@@ -477,7 +489,7 @@ private fun RenameCaptureDialog(file: File, suggestions: List<String>, onDismiss
             Column {
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
                     trailingIcon = { CopyIconButton(name) })
-                                    SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
+                                    SuggestionChips(dynSuggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
@@ -3281,6 +3293,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
         RenameCaptureDialog(
             file = file,
             suggestions = shareSuggestions(context, listOf(file), groupIds = listOfNotNull(groupForFile?.id), anchor = file),
+            refreshSuggestions = { shareSuggestions(context, listOf(file), groupIds = listOfNotNull(groupForFile?.id), anchor = file) },
             onDismiss = { renameDialog = false },
             onRenamed = { newFile -> renameDialog = false; onRenamed(newFile) }
         )
