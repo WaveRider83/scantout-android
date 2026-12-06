@@ -40,6 +40,7 @@ android {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation("androidx.exifinterface:exifinterface:1.3.2")
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
