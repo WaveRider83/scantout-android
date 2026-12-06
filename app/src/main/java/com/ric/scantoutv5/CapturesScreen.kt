@@ -281,14 +281,24 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
         return cut + "…"
     }
     val cellCaption = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 8f; isFakeBoldText = true; color = android.graphics.Color.rgb(30, 34, 46) }
-    val cellSub = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 7f; color = android.graphics.Color.rgb(110, 116, 132) }
     val cellDate = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 7f; color = android.graphics.Color.rgb(120, 128, 150) }
     val gap = 12f
     val gridTop = margin + 4f
     val gridBottom = pageH - margin - 22f
     val cellW = (pageW - 2 * margin - gap * (layout.cols - 1)) / layout.cols
     val cellH = (gridBottom - gridTop - gap * (layout.rows - 1)) / layout.rows
-    val imgMaxH = cellH - 30f
+    // OCR in-cell : hauteur réservée avant de dessiner l'image.
+    // K lignes max selon le layout ; l'image garde au moins 40 % de la cellule.
+    val ocrPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 9f; color = android.graphics.Color.rgb(60, 66, 80) }
+    val ocrLineH = 11.5f
+    val captionH = 16f
+    val maxOcrLines = when (layout) {
+        PdfLayout.GRID_2X1 -> 8
+        PdfLayout.GRID_2X2 -> 4
+        PdfLayout.GRID_2X3 -> 2
+        PdfLayout.FULL_PAGE -> Int.MAX_VALUE
+    }
+    val fitOcrLines = (((cellH - captionH - 0.4f * cellH) - 4f) / ocrLineH).toInt().coerceAtLeast(0)
 
     val sectionList = sections ?: listOf(ShareSection(null, null, files))
     for (sec in sectionList) {
@@ -299,55 +309,51 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
                 val col = i % layout.cols; val row = i / layout.cols
                 val cellX = margin + col * (cellW + gap)
                 val cellY = gridTop + row * (cellH + gap)
+                val ocrAll = ocrTextOf(context, f)?.takeIf { it.isNotBlank() }
+                    ?.let { PdfKit.wrapText(ocrPaint, it, cellW) } ?: emptyList()
+                val cap = minOf(maxOcrLines, fitOcrLines)
+                val truncated = ocrAll.size > cap
+                val ocrLines = if (layout == PdfLayout.FULL_PAGE) ocrAll.take(fitOcrLines) else ocrAll.take(cap)
+                val ocrBlockH = if (ocrLines.isEmpty()) 0f else 4f + ocrLines.size * ocrLineH
+                val imgH = cellH - captionH - ocrBlockH
                 loadRotatedBitmap(context, f, qualityMaxDim)?.let { bmp ->
-                    val scale = minOf(cellW / bmp.width, imgMaxH / bmp.height, 1f)
+                    val scale = minOf(cellW / bmp.width, imgH / bmp.height, 1f)
                     val w = bmp.width * scale; val h = bmp.height * scale
                     val left = cellX + (cellW - w) / 2f
-                    val top = cellY + (imgMaxH - h) / 2f
+                    val top = cellY + (imgH - h) / 2f
                     val dst = android.graphics.RectF(left, top, left + w, top + h)
                     canvas!!.drawRect(dst, borderPaint)
                     canvas!!.drawBitmap(bmp, null, dst, paint)
                     bmp.recycle()
                 }
-                var ty = cellY + imgMaxH + 11f
+                var ty = cellY + imgH + 11f
                 val dateStr = shortDate(f)
                 val dateW = cellDate.measureText(dateStr)
                 canvas!!.drawText(ellipsize(f.name, cellCaption, cellW - dateW - 8f), cellX, ty, cellCaption)
                 canvas!!.drawText(dateStr, cellX + cellW - dateW, ty, cellDate)
-                ocrTextOf(context, f)?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { note ->
-                    ty += 11f
-                    canvas!!.drawText(ellipsize(note.trim(), cellSub, cellW), cellX, ty, cellSub)
+                if (ocrLines.isNotEmpty()) {
+                    var oy = ty + 4f + ocrLineH
+                    for ((idx, line) in ocrLines.withIndex()) {
+                        var l = line
+                        if (layout != PdfLayout.FULL_PAGE && truncated && idx == ocrLines.lastIndex) l = ellipsize("$l…", ocrPaint, cellW)
+                        canvas!!.drawText(l, cellX, oy, ocrPaint)
+                        oy += ocrLineH
+                    }
+                    // FULL_PAGE : le texte excédentaire continue sur une page dédiée
+                    if (layout == PdfLayout.FULL_PAGE && ocrAll.size > ocrLines.size) {
+                        finishPage()
+                        freshPage()
+                        var cy = margin + 16f
+                        canvas!!.drawText("OCR — ${f.name} (suite)", margin, cy, cellCaption)
+                        cy += 18f
+                        for (line in ocrAll.drop(ocrLines.size)) {
+                            if (cy + ocrLineH > pageH - margin - 20f) { finishPage(); freshPage(); cy = margin + 16f }
+                            canvas!!.drawText(line, margin, cy, ocrPaint)
+                            cy += ocrLineH
+                        }
+                        // la page de continuation reste ouverte ; le finishPage() du chunk la clôturera
+                    }
                 }
-            }
-            finishPage()
-        }
-    }
-    // Pages de transcription OCR en fin de document (une entrée par capture avec OCR non vide).
-    val ocrTitlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 13f; isFakeBoldText = true; color = android.graphics.Color.rgb(24, 28, 38) }
-    val ocrBodyPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f; color = android.graphics.Color.rgb(40, 44, 56) }
-    val ocrLineH = 16f
-    val ocrTop = margin + 8f
-    val ocrBottom = pageH - margin - 20f
-    for (sec in sectionList) {
-        for (f in sec.files) {
-            val text = ocrTextOf(context, f)?.takeIf { it.isNotBlank() } ?: continue
-            val title = "OCR — ${f.name}"
-            val allLines = mutableListOf<Pair<Boolean, String>>() // true = titre
-            allLines.add(true to title)
-            for (line in PdfKit.wrapText(ocrBodyPaint, text, pageW - 2 * margin)) allLines.add(false to line)
-            var started = false
-            var y = 0f
-            fun startOcrPage() {
-                freshPage(); y = ocrTop + 12f
-                canvas!!.drawText(if (started) "$title (suite)" else title, margin, ocrTop, ocrTitlePaint)
-                started = true
-            }
-            startOcrPage()
-            for ((isTitle, line) in allLines) {
-                if (isTitle) continue
-                if (y + ocrLineH > ocrBottom) startOcrPage()
-                canvas!!.drawText(line, margin, y, ocrBodyPaint)
-                y += ocrLineH
             }
             finishPage()
         }
