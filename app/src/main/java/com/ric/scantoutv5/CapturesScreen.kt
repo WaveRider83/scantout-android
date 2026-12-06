@@ -1688,6 +1688,14 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     fun groupPages(g: CaptureGroup): List<File> =
         g.pages.map { File(CapturesStore.scansDir(context), it) }.filter { it.exists() }
 
+    /** Captures de tout le sous-arbre du groupe (racine incluse, ordre DFS) + ses ids (pour le PDF hiérarchisé). */
+    fun subtreeShareData(g: CaptureGroup): Pair<List<File>, List<String>> {
+        val dir = CapturesStore.scansDir(context)
+        val subs = subtreeGroups(g)
+        val files = subs.flatMap { it.pages.map { p -> File(dir, p) } }.filter { it.exists() }
+        return files to subs.map { it.id }
+    }
+
     val current = selected
     if (showWo) {
         com.ric.scantoutv5.wo.WoScreen(sourcePath = woSource, sourceGroupId = woSourceGroup, initialDraftId = woDraftId, onBack = {
@@ -2119,7 +2127,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 onLongPress = { selectionMode = true; toggleGroup(entry.group) },
                                 onRename = { renameGroup = entry.group },
                                 onCover = { coverGroup = entry.group },
-                                onShare = { shareDialog = groupPages(entry.group) to listOf(entry.group.id) },
+                                onShare = { shareDialog = subtreeShareData(entry.group) },
                                 onUngroup = { GroupsStore.delete(context, entry.group.id, false); refreshGroups(); toast(context, "Groupe dégroupé, photos conservées") },
                                 onDelete = { deleteGroup = entry.group },
                                 onDragStart = { b -> dragGroupStarted(entry.group.id, b) },
