@@ -673,19 +673,35 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             displayRotation = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation ?: 0
             var zeroLock = true
             var shownDeg = Float.NaN
+            fun screenAxes(rot: Int): Pair<Pair<Float, Float>, Pair<Float, Float>> {
+                // repère écran : droite écran et haut écran en coordonnées appareil (x,y)
+                val r = Math.toRadians(when (rot) { 1 -> 90.0; 2 -> 180.0; 3 -> 270.0; else -> 0.0 })
+                val c = kotlin.math.cos(r).toFloat(); val s = kotlin.math.sin(r).toFloat()
+                return (c to -s) to (-s to -c)
+            }
             val listener = object : SensorEventListener {
                 var smooth = Float.NaN
                 override fun onSensorChanged(e: SensorEvent) {
                     val gx = e.values[0]; val gy = e.values[1]; val gz = e.values[2]
                     val inPlane = kotlin.math.hypot(gx, gy)
-                    val raw = if (inPlane < 2.5f) Float.NaN else kotlin.math.atan2(gx, -gy)
+                    // Composantes gravité dans le repère ÉCRAN : l'angle ne dépend plus de l'orientation portrait/paysage
+                    val (rgt, upv) = screenAxes(displayRotation)
+                    val sxx = gx * rgt.first + gy * rgt.second
+                    val syy = gx * upv.first + gy * upv.second
+                    val raw = if (kotlin.math.hypot(sxx, syy) < 2.5f) Float.NaN else kotlin.math.atan2(sxx, -syy)
                     if (raw.isNaN()) {
                         smooth = Float.NaN
                         horizonTilt = Float.NaN
                         niveauLevel = null
                         return
                     }
-                    smooth = if (smooth.isNaN()) raw else smooth + (raw - smooth) * NIVEAU_SMOOTH
+                    // Dépliage d'angle : jamais de saut de ±180° (la ligne ne « tourne pas dans tous les sens »)
+                    if (smooth.isNaN()) smooth = raw else {
+                        var d = raw - smooth
+                        while (d > Math.PI.toFloat()) d -= (2 * Math.PI).toFloat()
+                        while (d < -Math.PI.toFloat()) d += (2 * Math.PI).toFloat()
+                        smooth += d * NIVEAU_SMOOTH
+                    }
                     // Bulle stabilisée : lissage fort + hystérésis 0 (entrée <0,8°, sortie >1,2°)
                     // + affichage « cranté » : la bulle ne bouge que par pas d'au moins 1°
                     val deg7raw = Math.toDegrees(smooth.toDouble()).toFloat()
