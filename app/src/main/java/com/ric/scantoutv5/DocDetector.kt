@@ -14,6 +14,7 @@ import org.opencv.core.Core
 import org.opencv.core.MatOfDouble
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Size
+import org.opencv.imgproc.CLAHE
 import org.opencv.imgproc.Imgproc
 import java.util.Locale
 
@@ -56,11 +57,13 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     private var gray: Mat? = null
     private var blurred: Mat? = null
     private var edges: Mat? = null
+    private var enhanced: Mat? = null
     // Alloués après chargement de la lib native (Mat/Imgproc lèvent UnsatisfiedLinkError avant).
     private var hierarchy: Mat? = null
     private var kernel: Mat? = null
     private var adaptive: Mat? = null
     private var lap: Mat? = null
+    private var clahe: CLAHE? = null
     // Stabilisation inter-frames du quad cible (évite les sauts de cible)
     private var lastQuad: List<Pt>? = null
     private var lastQuadRot = -1
@@ -135,11 +138,12 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         if (w <= 0 || h <= 0) return null
         var dst = gray
         if (dst == null || dst.cols() != w || dst.rows() != h) {
-            gray?.release(); blurred?.release(); edges?.release()
+            gray?.release(); blurred?.release(); edges?.release(); enhanced?.release()
             dst = Mat(h, w, CvType.CV_8UC1)
             gray = dst
             blurred = Mat(h, w, CvType.CV_8UC1)
             edges = Mat(h, w, CvType.CV_8UC1)
+            enhanced = Mat(h, w, CvType.CV_8UC1)
         }
         val plane = image.planes[0]
         val buffer = plane.buffer
@@ -160,7 +164,15 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         return dst
     }
 
-    /** Tous les quads convexes ≥ surface min dans l'image binaire (avec leur aire). */
+    /**
+     * Tous les quads convexes ≥ surface min dans l'image binaire, avec leur **score de forme**
+     * = aire × rectangularité.
+     *
+     * Un contour n'est retenu que si la forme ressemble vraiment à un document :
+     * - tous les angles intérieurs restent à ±[MAX_ANGLE_DEV_DEG] de 90°,
+     * - l'aire du quad couvre au moins [MIN_RECTANGULARITY] de celle de son minAreaRect.
+     * Le score sert ensuite à départager les candidats (le plus grand ne gagne plus à lui seul).
+     */
     private fun quadCandidatesIn(bin: Mat, src: Mat, hier: Mat): List<Pair<List<Pt>, Double>> {
         val out = ArrayList<Pair<List<Pt>, Double>>()
         val contours = ArrayList<MatOfPoint>()
@@ -172,15 +184,28 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 if (area < minArea) continue
                 val curve = MatOfPoint2f(*contour.toArray())
                 try {
+                    val rotRect = Imgproc.minAreaRect(curve)
+                    val rectArea = rotRect.size.width * rotRect.size.height
+                    if (rectArea <= 0.0) continue
+                    val perimeter = Imgproc.arcLength(curve, true)
+                    var kept: Pair<List<Pt>, Double>? = null
                     for (eps in doubleArrayOf(0.02, 0.035, 0.05)) {
                         val approx = MatOfPoint2f()
-                        Imgproc.approxPolyDP(curve, approx, eps * Imgproc.arcLength(curve, true), true)
-                        if (approx.total() == 4L) {
+                        try {
+                            Imgproc.approxPolyDP(curve, approx, eps * perimeter, true)
+                            if (approx.total() != 4L) continue
                             val pts = approx.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
-                            if (DocGeometry.isConvexQuad(pts)) { out.add(pts to area); approx.release(); break }
+                            if (!DocGeometry.isConvexQuad(pts)) continue
+                            if (!DocGeometry.isRectangleLike(pts, MAX_ANGLE_DEV_DEG)) continue
+                            val rectangularity = (DocGeometry.polygonArea(pts) / rectArea.toFloat()).coerceIn(0f, 1f)
+                            if (rectangularity < MIN_RECTANGULARITY) continue
+                            kept = pts to (area * rectangularity)
+                            break
+                        } finally {
+                            approx.release()
                         }
-                        approx.release()
                     }
+                    if (kept != null) out.add(kept)
                 } finally {
                     curve.release()
                 }
@@ -209,7 +234,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             if (d < bestDist) { bestDist = d; best = aligned }
         }
         if (best == null || bestDist > diag * 0.35f) {
-            // plus rien de proche de l'ancienne cible : on accepte la plus grosse, sans lissage
+            // plus rien de proche de l'ancienne cible : on accepte le meilleur score de forme, sans lissage
             val pick = cands.maxByOrNull { it.second }!!.first
             lastQuad = pick; lastQuadAt = now
             return pick
@@ -243,23 +268,33 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         return d / minOf(a.size, b.size)
     }
 
-    /** Canny puis repli sur seuillage adaptatif (fond clair ou foncé) pour les documents peu contrastés. */
+    /**
+     * Canny sur gris rehaussé (CLAHE + bilateral) puis repli sur seuillage adaptatif à grande
+     * fenêtre (fond clair ou foncé) : indispensable sur papier sombre / sous ombre, où Canny 40/130
+     * ne rend aucun contour.
+     */
     private fun findQuadCandidates(src: Mat): List<Pair<List<Pt>, Double>> {
+        val enh = enhanced ?: return emptyList()
         val blur = blurred ?: return emptyList()
         val canny = edges ?: return emptyList()
         val hier = hierarchy ?: return emptyList()
         val core = kernel ?: return emptyList()
-        Imgproc.GaussianBlur(src, blur, Size(5.0, 5.0), 0.0)
+        // Égalisation de contraste locale AVANT tout : les bords du papier ressortent même en faible
+        // lumière. Même image rehaussée pour les deux voies (Canny et seuillage adaptatif).
+        val c = clahe
+        if (c != null) c.apply(src, enh) else src.copyTo(enh)
+        // Bilateral : lisse le bruit en préservant les bords (le flou gaussien effaçait les bords fins).
+        Imgproc.bilateralFilter(enh, blur, BILATERAL_D, BILATERAL_SIGMA, BILATERAL_SIGMA)
         Imgproc.Canny(blur, canny, CANNY_LOW, CANNY_HIGH)
         Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
         quadCandidatesIn(canny, src, hier).let { if (it.isNotEmpty()) return it }
         val bw = adaptive ?: return emptyList()
-        Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, Imgproc.THRESH_BINARY, 31, 7.0)
-        Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
-        quadCandidatesIn(bw, src, hier).let { if (it.isNotEmpty()) return it }
-        Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, Imgproc.THRESH_BINARY_INV, 31, 7.0)
-        Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
-        return quadCandidatesIn(bw, src, hier)
+        for (type in intArrayOf(Imgproc.THRESH_BINARY, Imgproc.THRESH_BINARY_INV)) {
+            Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type, ADAPTIVE_BLOCK, ADAPTIVE_C)
+            Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
+            quadCandidatesIn(bw, src, hier).let { if (it.isNotEmpty()) return it }
+        }
+        return emptyList()
     }
 
     private fun ensureOpenCv(): Boolean {
@@ -276,6 +311,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
             adaptive = Mat()
             lap = Mat()
+            clahe = Imgproc.createCLAHE(CLAHE_CLIP, Size(CLAHE_TILE, CLAHE_TILE))
         } else {
             Log.e(TAG, "détection document désactivée (OpenCV non chargé)")
             enabled = false
@@ -291,8 +327,10 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     override fun close() {
         closed = true
         enabled = false
-        gray?.release(); blurred?.release(); edges?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release(); lap?.release()
-        gray = null; blurred = null; edges = null; hierarchy = null; kernel = null; adaptive = null; lap = null
+        gray?.release(); blurred?.release(); edges?.release(); enhanced?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release(); lap?.release()
+        gray = null; blurred = null; edges = null; enhanced = null; hierarchy = null; kernel = null; adaptive = null; lap = null
+        clahe?.collectGarbage()
+        clahe = null
     }
 
     companion object {
@@ -305,5 +343,15 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         private const val MIN_AREA_RATIO = 0.05
         private const val CANNY_LOW = 40.0
         private const val CANNY_HIGH = 130.0
+        // Bas contraste : CLAHE (2.0, 8x8), bilateral 7/50/50 et seuillage adaptatif à grande fenêtre.
+        private const val CLAHE_CLIP = 2.0
+        private const val CLAHE_TILE = 8.0
+        private const val BILATERAL_D = 7
+        private const val BILATERAL_SIGMA = 50.0
+        private const val ADAPTIVE_BLOCK = 51
+        private const val ADAPTIVE_C = 9.0
+        // Score de forme des quads candidats (angles droits + remplissage du minAreaRect).
+        private const val MAX_ANGLE_DEV_DEG = 25f
+        private const val MIN_RECTANGULARITY = 0.75f
     }
 }
