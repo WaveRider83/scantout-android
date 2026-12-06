@@ -105,9 +105,9 @@ private const val NIVEAU_THRESHOLD_DEG = 1.5f
 /** Haptique : un coup court quand on repasse sur 0 (à ±0,5°, bruit capteur). */
 private const val NIVEAU_HAPTIC_ZERO_DEG = 0.5f
 /** Lissage passe-bas du tilt (0..1) : plus bas = moins nerveux. */
-private const val NIVEAU_SMOOTH = 0.06f
+private const val NIVEAU_SMOOTH = 0.02f
 /** Inclinaison qui amène la bulle d'un bord à l'autre de la piste (au-delà : butée). */
-private const val NIVEAU_FULL_TILT_DEG = 30f
+private const val NIVEAU_FULL_TILT_DEG = 60f
 /** Piste du niveau à bulle : largeur, place réservée à la pastille d'angle, hauteur de la zone tap. */
 private val NIVEAU_TRACK_W = 220.dp
 private val NIVEAU_TOUCH_H = 64.dp
@@ -723,11 +723,24 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
+        // Angle vertical du téléphone (0° = téléphone droit, 90° = à plat), adapté à l'orientation écran
+        var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
         DisposableEffect(Unit) {
             val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            var displayRotation = 0
+            val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+            val dispListener = object : android.hardware.display.DisplayManager.DisplayListener {
+                override fun onDisplayAdded(id: Int) {}
+                override fun onDisplayRemoved(id: Int) {}
+                override fun onDisplayChanged(id: Int) { displayRotation = dm?.getDisplay(id)?.rotation ?: displayRotation }
+            }
+            dm?.registerDisplayListener(dispListener, null)
+            displayRotation = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation ?: 0
+            var zeroLock = true
+            var shownDeg = Float.NaN
             val listener = object : SensorEventListener {
                 var smooth = Float.NaN
                 override fun onSensorChanged(e: SensorEvent) {
@@ -741,16 +754,33 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         return
                     }
                     smooth = if (smooth.isNaN()) raw else smooth + (raw - smooth) * NIVEAU_SMOOTH
-                    var tilt = smooth
-                    // zone morte : sous 0,3°, on affiche 0 pour un niveau qui ne tremble pas
-                    if (kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) < 0.7f) tilt = 0f
-                    horizonTilt = tilt
-                    niveauLevel = kotlin.math.abs(Math.toDegrees(tilt.toDouble()).toFloat()) <= NIVEAU_HAPTIC_ZERO_DEG
+                    // Bulle stabilisée : lissage fort + hystérésis 0 (entrée <0,8°, sortie >1,2°)
+                    // + affichage « cranté » : la bulle ne bouge que par pas d'au moins 1°
+                    val deg7raw = Math.toDegrees(smooth.toDouble()).toFloat()
+                    if (zeroLock) { if (kotlin.math.abs(deg7raw) > 5.0f) zeroLock = false } else if (kotlin.math.abs(deg7raw) < 3.0f) zeroLock = true
+                    val eff = if (zeroLock) 0f else deg7raw
+                    // très grosse quantification : la bulle ne réagit qu'aux vraies inclinaisons (pas de 2°)
+                    val quant = Math.round(eff / 2.0).toFloat() * 2f
+                    if (shownDeg.isNaN() || shownDeg != quant) shownDeg = quant
+                    horizonTilt = Math.toRadians(shownDeg.toDouble()).toFloat()
+                    niveauLevel = zeroLock
+                    // Angle vertical réel : angle entre l'axe « haut » de l'écran et la verticale monde
+                    val mag = kotlin.math.sqrt(gx * gx + gy * gy + gz * gz)
+                    if (mag > 0.5f) {
+                        val up = when (displayRotation) {
+                            android.view.Surface.ROTATION_0, android.view.Surface.ROTATION_180 -> kotlin.math.abs(gy)
+                            else -> kotlin.math.abs(gx)
+                        }
+                        verticalTilt = Math.toDegrees(kotlin.math.acos((up / mag).coerceIn(0f, 1f).toDouble())).toFloat()
+                    }
                 }
                 override fun onAccuracyChanged(s: Sensor?, a: Int) {}
             }
             if (grav != null) sm?.registerListener(listener, grav, SensorManager.SENSOR_DELAY_GAME)
-            onDispose { sm?.unregisterListener(listener) }
+            onDispose {
+                sm?.unregisterListener(listener)
+                dm?.unregisterDisplayListener(dispListener)
+            }
         }
         // Haptique : un coup court par passage depuis hors-0 vers ≈0 (≤ 0,5°, jamais en boucle)
         var prevNiveauLevel by remember { mutableStateOf<Boolean?>(null) }
@@ -772,7 +802,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 if (q < 0.5f) androidx.compose.ui.graphics.lerp(Color(0xFFFF5252), Color(0xFFFFD54A), q / 0.5f)
                 else androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (q - 0.5f) / 0.5f)
             } else if (stabStep != null) Color(0xFF00E676) // rafale en cours : vert plein
-            else if (level) Color(0xFF00E676) else Color(0xE6FFFFFF)
+            else if (level) Color(0xCC00E676) else Color(0xB3FFFFFF)
             // Zone tap (piste + pastille, 64 dp de haut) : un tap éteint le niveau.
             // La levée est consommée (pas l'appui) pour que le tap-focus du parent l'ignore, tout en
             // laissant le pincement/zoom démarré sur la bande fonctionner normalement.
@@ -809,12 +839,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         val r = 8.dp.toPx()
                         val thin = 1.5.dp.toPx()
                         // Piste fine
-                        drawLine(Color(0x40FFFFFF), androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = thin)
+                        drawLine(Color(0x2EFFFFFF), androidx.compose.ui.geometry.Offset(0f, cy), androidx.compose.ui.geometry.Offset(size.width, cy), strokeWidth = thin)
                         // Repères d'extrémité et repère central
                         val cap = 5.dp.toPx()
-                        drawLine(Color(0x66FFFFFF), androidx.compose.ui.geometry.Offset(0f, cy - cap), androidx.compose.ui.geometry.Offset(0f, cy + cap), strokeWidth = thin)
-                        drawLine(Color(0x66FFFFFF), androidx.compose.ui.geometry.Offset(size.width, cy - cap), androidx.compose.ui.geometry.Offset(size.width, cy + cap), strokeWidth = thin)
-                        drawLine(Color(0x59FFFFFF), androidx.compose.ui.geometry.Offset(half, cy - cap * 1.4f), androidx.compose.ui.geometry.Offset(half, cy + cap * 1.4f), strokeWidth = 1.dp.toPx())
+                        drawLine(Color(0x40FFFFFF), androidx.compose.ui.geometry.Offset(0f, cy - cap), androidx.compose.ui.geometry.Offset(0f, cy + cap), strokeWidth = thin)
+                        drawLine(Color(0x40FFFFFF), androidx.compose.ui.geometry.Offset(size.width, cy - cap), androidx.compose.ui.geometry.Offset(size.width, cy + cap), strokeWidth = thin)
+                        drawLine(Color(0x33FFFFFF), androidx.compose.ui.geometry.Offset(half, cy - cap * 1.4f), androidx.compose.ui.geometry.Offset(half, cy + cap * 1.4f), strokeWidth = 1.dp.toPx())
                         // Bulle : glisse vers le côté surélevé (sens d'un vrai niveau à bulle),
                         // bornée à l'intérieur de la piste
                         val bx = half - (deg / NIVEAU_FULL_TILT_DEG).coerceIn(-1f, 1f) * (half - r)
@@ -824,18 +854,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
             }
         }
-        // Lecture de l'angle en haut d'écran (masquée téléphone à plat)
-        if (niveauOn && !horizonTilt.isNaN()) {
-            val degTop = Math.toDegrees(horizonTilt.toDouble()).toFloat()
-            val levelTop = kotlin.math.abs(degTop) < NIVEAU_THRESHOLD_DEG
+        // Lecture de l'angle vertical du téléphone en haut d'écran (0° droit, 90° à plat)
+        if (niveauOn && !verticalTilt.isNaN()) {
             Text(
-                text = String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(degTop)),
-                color = if (levelTop) Color(0xFF00E676) else Color(0xFFECEFF8),
+                text = String.format(java.util.Locale.FRANCE, "↕ %.0f°", verticalTilt),
+                color = Color(0xFFECEFF8),
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 10.dp)
-                    .background(Color(0x5505070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .background(Color(0x3D05070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                     .padding(horizontal = 8.dp, vertical = 2.dp)
             )
         }
