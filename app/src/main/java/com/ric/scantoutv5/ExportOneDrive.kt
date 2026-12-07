@@ -13,6 +13,7 @@ object OneDriveBackupState {
     val inFlight = androidx.compose.runtime.mutableStateOf(false)
     val progress = androidx.compose.runtime.mutableFloatStateOf(-1f)
     val label = androidx.compose.runtime.mutableStateOf("")
+    val cancelRequested = androidx.compose.runtime.mutableStateOf(false)
 }
 
 /**
@@ -30,6 +31,7 @@ object ExportOneDrive {
     sealed class Result {
         /** Aucun dossier configuré (ou permission perdue) : il faut (re)lancer le picker. */
         object NeedFolder : Result()
+        object Cancelled : Result()
         data class Ok(val filesCopied: Int, val groups: Int, val validated: Int, val originalsFallback: Int = 0) : Result()
         data class Error(val message: String) : Result()
     }
@@ -71,11 +73,13 @@ object ExportOneDrive {
         val optDirPath = CapturesStore.optDir(context).absolutePath
         val scansDirPath = CapturesStore.scansDir(context).absolutePath
         var originalsFallback = 0
+        OneDriveBackupState.cancelRequested.value = false
         val toCopy = base.walkTopDown().filter { it.isFile && !it.absolutePath.startsWith(optDirPath) }.toList()
         val total = toCopy.size
         var done = 0
         onProgress?.invoke(0, total, "Copie")
         for (f in toCopy) {
+            if (OneDriveBackupState.cancelRequested.value) return Result.Cancelled
             var src = f
             if (f.absolutePath.startsWith(scansDirPath)) {
                 val opt = CapturesStore.optFile(context, f)
@@ -87,6 +91,7 @@ object ExportOneDrive {
             done++
             onProgress?.invoke(done, total, "Copie")
         }
+        if (OneDriveBackupState.cancelRequested.value) return Result.Cancelled
         onProgress?.invoke(total, total, "Fiche PDF…")
 
         // 2) Fiche(s) PDF (captures validées uniquement) — un PDF par groupe si plusieurs groupes
