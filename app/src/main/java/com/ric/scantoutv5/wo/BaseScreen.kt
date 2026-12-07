@@ -39,6 +39,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import android.os.Handler
@@ -110,7 +112,7 @@ fun BaseScreen(onClose: () -> Unit) {
         OutlinedTextField(
             value = query, onValueChange = { query = it },
             label = { Text("Rechercher dans la table…") },
-            singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).semantics { contentDescription = "Rechercher dans la table" },
                     trailingIcon = { CopyIconButton(query) })
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             items(filtered, key = { it.id }) { row ->
@@ -247,7 +249,7 @@ fun BaseScreen(onClose: () -> Unit) {
                                     onValueChange = {}, readOnly = true, singleLine = true,
                                     label = { Text(f.label) },
                                     modifier = Modifier.fillMaxWidth().clickable { refOpen = true },
-                                    trailingIcon = { IconButton(onClick = { refOpen = true }) { Icon(Icons.Default.ArrowDropDown, contentDescription = null) } })
+                                    trailingIcon = { IconButton(onClick = { refOpen = true }) { Icon(Icons.Default.ArrowDropDown, contentDescription = "Ouvrir la liste") } })
                                 DropdownMenu(expanded = refOpen, onDismissRequest = { refOpen = false }) {
                                     DropdownMenuItem(text = { Text("— aucune —") }, onClick = { draft[f.id] = ""; tick++; refOpen = false })
                                     targetRows.forEach { r ->

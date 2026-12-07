@@ -1199,7 +1199,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF00E5FF)),
                 modifier = Modifier.background(Color(0x8805070F), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
             ) {
-                Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Folder, contentDescription = "Groupe actif", modifier = Modifier.size(18.dp))
                 Spacer(Modifier.size(6.dp))
                 Text(activeGroup?.name ?: "SANS GROUPE", maxLines = 1,
                     color = if (activeGroup == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,

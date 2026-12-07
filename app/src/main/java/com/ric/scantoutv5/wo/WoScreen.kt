@@ -38,6 +38,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -203,7 +205,7 @@ private fun Field(
             label = { Text(label) },
             placeholder = if (placeholder.isNotEmpty()) ({ Text(placeholder) }) else null,
             singleLine = singleLine,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
         )
         SuggestionChips(menuItems, onPick = { onChange(it) }, modifier = Modifier.fillMaxWidth())
     }
@@ -2173,7 +2175,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                     OutlinedTextField(
                         value = namePattern, onValueChange = { namePattern = it },
                         singleLine = true, placeholder = { Text("WO-{date}-{heure}") },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Nom du fichier" },
                     trailingIcon = { CopyIconButton(namePattern) })
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("client", "sn", "modele", "date", "heure", "wo", "matricule", "contrat").forEach { v ->
