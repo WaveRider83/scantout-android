@@ -336,7 +336,8 @@ private fun PvPage(doc: PvDoc, mapping: Map<String, String>, values: Map<String,
     // largeur réelle de l'écran : on met l'échelle pour que la page tienne en largeur
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
         val avail = maxWidth.value
-        val scale = avail / pageWDp
+        // Échelle minimale pour que le texte reste lisible (audit : lignes de 11 px illisibles)
+        val scale = maxOf(avail / pageWDp, 1.15f)
         val s = { v: Float -> v * scale }
         Surface(
             color = Color.White,
