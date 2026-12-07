@@ -9,10 +9,11 @@ import java.io.File
 import java.io.FileInputStream
 
 /**
- * Sauvegarde OneDrive (SAF) : copie intégrale de filesDir vers <dossier choisi>/scantout_backup/
- * (crasement à chaque envoi), plus Fiche_captures.pdf à la racine du dossier (captures validées
- * uniquement, vignettes par groupe). Toute copie précédente est écrasée (un envoi = remplacement).
- * Aucune synchronisation continue : déclenchement manuel uniquement.
+ * Sauvegarde OneDrive (SAF) : copie de filesDir vers <dossier choisi>/scantout_backup/
+ * (écrasement à chaque envoi). Captures : la version optimisée (scans_opt/) est envoyée à la
+ * place de l'original ; si aucun dérivé n'existe, l'original est envoyé et comptabilisé
+ * (originalsFallback). scans_opt/ n'est jamais copié tel quel. Plus Fiche_captures.pdf à la racine
+ * (captures validées uniquement). Déclenchement manuel uniquement.
  */
 object ExportOneDrive {
 
@@ -22,7 +23,7 @@ object ExportOneDrive {
     sealed class Result {
         /** Aucun dossier configuré (ou permission perdue) : il faut (re)lancer le picker. */
         object NeedFolder : Result()
-        data class Ok(val filesCopied: Int, val groups: Int, val validated: Int) : Result()
+        data class Ok(val filesCopied: Int, val groups: Int, val validated: Int, val originalsFallback: Int = 0) : Result()
         data class Error(val message: String) : Result()
     }
 
@@ -54,14 +55,25 @@ object ExportOneDrive {
 
         var copied = 0
 
-        // 1) Miroir complet de filesDir -> <root>/scantout_backup/
+        // 1) Miroir de filesDir -> <root>/scantout_backup/
+        //    - scans/ : version optimisée (scans_opt/) si elle existe, sinon l'original
+        //    - scans_opt/ : jamais copié tel quel (évite les doublons)
         val backupDir = ensureDir(root, listOf(BACKUP_DIR))
             ?: return Result.Error("Impossible de créer $BACKUP_DIR")
         val base = context.filesDir
+        val optDirPath = CapturesStore.optDir(context).absolutePath
+        val scansDirPath = CapturesStore.scansDir(context).absolutePath
+        var originalsFallback = 0
         for (f in base.walkTopDown().filter { it.isFile }) {
+            if (f.absolutePath.startsWith(optDirPath)) continue
+            var src = f
+            if (f.absolutePath.startsWith(scansDirPath)) {
+                val opt = CapturesStore.optFile(context, f)
+                if (opt.exists()) src = opt else originalsFallback++
+            }
             val rel = f.relativeTo(base).path.split(File.separatorChar)
             val dir = ensureDir(backupDir, rel.dropLast(1)) ?: return Result.Error("Dossier illisible : ${rel.dropLast(1).joinToString("/")}")
-            if (writeFile(context, dir, rel.last(), f)) copied++ else return Result.Error("Échec copie : ${f.name}")
+            if (writeFile(context, dir, rel.last(), src)) copied++ else return Result.Error("Échec copie : ${f.name}")
         }
 
         // 2) Fiche(s) PDF (captures validées uniquement) — un PDF par groupe si plusieurs groupes
@@ -85,7 +97,8 @@ object ExportOneDrive {
         return Result.Ok(
             filesCopied = copied,
             groups = validatedByGroup.size,
-            validated = validatedByGroup.sumOf { it.captures.size }
+            validated = validatedByGroup.sumOf { it.captures.size },
+            originalsFallback = originalsFallback
         )
     }
 

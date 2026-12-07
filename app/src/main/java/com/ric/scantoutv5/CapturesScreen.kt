@@ -1157,7 +1157,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         exportScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val res = ExportOneDrive.export(context)
             val msg = when (res) {
-                is ExportOneDrive.Result.Ok -> "Sauvegarde OneDrive ✓ — ${res.filesCopied} fichier(s), ${res.groups} groupe(s), ${res.validated} validée(s)"
+                is ExportOneDrive.Result.Ok -> "Sauvegarde OneDrive ✓ — ${res.filesCopied} fichier(s) (${res.validated} validée(s))" + if (res.originalsFallback > 0) " — ${res.originalsFallback} original(aux) sans dérivé envoyé(s)" else ""
                 is ExportOneDrive.Result.Error -> "Échec sauvegarde : ${res.message}"
                 ExportOneDrive.Result.NeedFolder -> "Dossier OneDrive non configuré"
             }
