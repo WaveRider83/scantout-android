@@ -266,7 +266,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var sensitivity by remember { mutableStateOf(Settings.ocvSensitivity(context)) }
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
     // Trait ancré (double tap sur un long bord) : overlay + pastille dédiés.
-    val docLineState = remember { mutableStateOf<LineAnchorFrame?>(null) }
+    val docLineState = remember { mutableStateOf<List<LineAnchorFrame>>(emptyList()) }
     val docAnalyzer = remember {
         DocAnalyzer(
             onFrame = { f -> docFrameState.value = f },
@@ -328,7 +328,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         docFrameState.value = null // aucun quad résiduel de l'ancien analyseur
         manualAnchored = false
         lineAnchored = false
-        docLineState.value = null
+        docLineState.value = emptyList()
         docAnalyzer.requestManualClear()
         docAnalyzer.requestLineClear()
         when (docMode) {
@@ -770,12 +770,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                         docAnalyzer.requestManualClear()
                                         manualAnchored = false
                                         AppToast.post("Contour effacé")
-                                    } else if (lineAnchored) {
-                                        // Double tap sur le trait ancré : on le détache (la plus récente ancre gagne).
-                                        // Le toast est émis par l'analyseur (une seule fois, quand le trait existait).
-                                        docAnalyzer.requestLineClear()
-                                        lineAnchored = false
-                                        docLineState.value = null
                                     } else {
                                         // Double tap sur l'objet : encadrement auto (quad LK ancré) ;
                                         // à défaut de contour, l'analyseur tente un ancrage sur trait.
@@ -895,7 +889,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
         // Trait ancré : miroir de l'état de l'analyseur (perte/abandon → toast déjà émis).
         LaunchedEffect(docLineState.value) {
-            lineAnchored = docLineState.value != null
+            lineAnchored = docLineState.value.isNotEmpty()
         }
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
@@ -1163,7 +1157,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val (docLabel, docFg, docBg) = when {
                 // Trait ancré : état prioritaire (le cadre est aimanté sur ce trait).
                 lineAnchored -> Triple(
-                    if (docLineState.value?.axis == true) "Trait ancré · axe ($docTag)" else "Trait ancré ($docTag)",
+                    if (docLineState.value.size > 1) "Traits ancrés ×${docLineState.value.size} ($docTag)"
+                    else if (docLineState.value.firstOrNull()?.axis == true) "Trait ancré · axe ($docTag)" else "Trait ancré ($docTag)",
                     Color(0xFFFFC400), Color(0x6605070F)
                 )
                 docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
@@ -2055,13 +2050,14 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
  * Aucun état de lissage : la position vient de l'analyseur (~20 fps), déjà suivie au flux optique.
  */
 @Composable
-private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<LineAnchorFrame?>) {
-    val frame = lineState.value ?: return
+private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<List<LineAnchorFrame>>) {
+    val frames = lineState.value
     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+      for (frame in frames) {
         val mapped = DocGeometry.mapToView(
             listOf(frame.p0, frame.p1), frame.width, frame.height, size.width, size.height
         ).map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
-        if (mapped.size != 2) return@Canvas
+        if (mapped.size != 2) continue
         val a = mapped[0]
         val b = mapped[1]
         val col = if (frame.axis) Color(0xFFFFC400) else Color(0xFFFF9100)
@@ -2088,6 +2084,7 @@ private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<LineAnch
                 cap = androidx.compose.ui.graphics.StrokeCap.Round
             )
         }
+      }
     }
 }
 
