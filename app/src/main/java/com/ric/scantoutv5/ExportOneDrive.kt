@@ -86,7 +86,7 @@ object ExportOneDrive {
         val scansDirPath = CapturesStore.scansDir(context).absolutePath
         var originalsFallback = 0
         OneDriveBackupState.cancelRequested.value = false
-        val toCopy = base.walkTopDown().filter { it.isFile && !it.absolutePath.startsWith(optDirPath) }.toList()
+        val toCopy = base.walkTopDown().filter { it.isFile && !it.absolutePath.startsWith(optDirPath) && it.name != ".onedrive_fiche_fp" }.toList()
         val desired = HashSet<String>()
         for (f in toCopy) {
             val segs = f.relativeTo(base).path.split(File.separatorChar).map { sanitizeSegment(it) }
@@ -126,9 +126,15 @@ object ExportOneDrive {
         if (OneDriveBackupState.cancelRequested.value) return Result.Cancelled
         onProgress?.invoke(total, total, "Fiche PDF…")
 
-        // 2) Fiche(s) PDF (captures validées uniquement) — un PDF par groupe si plusieurs groupes
+        // 2) Fiche(s) PDF (captures validées uniquement) — régénérée seulement si le contenu a changé
         val validatedByGroup = validatedGroups(context)
-        if (validatedByGroup.size > 1) {
+        val fingerprint = ficheFingerprint(context, validatedByGroup)
+        val fpFile = File(context.filesDir, ".onedrive_fiche_fp")
+        val remoteHasPdf = root.listFiles().any { !it.isDirectory && (it.name?.endsWith(".pdf", true) == true) }
+        val pdfFresh = fpFile.exists() && fpFile.readText() == fingerprint && remoteHasPdf
+        if (pdfFresh) {
+            onProgress?.invoke(total, total, "Fiche PDF inchangée")
+        } else if (validatedByGroup.size > 1) {
             root.listFiles().filter { !it.isDirectory && it.name == PDF_NAME }.forEach { it.delete() }
             for (g in validatedByGroup) {
                 val bytes = buildFichePdf(context, listOf(g)) ?: continue
@@ -143,6 +149,7 @@ object ExportOneDrive {
                 if (!ok) return Result.Error("Écriture de la fiche PDF impossible")
             }
         }
+        if (validatedByGroup.isNotEmpty()) runCatching { fpFile.writeText(fingerprint) }
 
         return Result.Ok(
             filesCopied = copied,
@@ -152,6 +159,20 @@ object ExportOneDrive {
             skipped = skipped,
             deleted = deleted
         )
+    }
+
+    /** Empreinte du contenu de la fiche (structure groupes + notes + captures validées + textes OCR). */
+    private fun ficheFingerprint(context: Context, groups: List<GroupExport>): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        fun upd(s: String) = md.update(s.toByteArray())
+        for (g in groups) {
+            upd("G:${g.path}|${g.notes ?: ""}\n")
+            for (cap in g.captures) {
+                upd("C:${cap.name}|${cap.length()}|${cap.lastModified()}\n")
+                md.update((OcrSelectionStore.loadText(context, cap.name) ?: "").toByteArray())
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     /** Arbre des groupes (DFS depuis la racine) avec captures validées par groupe. */
