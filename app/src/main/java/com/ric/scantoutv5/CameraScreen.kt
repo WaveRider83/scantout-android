@@ -2051,8 +2051,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
  */
 @Composable
 private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<List<LineAnchorFrame>>, niveauLevel: Boolean? = null) {
-    // Trait = niveau à bulle : un trait quasi horizontal/vertical disparaît quand le tel est droit.
-    val frames = lineState.value.filter { !(it.axis && niveauLevel == true) }
+    val frames = lineState.value
     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
       for (frame in frames) {
         val mapped = DocGeometry.mapToView(
@@ -2061,7 +2060,8 @@ private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<List<Lin
         if (mapped.size != 2) continue
         val a = mapped[0]
         val b = mapped[1]
-        val col = if (frame.axis) Color(0xFFFFC400) else Color(0xFFFF9100)
+        // Trait d'axe quand le tel est droit : vert transparent (validé, rien à corriger).
+        val col = if (frame.axis && niveauLevel == true) Color(0x5500E676) else if (frame.axis) Color(0xFFFFC400) else Color(0xFFFF9100)
         // halo large puis trait net
         drawLine(col.copy(alpha = 0.22f), a, b, strokeWidth = 16.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
         drawLine(col, a, b, strokeWidth = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
