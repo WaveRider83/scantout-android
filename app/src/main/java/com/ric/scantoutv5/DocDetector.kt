@@ -259,12 +259,23 @@ class DocAnalyzer(
                 val p = DocGeometry.unmapFromView(Pt(req[0], req[1]), uprightW, uprightH, req[2], req[3])
                 var hit: List<Pt>? = null          // repère CAPTEUR (celui de manualPts)
                 var source = "none"
+                // a) PRIORITÉ TRAIT (choix Ric) : un long trait droit sous le doigt prime sur
+                // n'importe quel quad (souvent approximatif). Sinon, quad comme avant.
+                val lineFirst = if (p != null) pickLineUnder(p, rotationDeg, srcW, srcH) else null
+                if (lineFirst != null) {
+                    manualPts.clear(); manualLost = IntArray(4); manualLockedAt = 0L
+                    manualPrev?.release(); manualPrev = null
+                    anchorLine(lineFirst)
+                    lastCands = emptyList()
+                    AppToast.post("Trait ancré — double tap pour détacher")
+                    return@let
+                }
                 if (p != null) {
-                    // a) parmi les quads DÉJÀ détectés : le plus GRAND qui contient le doigt (la
+                    // b) parmi les quads DÉJÀ détectés : le plus GRAND qui contient le doigt (la
                     // page) — le plus petit accrochait un rectangle interne (étiquette, texte).
                     hit = DocGeometry.pickBestAt(p, lastCands) { it.second }?.first
                     if (hit != null) source = "cands" else {
-                        // b) sinon re-détection locale autour du doigt, sur la trame brute.
+                        // c) sinon re-détection locale autour du doigt, sur la trame brute.
                         val pRaw = DocGeometry.unrotateToRaw(p, rotationDeg, srcW, srcH)
                         hit = detectQuadNear(src, pRaw)
                         if (hit != null) source = "roi"
