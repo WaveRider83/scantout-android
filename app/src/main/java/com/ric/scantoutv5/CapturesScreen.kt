@@ -89,6 +89,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.runtime.*
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -236,6 +237,8 @@ private enum class PdfLayout(val key: String, val cols: Int, val rows: Int) {
 
 private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
+    // recadrages mémorisés, lus une seule fois pour tout le document
+    val crops = OcrSelectionStore.loadAllCrops(context)
     val pageW = PdfKit.PAGE_W; val pageH = PdfKit.PAGE_H; val margin = PdfKit.MARGIN
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     val bandPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(24, 28, 38) }
@@ -375,7 +378,8 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
                     val cellY = y
                     val ocrAll = cellOcr[j]
                     val cellImgH = imgH
-                    if (cellImgH > 0f) loadRotatedBitmap(context, f, qualityMaxDim)?.let { bmp ->
+                    if (cellImgH > 0f) loadRotatedBitmap(context, f, qualityMaxDim)?.let { full ->
+                        val bmp = cropBitmap(full, crops[f.name])
                         val scale = minOf(cellW / bmp.width, cellImgH / bmp.height, 1f)
                         val w = bmp.width * scale; val h = bmp.height * scale
                         val left = cellX + (cellW - w) / 2f
@@ -383,6 +387,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
                         val dst = android.graphics.RectF(left, top, left + w, top + h)
                         canvas!!.drawRect(dst, borderPaint)
                         canvas!!.drawBitmap(bmp, null, dst, paint)
+                        if (bmp !== full) full.recycle()
                         bmp.recycle()
                     }
                     var ty = cellY + cellImgH + 11f
@@ -684,6 +689,34 @@ fun loadRotatedBitmap(context: android.content.Context, file: java.io.File, maxD
     return if (rot % 360 == 0) b else rotateBitmapTop(b, rot.toFloat())
 }
 
+/** Rectangle de recadrage (proportions l,t,r,b ∈ 0..1) → pixels dans un bitmap w×h. Plein cadre si null. */
+internal fun cropRectOf(w: Int, h: Int, crop: FloatArray?): android.graphics.Rect {
+    if (crop == null || crop.size != 4 || w <= 0 || h <= 0) return android.graphics.Rect(0, 0, w, h)
+    val l = crop[0].coerceIn(0f, 1f); val t = crop[1].coerceIn(0f, 1f)
+    val r = crop[2].coerceIn(0f, 1f); val b = crop[3].coerceIn(0f, 1f)
+    val x = (l * w).toInt().coerceIn(0, w - 1)
+    val y = (t * h).toInt().coerceIn(0, h - 1)
+    val rw = ((r - l) * w).toInt().coerceIn(1, w - x)
+    val rh = ((b - t) * h).toInt().coerceIn(1, h - y)
+    return android.graphics.Rect(x, y, x + rw, y + rh)
+}
+
+/** Recadre un bitmap ; retourne `src` lui-même quand aucun recadrage (ou plein cadre) n'est demandé. */
+internal fun cropBitmap(src: android.graphics.Bitmap, crop: FloatArray?): android.graphics.Bitmap {
+    if (crop == null || crop.size != 4) return src
+    val r = cropRectOf(src.width, src.height, crop)
+    if (r.left == 0 && r.top == 0 && r.right >= src.width && r.bottom >= src.height) return src
+    return runCatching { android.graphics.Bitmap.createBitmap(src, r.left, r.top, r.width(), r.height()) }.getOrDefault(src)
+}
+
+/** Bitmap pour les PDF : fichier réel (pas le dérivé), orientation EXIF + rotation mémorisée + recadrage. */
+internal fun loadPdfBitmap(context: android.content.Context, file: java.io.File, maxDim: Int, crop: FloatArray?): android.graphics.Bitmap? {
+    val b = CapturesStore.decodeBitmap(file, maxDim) ?: return null
+    val rot = ((OcrSelectionStore.loadRotation(context, file.name)) % 360 + 360) % 360
+    val rotated = if (rot == 0) b else rotateBitmapTop(b, rot.toFloat())
+    return cropBitmap(rotated, crop)
+}
+
 fun rotateBitmapTop(src: android.graphics.Bitmap, degrees: Float): android.graphics.Bitmap {
     if (degrees % 360f == 0f) return src
     val m = android.graphics.Matrix().apply { postRotate(degrees) }
@@ -766,13 +799,16 @@ private fun groupCountText(group: CaptureGroup, subCount: Int, totalPages: Int =
 }
 
 @Composable
-private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, rounded: Boolean = true, showBadge: Boolean = true, subCount: Int = 0) {
+private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, rounded: Boolean = true, showBadge: Boolean = true, subCount: Int = 0,
+                       crops: Map<String, FloatArray> = emptyMap()) {
     val context = LocalContext.current
     val scansDir = remember { CapturesStore.scansDir(context) }
     val first = remember(group.pages, group.cover) { GroupsStore.effectiveCover(group, scansDir) }
         ?.let { File(scansDir, it).takeIf { f -> f.exists() } }
-    val bmp = remember(first?.absolutePath, group.pages) {
-        first?.let { f -> ThumbCache.load(context, f, 512) }?.asImageBitmap()
+    val crop = first?.let { crops[it.name] }
+    val cropKey = crop?.takeIf { it.size == 4 }?.joinToString(",") { "%.4f".format(it) } ?: ""
+    val bmp = remember(first?.absolutePath, group.pages, cropKey) {
+        first?.let { f -> ThumbCache.load(context, f, 512, crop = crop) }?.asImageBitmap()
     }
     Box(modifier
         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(if (rounded) 12.dp else 0.dp))
@@ -790,6 +826,12 @@ private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, round
             Icon(Icons.Default.Folder, contentDescription = "Groupe", tint = Color(0xFF00E5FF),
                 modifier = Modifier.align(Alignment.TopStart).padding(4.dp).size(18.dp)
                     .background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape).padding(2.dp))
+        }
+        if (showBadge && crop != null) {
+            CropBadge(
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+                    .background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape).padding(2.dp)
+            )
         }
         Text("${group.pages.size + subCount}", color = Color.White, style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
@@ -896,14 +938,15 @@ private fun GroupGridItem(group: CaptureGroup, selectionMode: Boolean, isChecked
                           onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
                           onNewSubgroup: () -> Unit, onEdit: () -> Unit,
                           onDragStart: (Rect?) -> Unit,
-                          dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1) {
+                          dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1,
+                          crops: Map<String, FloatArray> = emptyMap()) {
     Column(horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth().alpha(if (dragging) 0.35f else 1f)) {
         Box(Modifier.then(if (isActive || isChecked) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier)) {
             GroupThumb(group, Modifier.fillMaxWidth().aspectRatio(1f).tapOrLongPress(
             onTap = { if (selectionMode) onToggle() else onActivate() },
             onLongPress = onLongPress,
-            onDoubleTap = { if (!selectionMode) onEdit() }, clickLabel = "Ouvrir le groupe"), showBadge = !selectionMode, subCount = subCount)
+            onDoubleTap = { if (!selectionMode) onEdit() }, clickLabel = "Ouvrir le groupe"), showBadge = !selectionMode, subCount = subCount, crops = crops)
             if (selectionMode) {
                 Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.align(Alignment.TopStart).semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
             } else {
@@ -938,7 +981,8 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
                          onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
                          onNewSubgroup: () -> Unit, onEdit: () -> Unit,
                          onDragStart: (Rect?) -> Unit,
-                         dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1) {
+                         dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1,
+                         crops: Map<String, FloatArray> = emptyMap()) {
     Row(
         Modifier.fillMaxWidth().height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically
@@ -960,7 +1004,7 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
         if (selectionMode) {
             Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
         }
-        GroupThumb(group, Modifier.size(48.dp), showBadge = !selectionMode, subCount = subCount)
+        GroupThumb(group, Modifier.size(48.dp), showBadge = !selectionMode, subCount = subCount, crops = crops)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
@@ -989,7 +1033,8 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                             onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
                             onNewSubgroup: () -> Unit, onEdit: () -> Unit,
                             onDragStart: (Rect?) -> Unit,
-                            dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1) {
+                            dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1,
+                            crops: Map<String, FloatArray> = emptyMap()) {
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
         TreeGuides(depth)
         Card(
@@ -1003,7 +1048,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
     ) {
         Column {
             Box {
-                GroupThumb(group, Modifier.fillMaxWidth().height(140.dp), showBadge = !selectionMode, subCount = subCount)
+                GroupThumb(group, Modifier.fillMaxWidth().height(140.dp), showBadge = !selectionMode, subCount = subCount, crops = crops)
                 if (selectionMode) {
                     Checkbox(checked = isChecked, onCheckedChange = { onToggle() },
                         modifier = Modifier.align(Alignment.TopStart).padding(4.dp).semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
@@ -1086,14 +1131,26 @@ private class GroupEntry(val group: CaptureGroup, override val depth: Int = 0, v
 }
 
 
+/** Badge discret « recadrée » sur une vignette. */
+@Composable
+private fun CropBadge(modifier: Modifier = Modifier, sizeDp: Int = 16, tint: Color = Color(0xFF00E5FF)) {
+    Icon(
+        Icons.Default.Crop,
+        contentDescription = "Capture recadrée",
+        modifier = modifier.size(sizeDp.dp),
+        tint = tint
+    )
+}
+
 /** Vignette décodée en arrière-plan (cache disque + LRU mémoire). */
 @Composable
-private fun rememberThumb(context: Context, file: java.io.File, rotation: Int, maxDim: Int): androidx.compose.ui.graphics.ImageBitmap? {
+private fun rememberThumb(context: Context, file: java.io.File, rotation: Int, maxDim: Int, crop: FloatArray? = null): androidx.compose.ui.graphics.ImageBitmap? {
+    val cropKey = crop?.takeIf { it.size == 4 }?.joinToString(",") { "%.4f".format(it) } ?: ""
     val state = androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
-        initialValue = null, file.absolutePath, file.lastModified(), rotation, maxDim
+        initialValue = null, file.absolutePath, file.lastModified(), rotation, maxDim, cropKey
     ) {
         value = kotlinx.coroutines.withContext(Dispatchers.IO) {
-            ThumbCache.load(context, file, maxDim, rotation)?.asImageBitmap()
+            ThumbCache.load(context, file, maxDim, rotation, crop)?.asImageBitmap()
         }
     }
     return state.value
@@ -1469,8 +1526,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             memo.getOrPut(g.id) { g.pages.size + byParent[g.id].orEmpty().sumOf { total(it) } }
         groups.associate { it.id to total(it) }
     }
+    // Génération des métadonnées OCR (#rot/#crop) : incrémentée au retour de la fiche pour
+    // invalider rotationMap/cropMap même quand la liste de captures est structurellement égale.
+    var ocrGen by remember { mutableStateOf(0) }
     // Rotations lues en une seule passe (évite de relire le JSON par item)
-    val rotationMap = remember(captures) { OcrSelectionStore.loadAllRotations(context) }
+    val rotationMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllRotations(context) }
+    // Recadrages lus en une seule passe (clé = nom de fichier)
+    val cropMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllCrops(context) }
     var selected by remember { mutableStateOf<File?>(null) }
     var viewMode by remember { mutableStateOf(runCatching { ViewMode.valueOf(Settings.viewMode(context)) }.getOrDefault(ViewMode.GRID)) }
     val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "GRID"))
@@ -1739,10 +1801,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         CaptureDetail(file = current, onBack = {
             selected = null
             captures = CapturesStore.list(context)
+            refreshGroups()
+            ocrGen++
         }, onRenamed = { newFile ->
             GroupsStore.renamePageEverywhere(context, current.name, newFile.name)
             selected = newFile
             captures = CapturesStore.list(context)
+            ocrGen++
             refreshGroups()
         })
         return
@@ -2177,7 +2242,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
                                 .dropHighlight(dragOverGroupId == entry.group.id, radius = 14f)) {
-                            GroupGridItem(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id },
+                            GroupGridItem(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id }, crops = cropMap,
                                 isActive = entry.group.id == activeGroupId, onActivate = { toggleActiveGroup(entry.group) },
                                 onToggle = { toggleGroup(entry.group) },
                                 onOpen = { toggleExpand(entry.group.id) },
@@ -2198,7 +2263,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                         val file = (entry as CaptureEntry).file
                         val depth = entry.depth; val indented = depth > 0
-                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 512)
+                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 512, cropMap[file.name])
                         val isChecked = file.absolutePath in checked
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier
                             .fillMaxWidth()
@@ -2231,6 +2296,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(18.dp),
                                         tint = Color(0xFF00E5FF))
                                 }
+                                if (cropMap[file.name] != null) {
+                                    CropBadge(Modifier.align(Alignment.BottomStart).padding(3.dp))
+                                }
                                 if (selectionMode) DragHandleIcon({ b -> dragStarted(file, b) },
                                     Modifier.align(Alignment.BottomEnd).padding(3.dp))
                             }
@@ -2257,7 +2325,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
                                 .dropHighlight(dragOverGroupId == entry.group.id, radius = 12f)) {
-                            GroupListRow(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id },
+                            GroupListRow(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id }, crops = cropMap,
                                 isActive = entry.group.id == activeGroupId, onActivate = { toggleActiveGroup(entry.group) },
                                 onToggle = { toggleGroup(entry.group) },
                                 onOpen = { toggleExpand(entry.group.id) },
@@ -2278,7 +2346,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                         val file = (entry as CaptureEntry).file
                         val depth = entry.depth; val indented = depth > 0
-                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 512)
+                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 512, cropMap[file.name])
                         val isChecked = file.absolutePath in checked
                         Row(
                             Modifier.fillMaxWidth().height(IntrinsicSize.Min),
@@ -2313,6 +2381,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 Text(fmtDate(file), style = MaterialTheme.typography.bodyMedium)
                                 Text(fmtSize(file), style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (cropMap[file.name] != null) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CropBadge(sizeDp = 12)
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("recadrée", style = MaterialTheme.typography.labelSmall, color = Color(0xFF00E5FF), maxLines = 1)
+                                    }
+                                }
                             }
                             Spacer(Modifier.weight(1f))
                             if (selectionMode) DragHandleIcon({ b -> dragStarted(file, b) })
@@ -2339,7 +2414,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
                                 .dropHighlight(dragOverGroupId == entry.group.id, radius = 12f)) {
-                            GroupListRow(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id },
+                            GroupListRow(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id }, crops = cropMap,
                                 isActive = entry.group.id == activeGroupId, onActivate = { toggleActiveGroup(entry.group) },
                                 onToggle = { toggleGroup(entry.group) },
                                 onOpen = { toggleExpand(entry.group.id) },
@@ -2360,7 +2435,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                         val file = (entry as CaptureEntry).file
                         val depth = entry.depth
-                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 256)
+                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 256, cropMap[file.name])
                         val isChecked = file.absolutePath in checked
                         val sn = remember(file.name) { OcrSelectionStore.loadText(context, file.name)?.let { snOf(it) }.orEmpty() }
                         Row(
@@ -2393,6 +2468,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     Text("${fmtDate(file)} · ${fmtSize(file)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    if (cropMap[file.name] != null) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            CropBadge(sizeDp = 12)
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("recadrée", style = MaterialTheme.typography.labelSmall, color = Color(0xFF00E5FF), maxLines = 1)
+                                        }
+                                    }
                                     if (sn.isNotBlank()) {
                                         Text("SN $sn", style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary, maxLines = 1)
@@ -2424,7 +2506,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
                                 .dropHighlight(dragOverGroupId == entry.group.id, radius = 14f)) {
-                            GroupDetailCard(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id },
+                            GroupDetailCard(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id }, crops = cropMap,
                                 isActive = entry.group.id == activeGroupId, onActivate = { toggleActiveGroup(entry.group) },
                                 onToggle = { toggleGroup(entry.group) },
                                 onOpen = { toggleExpand(entry.group.id) },
@@ -2445,7 +2527,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                         val file = (entry as CaptureEntry).file
                         val depth = entry.depth; val indented = depth > 0
-                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 512)
+                        val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 512, cropMap[file.name])
                         val isChecked = file.absolutePath in checked
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
                             TreeGuides(depth)
@@ -2478,6 +2560,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     }
                                     if (selectionMode) DragHandleIcon({ b -> dragStarted(file, b) },
                                         Modifier.align(Alignment.BottomEnd).padding(6.dp))
+                                    if (cropMap[file.name] != null) {
+                                        CropBadge(Modifier.align(Alignment.BottomStart).padding(6.dp))
+                                    }
                                 }
                                 Row(
                                     Modifier.padding(12.dp),
@@ -2848,7 +2933,14 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     var showOriginal by remember(file.absolutePath) { mutableStateOf(false) }
     val hasOpt = remember(file.absolutePath) { CapturesStore.optFile(context, file).exists() }
     var bitmap by remember(file.absolutePath, OcrSelectionStore.loadRotation(context, file.name), showOriginal) { mutableStateOf(loadRotatedBitmap(context, file, forceOriginal = showOriginal)) }
-    val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
+    // Recadrage mémorisé (proportions sur l'image APRÈS rotation) et mode d'édition
+    var crop by remember(file.absolutePath) { mutableStateOf(OcrSelectionStore.loadCrop(context, file.name)) }
+    var cropMode by remember(file.absolutePath) { mutableStateOf(false) }
+    var cropDraft by remember(file.absolutePath) { mutableStateOf(Rect(0.1f, 0.1f, 0.9f, 0.9f)) }
+    var cropDragMode by remember { mutableStateOf(-1) }
+    // Image affichée = bitmap tourné recadré (plein cadre pendant l'édition du recadrage)
+    val viewBitmap = remember(bitmap, crop, cropMode) { bitmap?.let { cropBitmap(it, if (cropMode) null else crop) } }
+    val viewImage = remember(viewBitmap) { viewBitmap?.asImageBitmap() }
 
 
     var zones by remember { mutableStateOf<List<TextZone>>(emptyList()) }
@@ -3019,6 +3111,8 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                         zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
                         val cur = OcrSelectionStore.loadRotation(context, file.name)
                         OcrSelectionStore.saveRotation(context, file.name, cur + 180)
+                        OcrSelectionStore.rotateCrop(context, file.name, 180)
+                        crop = OcrSelectionStore.loadCrop(context, file.name)
                     }
                 }
 
@@ -3117,10 +3211,12 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
         }
 
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        val curBitmap = bitmap
-        if (curBitmap != null && imageBitmap != null) {
+        val curBitmap = viewBitmap
+        if (curBitmap != null && viewImage != null) {
             val bmpSafe = curBitmap
             val aspect = bmpSafe.width.toFloat() / bmpSafe.height.toFloat()
+            // Cadre du recadrage dans le repère du bitmap COMPLET : les zones OCR y sont exprimées
+            val cropFrame = cropRectOf(bitmap?.width ?: bmpSafe.width, bitmap?.height ?: bmpSafe.height, if (cropMode) null else crop)
             val maxH = 340.dp
             BoxWithConstraints(
                 Modifier.fillMaxWidth(),
@@ -3133,10 +3229,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             val layerZoom = zoom / layoutZoom
             val w = w0 * layoutZoom
             val h = w / aspect
-            Box(
-                Modifier
-                    .size(w, h)
-                    .onGloballyPositioned { viewSize = it.size }
+            val gestures = if (cropMode) Modifier else Modifier
                     .pointerInput(Unit) {
                         detectTransformGestures { _, panChange, zoomChange, _ ->
                             val nz = (zoom * zoomChange).coerceIn(1f, 8f)
@@ -3161,8 +3254,9 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                             val ly = (offset.y - cy - pan.y) / lz + cy
                             val sx = bmpSafe.width.toFloat() / viewSize.width
                             val sy = bmpSafe.height.toFloat() / viewSize.height
-                            val ix = lx * sx
-                            val iy = ly * sy
+                            // repère du bitmap complet = repère du bitmap affiché + origine du recadrage
+                            val ix = lx * sx + cropFrame.left
+                            val iy = ly * sy + cropFrame.top
                             val hit = shownZones().lastOrNull { z ->
                                 ix >= z.box.left && ix <= z.box.right && iy >= z.box.top && iy <= z.box.bottom
                             }
@@ -3172,6 +3266,11 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                             }
                         }
                     }
+            Box(
+                Modifier
+                    .size(w, h)
+                    .onGloballyPositioned { viewSize = it.size }
+                    .then(gestures)
             ) {
                 Box(
                     Modifier
@@ -3184,36 +3283,170 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                         )
                 ) {
                 Image(
-                    bitmap = imageBitmap,
+                    bitmap = viewImage,
                     contentDescription = file.name,
                     modifier = Modifier.fillMaxSize()
                 )
-                if (viewSize != IntSize.Zero) {
+                if (!cropMode && viewSize != IntSize.Zero) {
                     Canvas(Modifier.fillMaxSize()) {
                         val sx = size.width / bmpSafe.width
                         val sy = size.height / bmpSafe.height
                         shownZones().forEach { z ->
+                            // zone ramenée dans le repère de l'image recadrée ; hors cadre = non dessinée
+                            val l = (z.box.left - cropFrame.left) * sx
+                            val t = (z.box.top - cropFrame.top) * sy
+                            val r = (z.box.right - cropFrame.left) * sx
+                            val b = (z.box.bottom - cropFrame.top) * sy
+                            val vl = l.coerceAtLeast(0f); val vt = t.coerceAtLeast(0f)
+                            val vr = r.coerceAtMost(size.width); val vb = b.coerceAtMost(size.height)
+                            if (vr <= vl || vb <= vt) return@forEach
                             val sel = z.id in selectedIds
                             drawRect(
                                 color = if (sel) Color(0x66FFEB3B) else Color(0x33000000),
-                                topLeft = Offset(z.box.left * sx, z.box.top * sy),
-                                size = Size(z.box.width() * sx, z.box.height() * sy)
+                                topLeft = Offset(vl, vt),
+                                size = Size(vr - vl, vb - vt)
                             )
                             drawRect(
                                 color = if (sel) Color(0xFFFFEB3B) else Color(0xFF80DEEA),
-                                topLeft = Offset(z.box.left * sx, z.box.top * sy),
-                                size = Size(z.box.width() * sx, z.box.height() * sy),
+                                topLeft = Offset(vl, vt),
+                                size = Size(vr - vl, vb - vt),
                                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = if (sel) 5f else 2f)
                             )
                         }
                     }
                 }
                 }
+                // Éditeur de recadrage : voile hors sélection + rectangle + 4 poignées d'angle
+                if (cropMode) {
+                    Canvas(
+                        Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                val minS = 0.06f
+                                val th = 30.dp.toPx()
+                                fun grab(p: Offset): Int {
+                                    val c = cropDraft
+                                    val l = c.left * size.width; val t = c.top * size.height
+                                    val r = c.right * size.width; val b = c.bottom * size.height
+                                    return when {
+                                        p.x <= l + th && p.y <= t + th -> 1 // haut-gauche
+                                        p.x >= r - th && p.y <= t + th -> 2 // haut-droite
+                                        p.x <= l + th && p.y >= b - th -> 3 // bas-gauche
+                                        p.x >= r - th && p.y >= b - th -> 4 // bas-droite
+                                        p.x > l && p.x < r && p.y > t && p.y < b -> 0 // déplacement
+                                        else -> -1
+                                    }
+                                }
+                                detectDragGestures(
+                                    onDragStart = { pos -> cropDragMode = grab(pos) },
+                                    onDragEnd = { cropDragMode = -1 },
+                                    onDragCancel = { cropDragMode = -1 },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        if (cropDragMode < 0 || viewSize.width == 0 || viewSize.height == 0) return@detectDragGestures
+                                        val cur = cropDraft
+                                        val dx = amount.x / viewSize.width
+                                        val dy = amount.y / viewSize.height
+                                        var l = cur.left; var t = cur.top; var r = cur.right; var b = cur.bottom
+                                        when (cropDragMode) {
+                                            0 -> {
+                                                val nw = r - l; val nh = b - t
+                                                l = (l + dx).coerceIn(0f, 1f - nw); r = l + nw
+                                                t = (t + dy).coerceIn(0f, 1f - nh); b = t + nh
+                                            }
+                                            1 -> { l = (l + dx).coerceIn(0f, r - minS); t = (t + dy).coerceIn(0f, b - minS) }
+                                            2 -> { r = (r + dx).coerceIn(l + minS, 1f); t = (t + dy).coerceIn(0f, b - minS) }
+                                            3 -> { l = (l + dx).coerceIn(0f, r - minS); b = (b + dy).coerceIn(t + minS, 1f) }
+                                            4 -> { r = (r + dx).coerceIn(l + minS, 1f); b = (b + dy).coerceIn(t + minS, 1f) }
+                                        }
+                                        cropDraft = Rect(l, t, r, b)
+                                    }
+                                )
+                            }
+                    ) {
+                        val c = cropDraft
+                        val l = c.left * size.width; val t = c.top * size.height
+                        val r = c.right * size.width; val b = c.bottom * size.height
+                        val scrim = Color(0x99000000)
+                        drawRect(scrim, Offset(0f, 0f), Size(size.width, t))
+                        drawRect(scrim, Offset(0f, b), Size(size.width, size.height - b))
+                        drawRect(scrim, Offset(0f, t), Size(l, b - t))
+                        drawRect(scrim, Offset(r, t), Size(size.width - r, b - t))
+                        drawRect(Color.White, Offset(l, t), Size(r - l, b - t),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f))
+                        val hs = 18f
+                        for ((hx, hy) in listOf(l to t, r to t, l to b, r to b)) {
+                            drawRect(Color.White, Offset(hx - hs / 2f, hy - hs / 2f), Size(hs, hs))
+                        }
+                    }
+                }
             }
             }
         }
 
         // Barre d'icônes compacte sous l'image
+        if (cropMode) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(modifier = Modifier.size(48.dp), onClick = {
+                    val l = cropDraft.left.coerceIn(0f, 1f)
+                    val t = cropDraft.top.coerceIn(0f, 1f)
+                    val r = cropDraft.right.coerceIn(0f, 1f)
+                    val b = cropDraft.bottom.coerceIn(0f, 1f)
+                    OcrSelectionStore.saveCrop(context, file.name, floatArrayOf(l, t, r, b))
+                    crop = OcrSelectionStore.loadCrop(context, file.name)
+                    cropMode = false
+                    zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
+                    AppToast.post("Recadrage appliqué")
+                }) { Icon(Icons.Default.Check, contentDescription = "Valider le recadrage", tint = Color(0xFF00E5FF)) }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { cropMode = false }) {
+                    Icon(Icons.Default.Close, contentDescription = "Annuler le recadrage", tint = Color(0xFFE6F7FF))
+                }
+                OutlinedButton(
+                    onClick = {
+                        OcrSelectionStore.saveCrop(context, file.name, null)
+                        crop = null
+                        cropDraft = Rect(0.1f, 0.1f, 0.9f, 0.9f)
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) { Text("Réinitialiser", style = MaterialTheme.typography.labelMedium) }
+                OutlinedButton(
+                    onClick = {
+                        val src = bitmap
+                        if (src == null) { AppToast.post("Image indisponible"); return@OutlinedButton }
+                        val l = cropDraft.left.coerceIn(0f, 1f); val t = cropDraft.top.coerceIn(0f, 1f)
+                        val r = cropDraft.right.coerceIn(0f, 1f); val b = cropDraft.bottom.coerceIn(0f, 1f)
+                        if (r - l < 0.02f || b - t < 0.02f) { AppToast.post("Zone trop petite"); return@OutlinedButton }
+                        val cropped = cropBitmap(src, floatArrayOf(l, t, r, b))
+                        val target = CapturesStore.newCaptureFile(context)
+                        val ok = runCatching {
+                            java.io.FileOutputStream(target).use { out ->
+                                cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out)
+                            }
+                        }.isSuccess
+                        if (ok) {
+                            // Une page n'appartient qu'à un seul groupe : on prend le groupe source, sinon le groupe actif.
+                            val all = GroupsStore.list(context)
+                            val srcGroup = all.firstOrNull { file.name in it.pages }
+                            val destGroup = srcGroup ?: all.firstOrNull { it.id == GroupsStore.activeGroupId(context) }
+                            if (destGroup != null) GroupsStore.addPage(context, destGroup.id, target.name)
+                            AppToast.post(
+                                if (destGroup != null) "Nouvelle capture ajoutée à « ${destGroup.name} »"
+                                else "Nouvelle capture créée (aucun groupe)"
+                            )
+                            cropMode = false
+                        } else {
+                            runCatching { target.delete() }
+                            AppToast.post("Échec de la création")
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) { Text("Nouvelle capture", style = MaterialTheme.typography.labelMedium) }
+            }
+        } else {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -3236,9 +3469,19 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 Icon(Icons.Default.QrCode, contentDescription = "Zone QR visible", tint = tint(showQrZone))
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = {
+                cropDraft = crop?.let { Rect(it[0], it[1], it[2], it[3]) } ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
+                zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
+                cropMode = true
+            }) {
+                Icon(Icons.Default.Crop, contentDescription = "Rogner la capture", tint = tint(crop != null))
+            }
+            IconButton(modifier = Modifier.size(48.dp), onClick = {
                 val b = bitmap ?: return@IconButton
                 val rot = (OcrSelectionStore.loadRotation(context, file.name) + 90) % 360
                 OcrSelectionStore.saveRotation(context, file.name, rot)
+                // le recadrage mémorisé suit la rotation (même repère que l'affichage)
+                OcrSelectionStore.rotateCrop(context, file.name, 90)
+                crop = OcrSelectionStore.loadCrop(context, file.name)
                 bitmap = rotateBitmapTop(b, 90f)
                 ppResults = emptyMap()
                 zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
@@ -3246,6 +3489,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             }) {
                 Icon(Icons.Default.RotateRight, contentDescription = "Pivoter de 90°", tint = Color(0xFFE6F7FF))
             }
+        }
         }
 
         if (blurry) {

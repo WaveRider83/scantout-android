@@ -303,6 +303,8 @@ object ExportOneDrive {
 
         val thumbW = 150f; val thumbH = 110f; val gap = 14f; val capH = 12f
         val cols = ((pageW - 2 * margin + gap) / (thumbW + gap)).toInt().coerceAtLeast(1)
+        // recadrages mémorisés (proportions sur l'image après rotation), lus une seule fois
+        val crops = OcrSelectionStore.loadAllCrops(context)
 
         for (g in groups) {
             // en-tête de groupe
@@ -330,7 +332,7 @@ object ExportOneDrive {
             for (file in g.captures) {
                 if (col == 0) { ensure(thumbH + capH + 14f); rowTop = y }
                 val x = margin + col * (thumbW + gap)
-                val bmp = CapturesStore.decodeBitmap(file, 400)
+                val bmp = loadPdfBitmap(context, file, 400, crops[file.name])
                 if (bmp != null) {
                     val scale = minOf(thumbW / bmp.width, thumbH / bmp.height)
                     val w = bmp.width * scale; val h = bmp.height * scale
