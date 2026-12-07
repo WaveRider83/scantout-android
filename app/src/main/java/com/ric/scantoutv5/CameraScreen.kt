@@ -390,6 +390,25 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
     // Post-traitement commun (capture simple et rafale) : recadrage, compression, analyse, groupe, historique.
     fun processCaptured(out: File) {
+        // Assignation au groupe actif AVANT tout traitement lourd (recadrage, compression, OCR) :
+        // ces étapes ne doivent pas pouvoir faire perdre le classement de la capture.
+        run {
+            val gid = GroupsStore.activeGroupId(context)
+            if (gid != activeGroupId) activeGroupId = gid
+            if (gid == null) {
+                android.util.Log.w("ScantoutCam", "capture ${out.name} : aucun groupe actif -> non classee")
+                ContextCompat.getMainExecutor(context).execute {
+                    AppToast.post("Capture hors groupe (aucun groupe actif)")
+                }
+            } else {
+                GroupsStore.addPage(context, gid, out.name)
+                ContextCompat.getMainExecutor(context).execute {
+                    groups = GroupsStore.list(context)
+                    val gname = groups.firstOrNull { it.id == gid }?.name ?: "groupe"
+                    AppToast.post("Ajoutée à « $gname »")
+                }
+            }
+        }
         val pv = previewHolder.view
         // Le recadrage ne doit jamais empêcher l'assignation au groupe actif
         if (pv != null) runCatching { cropToPreviewView(out, pv.width, pv.height) }
@@ -414,21 +433,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     }
                 }
                 } finally { BackgroundWork.end("ocr", System.currentTimeMillis() - t0) }
-            }
-        }
-        var gid = GroupsStore.activeGroupId(context)
-        if (gid != activeGroupId) activeGroupId = gid
-        if (gid == null) android.util.Log.w("ScantoutCam", "capture ${out.name} : aucun groupe actif -> non classée")
-        if (gid != null) {
-            GroupsStore.addPage(context, gid, out.name)
-            ContextCompat.getMainExecutor(context).execute {
-                groups = GroupsStore.list(context)
-                val gname = groups.firstOrNull { it.id == gid }?.name ?: "groupe"
-                AppToast.post("Ajoutée à « $gname »")
-            }
-        } else {
-            ContextCompat.getMainExecutor(context).execute {
-                AppToast.post("Capture hors groupe (aucun groupe actif)")
             }
         }
         lastCaptured = out
