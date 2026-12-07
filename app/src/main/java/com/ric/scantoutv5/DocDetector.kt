@@ -74,7 +74,7 @@ data class LineAnchorFrame(
  */
 class DocAnalyzer(
     private val onFrame: (DocFrame?) -> Unit,
-    private val onLine: (LineAnchorFrame?) -> Unit = {}
+    private val onLine: (List<LineAnchorFrame>) -> Unit = {}
 ) : ImageAnalysis.Analyzer, AutoCloseable {
 
     @Volatile
@@ -164,12 +164,14 @@ class DocAnalyzer(
     // --- Trait ancré (double tap sur un long bord, HoughLinesP) : UN SEUL trait, suivi LK ---
     @Volatile private var pendingLineClear = false
     /** Trait ancré actif. Repère CAPTEUR : 2 points INTÉRIEURS (25 % et 75 % du segment ancré). */
-    private var lineActive = false
-    private var lineT0 = Pt(0f, 0f)
-    private var lineT1 = Pt(0f, 0f)
-    private var linePrev: Mat? = null
-    private var lineLost = 0
-    private var lineReanchorTick = 0L
+    /** Trait ancré (multi-trait) : chaque ancre suit ses 2 points intérieurs (25/75 %). */
+    private class LineAnchor(var a: Pt, var b: Pt) {
+        var prev: Mat? = null
+        var lost = 0
+        var reanchorTick = 0L
+    }
+    private val lineAnchors = ArrayList<LineAnchor>()
+    private val MAX_LINE_ANCHORS = 4
     private var lineWasEmitted = false
     /** Palier d'élargissement de la bande de recherche autour du trait (>= size ⇒ pleine image). */
     private var bandStep = 0
@@ -218,17 +220,25 @@ class DocAnalyzer(
             val rotationDeg = image.imageInfo.rotationDegrees
             val srcW = src.cols()
             val srcH = src.rows()
-            // Trait ancré : libération explicite demandée (double tap sur le trait).
+            // Trait(s) ancré(s) : libération explicite demandée (changement de mode…).
             if (pendingLineClear) {
                 pendingLineClear = false
-                val was = lineActive
-                clearLineAnchor()
-                if (was) AppToast.post("Trait détaché — retour à la détection auto")
+                if (lineAnchors.isNotEmpty()) {
+                    clearLineAnchors()
+                    AppToast.post("Traits détachés")
+                }
             }
             // Mode coins manuels prioritaire : suivi LK, court-circuite la détection auto.
             if (handleManual(now, rotationDeg, srcW, srcH, src)) return
             // Trait ancré : suivi LK des 2 points intérieurs (25 % / 75 % du segment).
-            if (lineActive) trackAnchorLine(src)
+            if (lineAnchors.isNotEmpty()) for (anchor in lineAnchors) trackAnchorLine(src, anchor)
+            // Balayage des traits perdus après le suivi (évite la modif pendant l'itération).
+            val dead = lineAnchors.filter { it.lost > LINE_LOST_FRAMES }
+            if (dead.isNotEmpty()) {
+                dead.forEach { it.prev?.release() }
+                lineAnchors.removeAll(dead.toSet())
+                AppToast.post(if (lineAnchors.isEmpty()) "Trait perdu — retour à la détection auto" else "Un trait perdu — ${lineAnchors.size} restant(s)")
+            }
             // Suivi LK en VERROUILLÉ : on saute la détection complète (CLAHE + bilateral + Canny +
             // seuillages) 2 frames sur 3 et on suit les 4 coins au flux optique ; une frame sur
             // [LK_REDETECT_EVERY] relance la détection pour recaler. Un tap/double tap en attente
@@ -246,8 +256,11 @@ class DocAnalyzer(
                 }
             } else emptyList()
             // Re-ancrage périodique du trait sur une détection fraîche (anti-dérive du suivi LK).
-            if (lineActive && tracked == null && ++lineReanchorTick % LINE_REANCHOR_EVERY == 0L) {
-                reanchorLine()
+            if (lineAnchors.isNotEmpty() && tracked == null) {
+                for (anchor in lineAnchors) {
+                    anchor.reanchorTick++
+                    if (anchor.reanchorTick % LINE_REANCHOR_EVERY == 0L) reanchorLine(anchor)
+                }
             }
 
             // Sélection auto d'objet (double tap) : ancre le plus GRAND candidat sous le doigt (la
@@ -259,23 +272,49 @@ class DocAnalyzer(
                 val p = DocGeometry.unmapFromView(Pt(req[0], req[1]), uprightW, uprightH, req[2], req[3])
                 var hit: List<Pt>? = null          // repère CAPTEUR (celui de manualPts)
                 var source = "none"
-                // a) PRIORITÉ TRAIT (choix Ric) : un long trait droit sous le doigt prime sur
-                // n'importe quel quad (souvent approximatif). Sinon, quad comme avant.
-                val lineFirst = if (p != null) pickLineUnder(p, rotationDeg, srcW, srcH) else null
-                if (lineFirst != null) {
-                    manualPts.clear(); manualLost = IntArray(4); manualLockedAt = 0L
-                    manualPrev?.release(); manualPrev = null
-                    anchorLine(lineFirst)
-                    lastCands = emptyList()
-                    AppToast.post("Trait ancré — double tap pour détacher")
-                    return@let
-                }
+                var tapHandled = false
+                // a) Tap sur un trait DÉJÀ ancré → on détache CE trait (toggle).
+                //    Sinon un long trait droit sous le doigt est ancré (prioritaire sur le quad, choix Ric).
                 if (p != null) {
-                    // b) parmi les quads DÉJÀ détectés : le plus GRAND qui contient le doigt (la
+                    val pRaw = DocGeometry.unrotateToRaw(p, rotationDeg, srcW, srcH)
+                    val segRadius = kotlin.math.hypot(srcW.toDouble(), srcH.toDouble()).toFloat() * LINE_HIT_RADIUS_RATIO
+                    var hitIdx = -1
+                    var bestD = segRadius
+                    for (i in lineAnchors.indices) {
+                        val d = distPointToSegment(pRaw, lineAnchors[i].a, lineAnchors[i].b)
+                        if (d < bestD) { bestD = d; hitIdx = i }
+                    }
+                    if (hitIdx >= 0) {
+                        val removed = lineAnchors.removeAt(hitIdx)
+                        removed.prev?.release()
+                        AppToast.post("Trait détaché (${lineAnchors.size}/$MAX_LINE_ANCHORS)")
+                        tapHandled = true
+                    } else {
+                        val lineFirst = pickLineUnder(p, rotationDeg, srcW, srcH)
+                        if (lineFirst != null) {
+                            if (lineAnchors.size >= MAX_LINE_ANCHORS) {
+                                AppToast.post("$MAX_LINE_ANCHORS traits max — double tap sur un trait pour le détacher")
+                            } else {
+                                manualPts.clear(); manualLost = IntArray(4); manualLockedAt = 0L
+                                manualPrev?.release(); manualPrev = null
+                                val a = lineFirst[0]; val b = lineFirst[1]
+                                lineAnchors.add(LineAnchor(
+                                    Pt(a.x + (b.x - a.x) * 0.25f, a.y + (b.y - a.y) * 0.25f),
+                                    Pt(a.x + (b.x - a.x) * 0.75f, a.y + (b.y - a.y) * 0.75f)
+                                ))
+                                bandStep = 0
+                                AppToast.post("Trait ancré (${lineAnchors.size}/$MAX_LINE_ANCHORS)")
+                            }
+                            tapHandled = true
+                        }
+                    }
+                }
+                if (!tapHandled && p != null) {
+                    // Parmi les quads DÉJÀ détectés : le plus GRAND qui contient le doigt (la
                     // page) — le plus petit accrochait un rectangle interne (étiquette, texte).
                     hit = DocGeometry.pickBestAt(p, lastCands) { it.second }?.first
                     if (hit != null) source = "cands" else {
-                        // c) sinon re-détection locale autour du doigt, sur la trame brute.
+                        // re-détection locale autour du doigt, sur la trame brute.
                         val pRaw = DocGeometry.unrotateToRaw(p, rotationDeg, srcW, srcH)
                         hit = detectQuadNear(src, pRaw)
                         if (hit != null) source = "roi"
@@ -304,19 +343,11 @@ class DocAnalyzer(
                     for (q in hit) manualPts.add(Pt(q.x, q.y))
                     manualLost = IntArray(4); manualLockedAt = 0L
                     manualPrev?.release(); manualPrev = null
-                    // Les deux ancres sont exclusives : la plus récente gagne.
-                    clearLineAnchor()
+                    // Ancre quad exclusive avec les traits : on efface les traits.
+                    clearLineAnchors()
                     AppToast.post("Contour ancré automatiquement — double tap pour effacer")
-                } else {
-                    // Pas de quad sous le doigt : un LONG TRAIT rectiligne ? (bord franc sur fond
-                    // sombre) → ancrage sur le trait (recherche/redressement du cadre).
-                    val lineRaw = if (p != null) pickLineUnder(p, rotationDeg, srcW, srcH) else null
-                    if (lineRaw != null) {
-                        anchorLine(lineRaw)
-                        AppToast.post("Trait ancré — double tap pour détacher")
-                    } else {
-                        AppToast.post("Aucun contour trouvé ici")
-                    }
+                } else if (!tapHandled) {
+                    AppToast.post("Aucun contour trouvé ici")
                 }
             }
 
@@ -333,20 +364,17 @@ class DocAnalyzer(
             // Trait ancré : la recherche se resserre sur une bande autour du trait, élargie
             // progressivement (paliers BAND_RATIOS) jusqu'à couvrir toute l'image si rien n'y est
             // trouvé. Sans trait ancré : comportement d'origine inchangé.
-            val lineCenter = if (lineActive) Pt((lineT0.x + lineT1.x) / 2f, (lineT0.y + lineT1.y) / 2f) else null
-            val searchCands: List<Pair<List<Pt>, Double>> = if (!lineActive) candidates else {
-                val inside = if (bandStep < BAND_RATIOS.size) {
-                    val bandW = BAND_RATIOS[bandStep] * diag
-                    candidates.filter { c ->
-                        c.first.any { DocGeometry.distanceToLine(it, lineT0, lineT1) <= bandW }
-                    }
-                } else candidates   // dernier palier : plus aucun filtrage (pleine image)
+            val searchCands: List<Pair<List<Pt>, Double>> = if (lineAnchors.isEmpty()) candidates else {
+                val bandW = if (bandStep < BAND_RATIOS.size) BAND_RATIOS[bandStep] * diag else Float.MAX_VALUE
+                val inside = candidates.filter { c ->
+                    c.first.any { pt -> lineAnchors.any { a -> DocGeometry.distanceToLine(pt, a.a, a.b) <= bandW } }
+                }
                 bandStep = when {
                     inside.isEmpty() && bandStep < BAND_RATIOS.size -> bandStep + 1
                     inside.isNotEmpty() && bandStep > 0 -> bandStep - 1
                     else -> bandStep
                 }
-                if (bandStep >= BAND_RATIOS.size) candidates else inside
+                if (bandStep >= BAND_RATIOS.size) candidates else inside   // dernier palier : pleine image
             }
             val ref = lastQuad
             // VERROUILLÉ : un candidat n'est accepté que s'il reste près du quad suivi (< 0.35 diag) ;
@@ -354,12 +382,19 @@ class DocAnalyzer(
             val pool = if (lockState == DocLockState.LOCKED && ref != null) {
                 searchCands.filter { meanVertexDist(ref, alignCyclic(ref, it.first)) < diag * LOCK_RADIUS_RATIO }
             } else searchCands
+            val lineCenter = if (lineAnchors.isEmpty()) null else Pt(
+                (lineAnchors.sumOf { (it.a.x + it.b.x).toDouble() } / (2.0 * lineAnchors.size)).toFloat(),
+                (lineAnchors.sumOf { (it.a.y + it.b.y).toDouble() } / (2.0 * lineAnchors.size)).toFloat()
+            )
             val closedRaw = tracked ?: stabilize(pool, rotationDeg, now, srcW, srcH, lineCenter)
             // Trait ancré ET quasi horizontal/vertical : il sert d'axe au cadre — arête la plus
             // proche rendue parallèle au trait puis posée dessus (rotation + translation, forme
             // préservée). Trait diagonal : simple repère visuel, aucun redressement.
-            val snapped = if (closedRaw != null && lineActive && DocGeometry.isAxisLine(lineT0, lineT1)) {
-                DocGeometry.snapQuadToLine(closedRaw, lineT0, lineT1, LINE_SNAP_MAX_ANGLE_DEG, LINE_SNAP_MAX_SHIFT_RATIO * diag)
+            val axisAnchor = lineAnchors.firstOrNull { DocGeometry.isAxisLine(it.a, it.b) }
+            val axisT0 = axisAnchor?.a
+            val axisT1 = axisAnchor?.b
+            val snapped = if (closedRaw != null && axisT0 != null && axisT1 != null) {
+                DocGeometry.snapQuadToLine(closedRaw, axisT0, axisT1, LINE_SNAP_MAX_ANGLE_DEG, LINE_SNAP_MAX_SHIFT_RATIO * diag)
             } else null
             val closedQuad = snapped ?: closedRaw
             if (tracked != null) { lastQuad = tracked; lastQuadAt = now }
@@ -369,8 +404,8 @@ class DocAnalyzer(
             // Trait ancré + axe fiable : l'approximé est lui aussi redressé/posé sur le trait (le
             // cadre « s'accroche » visuellement même quand aucun quad fermé n'existe).
             val approxRaw = approxQuad
-            val approx = if (approxRaw != null && lineActive && DocGeometry.isAxisLine(lineT0, lineT1)) {
-                DocGeometry.snapQuadToLine(approxRaw, lineT0, lineT1, LINE_SNAP_MAX_ANGLE_DEG, LINE_SNAP_MAX_SHIFT_RATIO * diag) ?: approxRaw
+            val approx = if (approxRaw != null && axisT0 != null && axisT1 != null) {
+                DocGeometry.snapQuadToLine(approxRaw, axisT0, axisT1, LINE_SNAP_MAX_ANGLE_DEG, LINE_SNAP_MAX_SHIFT_RATIO * diag) ?: approxRaw
             } else approxRaw
             // Verroué : si aucun quad fermé n'est trouvé (flou de mouvement…), on suit le quad
             // approximé comme « prothèse » d'affichage — ni capture ni haptique (useApprox), mais le verrou ne décroche pas.
@@ -416,10 +451,10 @@ class DocAnalyzer(
 
             // Overlay du trait ancré (repère écran, découpé au cadre image) : il reste visible tant
             // qu'il est suivi, même sans quad détecté.
-            if (lineActive) emitLine(rotationDeg, srcW, srcH)
+            if (lineAnchors.isNotEmpty()) emitLines(rotationDeg, srcW, srcH)
             else if (lineWasEmitted) {
                 lineWasEmitted = false
-                postLine(null)
+                postLine(emptyList())
             }
 
             // Trame de référence du suivi LK : clonée seulement quand un verrou est en cours
@@ -656,11 +691,21 @@ class DocAnalyzer(
     // Ancrage sur trait rectiligne (double tap quand aucun quad n'est détectable)
     // -------------------------------------------------------------------------------------
 
-    /** Extrémités PLEINES du trait, reconstruites depuis les 2 points intérieurs suivis (25 %/75 %). */
-    private fun lineEnds(): Pair<Pt, Pt> {
-        val dx = lineT1.x - lineT0.x
-        val dy = lineT1.y - lineT0.y
-        return Pt(lineT0.x - dx * 0.5f, lineT0.y - dy * 0.5f) to Pt(lineT1.x + dx * 0.5f, lineT1.y + dy * 0.5f)
+    /** Extrémités PLEINES d'un trait, reconstruites depuis ses 2 points intérieurs suivis (25 %/75 %). */
+    private fun lineEnds(a: Pt, b: Pt): Pair<Pt, Pt> {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        return Pt(a.x - dx * 0.5f, a.y - dy * 0.5f) to Pt(b.x + dx * 0.5f, b.y + dy * 0.5f)
+    }
+
+    /** Distance point→segment (repère capteur brut). */
+    private fun distPointToSegment(p: Pt, a: Pt, b: Pt): Float {
+        val abx = b.x - a.x; val aby = b.y - a.y
+        val len2 = abx * abx + aby * aby
+        val t = if (len2 > 1e-6f) ((p.x - a.x) * abx + (p.y - a.y) * aby) / len2 else 0f
+        val tc = t.coerceIn(0f, 1f)
+        val dx = p.x - (a.x + tc * abx); val dy = p.y - (a.y + tc * aby)
+        return kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
     }
 
     /**
@@ -717,30 +762,15 @@ class DocAnalyzer(
     }
 
     /** Ancre UN SEUL trait (repère capteur) : points intérieurs 25 % / 75 %, suivis au flux optique. */
-    private fun anchorLine(raw: List<Pt>) {
-        if (raw.size < 2) return
-        val a = raw[0]
-        val b = raw[1]
-        lineT0 = Pt(a.x + (b.x - a.x) * 0.25f, a.y + (b.y - a.y) * 0.25f)
-        lineT1 = Pt(a.x + (b.x - a.x) * 0.75f, a.y + (b.y - a.y) * 0.75f)
-        lineActive = true
-        lineLost = 0
-        lineReanchorTick = 0
-        bandStep = 0
-        centerStep = 0
-        linePrev?.release()
-        linePrev = null
-    }
-
-    /** Suivi LK des 2 points intérieurs du trait ; abandon propre après perte prolongée ([LINE_LOST_FRAMES]). */
-    private fun trackAnchorLine(src: Mat) {
-        val prev = linePrev
+    /** Suivi LK des 2 points intérieurs d'un trait ; perte prolongée → marqué perdu, balayé par l'appelant. */
+    private fun trackAnchorLine(src: Mat, anchor: LineAnchor) {
+        val prev = anchor.prev
         if (prev != null && prev.cols() == src.cols() && prev.rows() == src.rows()) {
             var lost = false
             try {
                 val from = org.opencv.core.MatOfPoint2f(
-                    org.opencv.core.Point(lineT0.x.toDouble(), lineT0.y.toDouble()),
-                    org.opencv.core.Point(lineT1.x.toDouble(), lineT1.y.toDouble())
+                    org.opencv.core.Point(anchor.a.x.toDouble(), anchor.a.y.toDouble()),
+                    org.opencv.core.Point(anchor.b.x.toDouble(), anchor.b.y.toDouble())
                 )
                 val to = org.opencv.core.MatOfPoint2f()
                 val status = org.opencv.core.MatOfByte()
@@ -749,31 +779,27 @@ class DocAnalyzer(
                 val pts = to.toArray()
                 val st = status.toArray()
                 if (pts.size >= 2 && st.size >= 2 && st[0].toInt() == 1 && st[1].toInt() == 1) {
-                    lineT0 = Pt(pts[0].x.toFloat(), pts[0].y.toFloat())
-                    lineT1 = Pt(pts[1].x.toFloat(), pts[1].y.toFloat())
+                    anchor.a = Pt(pts[0].x.toFloat(), pts[0].y.toFloat())
+                    anchor.b = Pt(pts[1].x.toFloat(), pts[1].y.toFloat())
                 } else lost = true
                 from.release(); to.release(); status.release(); err.release()
             } catch (t: Throwable) {
                 Log.w(TAG, "LK trait : ${t.message}")
                 lost = true
             }
-            lineLost = if (lost) lineLost + 1 else 0
+            anchor.lost = if (lost) anchor.lost + 1 else 0
         }
-        linePrev?.release()
-        linePrev = src.clone()
-        if (lineLost > LINE_LOST_FRAMES) {
-            clearLineAnchor()
-            AppToast.post("Trait perdu — retour à la détection auto")
-        }
+        anchor.prev?.release()
+        anchor.prev = src.clone()
     }
 
     /**
      * Re-ancrage périodique sur une détection FRAÎCHE : recale le trait sur un segment HoughLinesP
      * quasi parallèle et proche (anti-dérive LK), mélange 50/50 pour éviter tout saut.
      */
-    private fun reanchorLine() {
+    private fun reanchorLine(anchor: LineAnchor) {
         val e = edges ?: return
-        val (cur0, cur1) = lineEnds()
+        val (cur0, cur1) = lineEnds(anchor.a, anchor.b)
         val curDx = cur1.x - cur0.x
         val curDy = cur1.y - cur0.y
         val curLen = kotlin.math.hypot(curDx, curDy)
@@ -811,15 +837,15 @@ class DocAnalyzer(
             if (best != null) {
                 val a = best[0]
                 val b = best[1]
-                lineT0 = Pt(
-                    lineT0.x * 0.5f + (a.x + (b.x - a.x) * 0.25f) * 0.5f,
-                    lineT0.y * 0.5f + (a.y + (b.y - a.y) * 0.25f) * 0.5f
+                anchor.a = Pt(
+                    anchor.a.x * 0.5f + (a.x + (b.x - a.x) * 0.25f) * 0.5f,
+                    anchor.a.y * 0.5f + (a.y + (b.y - a.y) * 0.25f) * 0.5f
                 )
-                lineT1 = Pt(
-                    lineT1.x * 0.5f + (a.x + (b.x - a.x) * 0.75f) * 0.5f,
-                    lineT1.y * 0.5f + (a.y + (b.y - a.y) * 0.75f) * 0.5f
+                anchor.b = Pt(
+                    anchor.b.x * 0.5f + (a.x + (b.x - a.x) * 0.75f) * 0.5f,
+                    anchor.b.y * 0.5f + (a.y + (b.y - a.y) * 0.75f) * 0.5f
                 )
-                lineLost = 0
+                anchor.lost = 0
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Re-ancrage trait : ${t.message}")
@@ -828,42 +854,41 @@ class DocAnalyzer(
         }
     }
 
-    /** Détache le trait et repasse en détection auto (idempotent). */
-    private fun clearLineAnchor() {
-        if (!lineActive) return
-        lineActive = false
-        lineT0 = Pt(0f, 0f)
-        lineT1 = Pt(0f, 0f)
-        lineLost = 0
+    /** Détache TOUS les traits et repasse en détection auto (idempotent). */
+    private fun clearLineAnchors() {
+        if (lineAnchors.isEmpty()) return
+        for (a in lineAnchors) a.prev?.release()
+        lineAnchors.clear()
         bandStep = 0
         centerStep = 0
-        linePrev?.release()
-        linePrev = null
         if (lineWasEmitted) {
             lineWasEmitted = false
-            postLine(null)
+            postLine(emptyList())
         }
     }
 
-    /** Publie le trait ancré en repère ÉCRAN (découpé au cadre image) pour l'overlay. */
-    private fun emitLine(rotationDeg: Int, srcW: Int, srcH: Int) {
-        val (a, b) = lineEnds()
-        val clipped = DocGeometry.clipSegmentToRect(a, b, srcW, srcH)
-        if (clipped == null) {
-            // Trait entièrement hors champ : l'overlay ne doit pas rester figé sur une position périmée.
+    /** Publie les traits ancrés en repère ÉCRAN (découpés au cadre image) pour l'overlay. */
+    private fun emitLines(rotationDeg: Int, srcW: Int, srcH: Int) {
+        val frames = ArrayList<LineAnchorFrame>(lineAnchors.size)
+        for (anchor in lineAnchors) {
+            val (full0, full1) = lineEnds(anchor.a, anchor.b)
+            val clipped = DocGeometry.clipSegmentToRect(full0, full1, srcW, srcH) ?: continue
+            val (ends, dims) = DocGeometry.rotateToUpright(listOf(clipped.first, clipped.second), rotationDeg, srcW, srcH)
+            frames.add(LineAnchorFrame(ends[0], ends[1], dims.first, dims.second, DocGeometry.isAxisLine(ends[0], ends[1])))
+        }
+        if (frames.isEmpty()) {
             if (lineWasEmitted) {
                 lineWasEmitted = false
-                postLine(null)
+                postLine(emptyList())
             }
             return
         }
-        val (ends, dims) = DocGeometry.rotateToUpright(listOf(clipped.first, clipped.second), rotationDeg, srcW, srcH)
         lineWasEmitted = true
-        postLine(LineAnchorFrame(ends[0], ends[1], dims.first, dims.second, DocGeometry.isAxisLine(ends[0], ends[1])))
+        postLine(frames)
     }
 
-    private fun postLine(frame: LineAnchorFrame?) {
-        main.post { if (!closed) onLine(frame) }
+    private fun postLine(frames: List<LineAnchorFrame>) {
+        main.post { if (!closed) onLine(frames) }
     }
 
     private fun alignCyclic(prev: List<Pt>, cand: List<Pt>): List<Pt> {
@@ -1435,7 +1460,8 @@ class DocAnalyzer(
         gray?.release(); blurred?.release(); edges?.release(); enhanced?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release(); lap?.release()
         gray = null; blurred = null; edges = null; enhanced = null; hierarchy = null; kernel = null; adaptive = null; lap = null
         manualPrev?.release(); manualPrev = null
-        linePrev?.release(); linePrev = null
+        for (a in lineAnchors) a.prev?.release()
+        lineAnchors.clear()
         lkPrev?.release(); lkPrev = null
         rowBuf = null
         clahe?.collectGarbage()
