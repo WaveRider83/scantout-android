@@ -313,56 +313,6 @@ class DocDetectGeometryTest {
         )
     }
 
-    // --- Ellipses ---------------------------------------------------------------------------
-
-    @Test
-    fun ellipseExtremes_et_retour() {
-        val e = EllipseDetection(cx = 320f, cy = 180f, rx = 120f, ry = 60f, angleDeg = 30f)
-        val pts = DocGeometry.ellipseExtremePoints(e)
-        assertEquals(4, pts.size)
-        val back = DocGeometry.ellipseFromExtremePoints(pts[0], pts[1], pts[2], pts[3])
-        assertNotNull(back)
-        assertEquals(e.cx, back!!.cx, 0.01f)
-        assertEquals(e.cy, back.cy, 0.01f)
-        assertEquals(e.rx, back.rx, 0.01f)
-        assertEquals(e.ry, back.ry, 0.01f)
-        assertEquals(e.angleDeg, back.angleDeg, 0.01f)
-        // les points extrêmes sont bien sur l'ellipse (distance normalisée = 1)
-        for (p in pts) {
-            val dx = p.x - e.cx
-            val dy = p.y - e.cy
-            val a = Math.toRadians(e.angleDeg.toDouble())
-            val u = dx * Math.cos(a) + dy * Math.sin(a)
-            val v = -dx * Math.sin(a) + dy * Math.cos(a)
-            val d = (u / e.rx) * (u / e.rx) + (v / e.ry) * (v / e.ry)
-            assertEquals(1.0f, d.toFloat(), 0.01f)
-        }
-    }
-
-    /**
-     * Non-régression : l'ellipse émise est en repère CAPTEUR ; le passage en repère écran doit
-     * rotationner ses 4 points extrêmes comme ceux d'un quad (sinon ellipse décalée à 90°/270°).
-     */
-    @Test
-    fun ellipseExtremes_tourneParRotateToUpright() {
-        val e = EllipseDetection(cx = 320f, cy = 180f, rx = 120f, ry = 60f, angleDeg = 30f)
-        val (rotated, dims) = DocGeometry.rotateToUpright(
-            DocGeometry.ellipseExtremePoints(e), rotationDegrees = 90, srcW = 640, srcH = 480
-        )
-        assertEquals(480, dims.first)
-        assertEquals(640, dims.second)
-        assertEquals(4, rotated.size)
-        val back = DocGeometry.ellipseFromExtremePoints(rotated[0], rotated[1], rotated[2], rotated[3])
-        assertNotNull(back)
-        // rotation rigide : centre, demi-axes inchangés, angle décalé de 90°
-        assertEquals(299f, back!!.cx, 0.5f)   // srcH-1-cy
-        assertEquals(320f, back.cy, 0.5f)     // cx
-        assertEquals(e.rx, back.rx, 0.5f)
-        assertEquals(e.ry, back.ry, 0.5f)
-        val delta = ((back.angleDeg - e.angleDeg) % 180f + 180f) % 180f
-        assertEquals(90f, delta, 0.5f)
-    }
-
     @Test
     fun circularity_cercleCarreEtLigne() {
         // cercle r=50 : aire πr², périmètre 2πr

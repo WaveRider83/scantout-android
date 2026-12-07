@@ -40,13 +40,6 @@ data class DocFrame(
     val approx: Boolean = false,
     /** true si ce quad est issu d'un ancrage manuel (double tap), pas de la détection auto. */
     val manual: Boolean = false,
-    /**
-     * Ellipse/forme ronde détectée (affichage de l'ellipse au lieu du polygone). Quand elle est
-     * présente, [quad] contient ses 4 points extrêmes (boîte englobante orientée) pour que les
-     * consommateurs existants (AF au centre, cadrage, suivi) continuent de fonctionner sans
-     * changement : aucune correction de perspective n'est appliquée à la capture.
-     */
-    val ellipse: EllipseDetection? = null
 )
 
 /** Machine d'état du verrou de cible : recherche libre, puis cadre, puis cible tenue. */
@@ -80,9 +73,6 @@ class DocAnalyzer(
     @Volatile
     var enabled: Boolean = false
 
-    /** Formes rondes (ellipses/cercles). Défaut OFF (réglage Settings, activé après tests terrain). */
-    @Volatile
-    var ellipsesEnabled: Boolean = false
     /** 0 = faible, 1 = normale, 2 = élevée (contours plus tolérants). */
     @Volatile var sensitivity: Int = 1
 
@@ -129,9 +119,6 @@ class DocAnalyzer(
     private var lastCands: List<Pair<List<Pt>, List<Pt>>> = emptyList()
     /** Quad approximé de la dernière frame (contour ouvert), null quand un quad fermé est trouvé. */
     private var approxQuad: List<Pt>? = null
-    /** Ellipse lissée de la dernière frame (sélection + EMA), null quand aucune forme ronde. */
-    private var lastEllipse: EllipseDetection? = null
-    private var lastEllipseAt = 0L
     /** Compteur de frames pour le throttle du calcul de netteté. */
     private var sharpTick = 0L
     /** Dernière netteté mesurée (variance du Laplacien), recalculée 1 frame sur [SHARPNESS_EVERY]. */
@@ -412,32 +399,19 @@ class DocAnalyzer(
             val trackApprox = closedQuad == null && lockState == DocLockState.LOCKED && approx != null
             val useApprox = (closedQuad == null && lockState == DocLockState.SEARCH && approx != null) || trackApprox
             val quad = closedQuad ?: if (useApprox) approx else null
-            if (quad != null) lastEllipse = null
-            // Formes rondes : uniquement si aucun quad valide n'a été trouvé, et jamais pendant le
-            // suivi d'une cible (le quad reste prioritaire). Réglage `ellipsesEnabled` (défaut OFF).
-            val ellipse = if (closedQuad == null && approx == null && ellipsesEnabled &&
-                lockState == DocLockState.SEARCH
-            ) {
-                findEllipseCandidate(src)?.let { stabilizeEllipse(it, srcW, srcH, now) }
-            } else null
             stepLock(closedQuad != null || trackApprox, now)
             frameCount++
 
             val frame: DocFrame?
-            if (quad != null || ellipse != null) {
-                val (upright, dims) = if (quad != null) {
-                    DocGeometry.rotateToUpright(quad, rotationDeg, srcW, srcH)
-                } else {
-                    DocGeometry.rotateToUpright(DocGeometry.ellipseExtremePoints(ellipse!!), rotationDeg, srcW, srcH)
-                }
-                val isEllipse = ellipse != null
-                val tilt = if (isEllipse) Float.NaN else DocGeometry.quadTiltDeg(upright)
-                // Netteté : inutile sur un quad approximé ou une ellipse (pas d'haptique ni d'AF).
-                val sharp = if (useApprox || isEllipse) Float.NaN else measureSharpness(src)
+            if (quad != null) {
+                val (upright, dims) = DocGeometry.rotateToUpright(quad, rotationDeg, srcW, srcH)
+                val tilt = DocGeometry.quadTiltDeg(upright)
+                // Netteté : inutile sur un quad approximé (pas d'haptique ni d'AF).
+                val sharp = if (useApprox) Float.NaN else measureSharpness(src)
                 val lockAge = if (lockState == DocLockState.LOCKED) now - lockedAt else 0L
                 frame = DocFrame(
                     upright, dims.first, dims.second, tilt, DocGeometry.isAligned(tilt), sharp,
-                    lockState, lockAge, useApprox, ellipse = ellipse
+                    lockState, lockAge, useApprox
                 )
                 lastValidAt = now
                 lastEmitted = frame
@@ -475,10 +449,9 @@ class DocAnalyzer(
                     TAG,
                     String.format(
                         Locale.US,
-                        "detect[%d] %.1f ms %s (%dx%d rot=%d) path=%s quad=%s ellipse=%s tilt=%s lock=%s",
+                        "detect[%d] %.1f ms %s (%dx%d rot=%d) path=%s quad=%s tilt=%s lock=%s",
                         frameCount, elapsedMs, perfStats(), srcW, srcH, rotationDeg, lastPath,
                         if (f == null) "non" else "oui",
-                        if (ellipse == null) "non" else String.format(Locale.US, "oui(%.0fx%.0f)", ellipse.rx * 2, ellipse.ry * 2),
                         if (f == null) "-" else String.format(Locale.US, "%.1f°", f.tiltDeg),
                         lockState.name
                     )
@@ -1325,108 +1298,6 @@ class DocAnalyzer(
         return String.format(Locale.US, "mean=%.1f p95=%.1f n=%d", mean, p95, a.size)
     }
 
-    /**
-     * Cherche une forme ronde (assiette, cercle) : `fitEllipse` sur les contours fermés de la voie
-     * Canny puis (secours, 1 frame sur 3) `HoughCircles` sur l'image bilatérale. Garde-fous :
-     * aire minimale, rapport d'axes ≤ [ELLIPSE_MAX_AXIS_RATIO], remplissage du contour ≥ 0.80 et
-     * périmètre compatible avec l'ellipse ajustée (rejette les blobs et les quadrilatères).
-     */
-    private fun findEllipseCandidate(src: Mat): EllipseDetection? {
-        val w = src.cols()
-        val h = src.rows()
-        if (w <= 0 || h <= 0) return null
-        val frameArea = w.toDouble() * h
-        val hier = hierarchy
-        val canny = edges
-        if (hier != null && canny != null) {
-            val contours = ArrayList<MatOfPoint>()
-            Imgproc.findContours(canny, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-            var best: EllipseDetection? = null
-            var bestScore = 0.0
-            for (contour in contours) {
-                try {
-                    val area = Imgproc.contourArea(contour)
-                    if (area < frameArea * ELLIPSE_MIN_AREA_RATIO || area > frameArea * 0.95) continue
-                    if (contour.total() < 5L) continue
-                    val curve = MatOfPoint2f(*contour.toArray())
-                    try {
-                        val rr = Imgproc.fitEllipse(curve)
-                        val rw = rr.size.width.toDouble()
-                        val rh = rr.size.height.toDouble()
-                        if (rw < ELLIPSE_MIN_AXIS_PX || rh < ELLIPSE_MIN_AXIS_PX) continue
-                        val axisRatio = maxOf(rw, rh) / minOf(rw, rh)
-                        if (axisRatio > ELLIPSE_MAX_AXIS_RATIO) continue
-                        val ellipseArea = Math.PI * rw * rh / 4.0
-                        if (ellipseArea <= 0.0) continue
-                        val fill = area / ellipseArea
-                        if (fill < ELLIPSE_MIN_FILL || fill > 1.10) continue
-                        val perimeter = Imgproc.arcLength(curve, true)
-                        // Périmètre de Ramanujan : un contour qui s'en écarte n'est pas une ellipse.
-                        val ellPer = Math.PI * (3.0 * (rw + rh) / 2.0 - Math.sqrt(rw * rh))
-                        if (perimeter > ellPer * 1.25) continue
-                        val score = ellipseArea * fill
-                        if (score > bestScore) {
-                            bestScore = score
-                            val angle = if (rw >= rh) rr.angle else rr.angle + 90.0
-                            best = EllipseDetection(
-                                rr.center.x.toFloat(), rr.center.y.toFloat(),
-                                (maxOf(rw, rh) / 2.0).toFloat(), (minOf(rw, rh) / 2.0).toFloat(),
-                                angle.toFloat()
-                            )
-                        }
-                    } finally {
-                        curve.release()
-                    }
-                } finally {
-                    contour.release()
-                }
-            }
-            if (best != null) return best
-        }
-        // Secours HoughCircles (borné : 1 frame sur 3, rayons plausibles) quand les contours
-        // fermés ne donnent rien (cercle flou, faible contraste).
-        if (frameCount % HOUGH_EVERY != 0L) return null
-        val blur = blurred ?: return null
-        val minSide = minOf(w, h)
-        val circles = Mat()
-        try {
-            Imgproc.HoughCircles(
-                blur, circles, Imgproc.HOUGH_GRADIENT, 1.5, minSide * 0.30,
-                110.0, 55.0, (minSide * 0.14).toInt(), (minSide * 0.48).toInt()
-            )
-            if (circles.cols() == 0) return null
-            val c = circles.get(0, 0) ?: return null
-            val r = c[2].toFloat()
-            if (r < ELLIPSE_MIN_AXIS_PX) return null
-            return EllipseDetection(c[0].toFloat(), c[1].toFloat(), r, r, 0f)
-        } catch (t: Throwable) {
-            Log.w(TAG, "HoughCircles : ${t.message}")
-            return null
-        } finally {
-            circles.release()
-        }
-    }
-
-    /** Sélection + lissage temporel de l'ellipse (EMA 50/50 si proche de la précédente). */
-    private fun stabilizeEllipse(cand: EllipseDetection, w: Int, h: Int, now: Long): EllipseDetection {
-        val prev = lastEllipse
-        val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
-        val out = if (prev != null &&
-            kotlin.math.hypot((prev.cx - cand.cx).toDouble(), (prev.cy - cand.cy).toDouble()).toFloat() < diag * 0.12f
-        ) {
-            EllipseDetection(
-                (prev.cx + cand.cx) / 2f,
-                (prev.cy + cand.cy) / 2f,
-                (prev.rx + cand.rx) / 2f,
-                (prev.ry + cand.ry) / 2f,
-                cand.angleDeg
-            )
-        } else cand
-        lastEllipse = out
-        lastEllipseAt = now
-        return out
-    }
-
     private fun ensureOpenCv(): Boolean {
         if (openCvState == 1) return true
         if (openCvState == -1) return false
@@ -1519,12 +1390,6 @@ class DocAnalyzer(
         private const val TOLERANT_MIN_RECTANGULARITY = 0.55f
         private const val TOLERANT_MAX_SIDE_RATIO = 10f
         private const val TOLERANT_SCORE_PENALTY = 0.92
-        // Formes rondes : fitEllipse sur contours fermés + HoughCircles en secours.
-        private const val ELLIPSE_MIN_AREA_RATIO = 0.05
-        private const val ELLIPSE_MIN_FILL = 0.80
-        private const val ELLIPSE_MAX_AXIS_RATIO = 3.0
-        private const val ELLIPSE_MIN_AXIS_PX = 24.0
-        private const val HOUGH_EVERY = 3L
         // Suivi LK en VERROUILLÉ : détection complète 1 frame sur 3, LK les autres.
         private const val LK_REDETECT_EVERY = 3L
         /** Saut LK max toléré entre deux frames, en fraction de la diagonale. */

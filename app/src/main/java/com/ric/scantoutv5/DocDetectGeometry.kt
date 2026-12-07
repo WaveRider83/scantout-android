@@ -7,19 +7,6 @@ import kotlin.math.atan2
 data class Pt(val x: Float, val y: Float)
 
 /**
- * Ellipse détectée dans l'image redressée (repère écran), issue de `fitEllipse` sur un contour
- * fermé. [rx] = demi-grand axe, [ry] = demi-petit axe, [angleDeg] = orientation du grand axe
- * (degrés, repère écran y vers le bas). Affichage seul : aucune correction de perspective.
- */
-data class EllipseDetection(
-    val cx: Float,
-    val cy: Float,
-    val rx: Float,
-    val ry: Float,
-    val angleDeg: Float
-)
-
-/**
  * Géométrie pure de la détection document (aucune dépendance Android/OpenCV → testable en JUnit).
  *
  * - [orderCorners] : coins TL, TR, BR, BL.
@@ -314,41 +301,6 @@ object DocGeometry {
         if (rectangularity < minRectangularity || rectangularity > 1.05f) return null
         if (maxSideRatio(work) > maxSideRatioLimit) return null
         return work
-    }
-
-    /**
-     * Quatre points extrêmes d'une ellipse (c + A, c + B, c − A, c − B), où A = rx·(cos a, sin a) et
-     * B = ry·(−sin a, cos a). Sert à faire suivre/lisser une ellipse par le même tracker de quad et
-     * à reconstruire ses paramètres après lissage.
-     */
-    fun ellipseExtremePoints(e: EllipseDetection): List<Pt> {
-        val a = Math.toRadians(e.angleDeg.toDouble())
-        val cosA = kotlin.math.cos(a).toFloat()
-        val sinA = kotlin.math.sin(a).toFloat()
-        val ax = e.rx * cosA; val ay = e.rx * sinA
-        val bx = -e.ry * sinA; val by = e.ry * cosA
-        return listOf(
-            Pt(e.cx + ax, e.cy + ay),
-            Pt(e.cx + bx, e.cy + by),
-            Pt(e.cx - ax, e.cy - ay),
-            Pt(e.cx - bx, e.cy - by)
-        )
-    }
-
-    /** Inverse de [ellipseExtremePoints] : reconstruit l'ellipse depuis les 4 points c±A, c±B. */
-    fun ellipseFromExtremePoints(p0: Pt, p1: Pt, p2: Pt, p3: Pt): EllipseDetection? {
-        val cx = (p0.x + p1.x + p2.x + p3.x) / 4f
-        val cy = (p0.y + p1.y + p2.y + p3.y) / 4f
-        val ax = (p0.x - p2.x) / 2f
-        val ay = (p0.y - p2.y) / 2f
-        val bx = (p1.x - p3.x) / 2f
-        val by = (p1.y - p3.y) / 2f
-        val rx = kotlin.math.hypot(ax, ay)
-        val ry = kotlin.math.hypot(bx, by)
-        if (rx < 1f || ry < 1f) return null
-        val angle = Math.toDegrees(kotlin.math.atan2(ay, ax).toDouble()).toFloat()
-        return if (rx >= ry) EllipseDetection(cx, cy, rx, ry, angle)
-        else EllipseDetection(cx, cy, ry, rx, angle + 90f)
     }
 
     /** Circularité d'un contour : 1 pour un cercle parfait, ~0,78 pour un carré. */
