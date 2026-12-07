@@ -24,6 +24,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -793,8 +798,13 @@ private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, round
     }
 }
 
-private fun Modifier.tapOrLongPress(onTap: () -> Unit, onLongPress: () -> Unit, onDoubleTap: (() -> Unit)? = null): Modifier =
-    this.pointerInput(Unit) { detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress() }, onDoubleTap = { onDoubleTap?.invoke() }) }
+private fun Modifier.tapOrLongPress(onTap: () -> Unit, onLongPress: () -> Unit, onDoubleTap: (() -> Unit)? = null, clickLabel: String = "Ouvrir"): Modifier =
+    this
+        .semantics {
+            role = Role.Button
+            onClick(label = clickLabel) { onTap(); true }
+        }
+        .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress() }, onDoubleTap = { onDoubleTap?.invoke() }) }
 
 // onDrag reçoit la position LOCALE du doigt (le parent convertit en coordonnées racine)
 private fun Modifier.dragHandleGesture(onHold: () -> Unit): Modifier =
@@ -893,9 +903,9 @@ private fun GroupGridItem(group: CaptureGroup, selectionMode: Boolean, isChecked
             GroupThumb(group, Modifier.fillMaxWidth().aspectRatio(1f).tapOrLongPress(
             onTap = { if (selectionMode) onToggle() else onActivate() },
             onLongPress = onLongPress,
-            onDoubleTap = { if (!selectionMode) onEdit() }), showBadge = !selectionMode, subCount = subCount)
+            onDoubleTap = { if (!selectionMode) onEdit() }, clickLabel = "Ouvrir le groupe"), showBadge = !selectionMode, subCount = subCount)
             if (selectionMode) {
-                Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.align(Alignment.TopStart))
+                Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.align(Alignment.TopStart).semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
             } else {
                 Box(Modifier.align(Alignment.TopStart).padding(2.dp)) { FicheGroupButton(onEdit) }
                 Box(Modifier.align(Alignment.TopEnd)) {
@@ -943,12 +953,12 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
             .tapOrLongPress(
             onTap = { if (selectionMode) onToggle() else onActivate() },
             onLongPress = onLongPress,
-            onDoubleTap = { if (!selectionMode) onEdit() })
+            onDoubleTap = { if (!selectionMode) onEdit() }, clickLabel = "Ouvrir le groupe")
             .padding(vertical = 3.dp, horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selectionMode) {
-            Checkbox(checked = isChecked, onCheckedChange = { onToggle() })
+            Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
         }
         GroupThumb(group, Modifier.size(48.dp), showBadge = !selectionMode, subCount = subCount)
         Spacer(Modifier.width(10.dp))
@@ -986,7 +996,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
         modifier = Modifier.weight(1f).alpha(if (dragging) 0.35f else 1f).tapOrLongPress(
             onTap = { if (selectionMode) onToggle() else onActivate() },
             onLongPress = onLongPress,
-            onDoubleTap = { if (!selectionMode) onEdit() }),
+            onDoubleTap = { if (!selectionMode) onEdit() }, clickLabel = "Ouvrir le groupe"),
         shape = RoundedCornerShape(12.dp),
         border = androidx.compose.foundation.BorderStroke(if (isActive || isChecked) 2.5.dp else 1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 1f else 0.35f)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 0.22f else 0.08f))
@@ -996,7 +1006,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                 GroupThumb(group, Modifier.fillMaxWidth().height(140.dp), showBadge = !selectionMode, subCount = subCount)
                 if (selectionMode) {
                     Checkbox(checked = isChecked, onCheckedChange = { onToggle() },
-                        modifier = Modifier.align(Alignment.TopStart).padding(4.dp))
+                        modifier = Modifier.align(Alignment.TopStart).padding(4.dp).semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
                 } else {
                     Box(Modifier.align(Alignment.TopStart).padding(6.dp)) { FicheGroupButton(onEdit) }
                     Box(Modifier.align(Alignment.TopEnd)) {
@@ -1996,6 +2006,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     .height(36.dp)
                     .focusRequester(filterFocus)
                     .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(18.dp))
+                    .semantics { contentDescription = "Filtrer les captures" }
                     .padding(horizontal = 10.dp),
                 decorationBox = { innerTextField ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxSize()) {
@@ -2153,14 +2164,14 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                             .aspectRatio(1f)
                                             .tapOrLongPress(
                                                 onTap = { if (selectionMode) toggleCheck(file) else selected = file },
-                                                onLongPress = { selectionMode = true; checked = checked + file.absolutePath })
+                                                onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
                                     )
                                 }
                                 if (selectionMode) {
                                     Checkbox(
                                         checked = isChecked,
                                         onCheckedChange = { toggleCheck(file) },
-                                        modifier = Modifier.align(Alignment.TopStart)
+                                        modifier = Modifier.align(Alignment.TopStart).semantics { contentDescription = "Sélectionner la capture ${file.name}" }
                                     )
                                 }
                                 if (indented) {
@@ -2230,12 +2241,12 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(10.dp)) else Modifier)
                                 .tapOrLongPress(
                                                 onTap = { if (selectionMode) toggleCheck(file) else selected = file },
-                                                onLongPress = { selectionMode = true; checked = checked + file.absolutePath })
+                                                onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (selectionMode) {
-                                Checkbox(checked = isChecked, onCheckedChange = { toggleCheck(file) }, modifier = Modifier.size(36.dp))
+                                Checkbox(checked = isChecked, onCheckedChange = { toggleCheck(file) }, modifier = Modifier.size(36.dp).semantics { contentDescription = "Sélectionner la capture ${file.name}" })
                             }
                             if (bmp != null) {
                                 Image(
@@ -2312,12 +2323,12 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(10.dp)) else Modifier)
                                     .tapOrLongPress(
                                         onTap = { if (selectionMode) toggleCheck(file) else selected = file },
-                                        onLongPress = { selectionMode = true; checked = checked + file.absolutePath })
+                                        onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
                                     .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (selectionMode) {
-                                    Checkbox(checked = isChecked, onCheckedChange = { toggleCheck(file) }, modifier = Modifier.size(36.dp))
+                                    Checkbox(checked = isChecked, onCheckedChange = { toggleCheck(file) }, modifier = Modifier.size(36.dp).semantics { contentDescription = "Sélectionner la capture ${file.name}" })
                                 }
                                 if (bmp != null) {
                                     Image(bitmap = bmp, contentDescription = file.name, modifier = Modifier.size(40.dp))
@@ -2394,7 +2405,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 .then(if (isChecked) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier)
                                 .tapOrLongPress(
                                                 onTap = { if (selectionMode) toggleCheck(file) else selected = file },
-                                                onLongPress = { selectionMode = true; checked = checked + file.absolutePath })
+                                                onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
                         ) {
                             Column {
                                 Box {
@@ -2409,7 +2420,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         Checkbox(
                                             checked = isChecked,
                                             onCheckedChange = { toggleCheck(file) },
-                                            modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
+                                            modifier = Modifier.align(Alignment.TopStart).padding(4.dp).semantics { contentDescription = "Sélectionner la capture ${file.name}" }
                                         )
                                     }
                                     if (selectionMode) DragHandleIcon({ b -> dragStarted(file, b) },
@@ -3406,7 +3417,7 @@ private fun ImportTargetDialog(
                     singleLine = true,
                     placeholder = { Text("Rechercher un groupe…") },
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Rechercher un groupe" },
                 )
                 val list = results ?: children
                 LazyColumn(Modifier.fillMaxWidth().height(280.dp)) {

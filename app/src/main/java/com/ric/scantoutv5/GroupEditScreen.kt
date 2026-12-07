@@ -38,6 +38,8 @@ import kotlinx.coroutines.launch
 import android.content.ClipData
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -161,7 +163,7 @@ fun GroupEditScreen(
                     value = notes, onValueChange = { notes = it },
                     label = { Text("Notes") },
                     placeholder = { Text("Ex. machine, client, consignes…") },
-                    modifier = Modifier.fillMaxWidth(), minLines = 5, maxLines = 12,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Notes" }, minLines = 5, maxLines = 12,
                     trailingIcon = { CopyIconButton(notes) })
                 SuggestionChips(allSuggestions, modifier = Modifier.fillMaxWidth(), onPick = { tok ->
                     notes = if (notes.isBlank()) tok else if (notes.contains(tok)) notes else notes.trimEnd() + "\n" + tok
