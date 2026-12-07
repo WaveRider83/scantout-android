@@ -871,7 +871,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 manualAnchored = false // suivi perdu (toast déjà émis par l'analyseur)
             }
         }
-        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick)
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
         // Mode « à plat » : écart au plan horizontal en degrés + direction (x, y) normalisée dans le repère écran
@@ -882,6 +881,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true)
         DisposableEffect(Unit) {
             val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
@@ -1882,7 +1882,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
  * Composant séparé pour que seules ces frames (≤ 5 fps) recomposent cet overlay, jamais l'écran.
  */
 @Composable
-private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L) {
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false) {
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
@@ -1909,6 +1909,15 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     LaunchedEffect(Unit) {
         while (true) {
             androidx.compose.runtime.withFrameNanos {
+                // Aimantation renforcée : tel droit + objet centré dans le viseur → accroche franche.
+                val f = meta.value
+                tracker.boost = levelLocked && f != null && run {
+                    var cx = 0f; var cy = 0f
+                    f.quad.forEach { cx += it.x; cy += it.y }
+                    val kx = (cx / 4f - f.width / 2f) / f.width
+                    val ky = (cy / 4f - f.height / 2f) / f.height
+                    kotlin.math.abs(kx) < 0.12f && kotlin.math.abs(ky) < 0.12f
+                }
                 out = tracker.sample(System.nanoTime())
             }
         }
@@ -1920,6 +1929,30 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         val mapped = DocGeometry.mapToView(pts, m.width, m.height, size.width, size.height)
             .map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
         if (mapped.size != 4) return@Canvas
+        // Flèches d'assistance : indiquent la direction de déplacement du tel pour centrer l'objet
+        if (!m.aligned) {
+            val pulse = 0.55f + 0.4f * (0.5f + 0.5f * kotlin.math.sin((System.nanoTime() / 1e9f) * 3.6f))
+            val ac = Color(0xFF00E5FF).copy(alpha = o.alpha * pulse)
+            val cxArr = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
+            val cyArr = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
+            val dx = cxArr - size.width / 2f
+            val dy = cyArr - size.height / 2f
+            val thresh = 30.dp.toPx()
+            val arm = 16.dp.toPx()
+            val sw = 5.dp.toPx()
+            val cap = androidx.compose.ui.graphics.StrokeCap.Round
+            fun chevron(cx: Float, cy: Float, dirX: Float, dirY: Float) {
+                // chevron pointant selon (dirX, dirY) : deux arcs depuis l'apex
+                val px = -dirY; val py = dirX
+                val apex = androidx.compose.ui.geometry.Offset(cx + dirX * arm, cy + dirY * arm)
+                drawLine(ac, apex, androidx.compose.ui.geometry.Offset(cx - dirX * arm * 0.2f + px * arm, cy - dirY * arm * 0.2f + py * arm), strokeWidth = sw, cap = cap)
+                drawLine(ac, apex, androidx.compose.ui.geometry.Offset(cx - dirX * arm * 0.2f - px * arm, cy - dirY * arm * 0.2f - py * arm), strokeWidth = sw, cap = cap)
+            }
+            if (dx < -thresh) { chevron(26.dp.toPx(), size.height / 2f, -1f, 0f) }
+            if (dx > thresh)  { chevron(size.width - 26.dp.toPx(), size.height / 2f, 1f, 0f) }
+            if (dy < -thresh) { chevron(size.width / 2f, 26.dp.toPx(), 0f, -1f) }
+            if (dy > thresh)  { chevron(size.width / 2f, size.height - 26.dp.toPx(), 0f, 1f) }
+        }
         // Forme ronde : tracé de l'ellipse reconstruite depuis les 4 points extrêmes lissés
         // (c ± A, c ± B). Même lissage que le quad, mais aucun warp/correction à la capture.
         if (m.ellipse != null) {
