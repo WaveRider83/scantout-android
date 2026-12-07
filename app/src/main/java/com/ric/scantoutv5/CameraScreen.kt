@@ -234,6 +234,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var overlayResetTick by remember { mutableStateOf(0L) }
     var manualAnchored by remember { mutableStateOf(false) }
+    var lineAnchored by remember { mutableStateOf(false) }
     var lastTapAt by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     var focusTick by remember { mutableStateOf(0) }
@@ -264,7 +265,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var ellipsesOn by remember { mutableStateOf(Settings.ocvEllipsesEnabled(context)) }
     var sensitivity by remember { mutableStateOf(Settings.ocvSensitivity(context)) }
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
-    val docAnalyzer = remember { DocAnalyzer { f -> docFrameState.value = f } }
+    // Trait ancré (double tap sur un long bord) : overlay + pastille dédiés.
+    val docLineState = remember { mutableStateOf<LineAnchorFrame?>(null) }
+    val docAnalyzer = remember {
+        DocAnalyzer(
+            onFrame = { f -> docFrameState.value = f },
+            onLine = { l -> docLineState.value = l }
+        )
+    }
     val mlKitAnalyzer = remember {
         MlKitDocAnalyzer(
             onFrame = { f -> docFrameState.value = f },
@@ -319,7 +327,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         mlKitAnalyzer.enabled = docMode == Settings.DOC_DETECT_MLKIT
         docFrameState.value = null // aucun quad résiduel de l'ancien analyseur
         manualAnchored = false
+        lineAnchored = false
+        docLineState.value = null
         docAnalyzer.requestManualClear()
+        docAnalyzer.requestLineClear()
         when (docMode) {
             Settings.DOC_DETECT_OPENCV -> imageAnalysis.setAnalyzer(docExecutor, docAnalyzer)
             Settings.DOC_DETECT_MLKIT -> imageAnalysis.setAnalyzer(docExecutor, mlKitAnalyzer)
@@ -759,8 +770,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                         docAnalyzer.requestManualClear()
                                         manualAnchored = false
                                         AppToast.post("Contour effacé")
+                                    } else if (lineAnchored) {
+                                        // Double tap sur le trait ancré : on le détache (la plus récente ancre gagne).
+                                        // Le toast est émis par l'analyseur (une seule fois, quand le trait existait).
+                                        docAnalyzer.requestLineClear()
+                                        lineAnchored = false
+                                        docLineState.value = null
                                     } else {
-                                        // Double tap sur l'objet : encadrement auto (quad LK ancré)
+                                        // Double tap sur l'objet : encadrement auto (quad LK ancré) ;
+                                        // à défaut de contour, l'analyseur tente un ancrage sur trait.
                                         docAnalyzer.requestAutoSelect(down.position.x, down.position.y, rootSize.width.toFloat(), rootSize.height.toFloat())
                                         if (Settings.hapticsEnabled(context)) {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -875,6 +893,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 manualAnchored = false // suivi perdu (toast déjà émis par l'analyseur)
             }
         }
+        // Trait ancré : miroir de l'état de l'analyseur (perte/abandon → toast déjà émis).
+        LaunchedEffect(docLineState.value) {
+            lineAnchored = docLineState.value != null
+        }
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
         // Mode « à plat » : écart au plan horizontal en degrés + direction (x, y) normalisée dans le repère écran
@@ -886,6 +908,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
         DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true)
+        // Trait ancré : surlignage au-dessus du cadre OCV (ambre), visible même sans quad.
+        LineAnchorOverlay(docLineState)
         DisposableEffect(Unit) {
             val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
@@ -1137,6 +1161,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val docFrameNow = docFrameState.value
             val docLocked = docFrameNow?.lockState == DocLockState.LOCKED
             val (docLabel, docFg, docBg) = when {
+                // Trait ancré : état prioritaire (le cadre est aimanté sur ce trait).
+                lineAnchored -> Triple(
+                    if (docLineState.value?.axis == true) "Trait ancré · axe ($docTag)" else "Trait ancré ($docTag)",
+                    Color(0xFFFFC400), Color(0x6605070F)
+                )
                 docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
                 // Quad approximé : jamais l'état vert « aligné » (ce n'est pas une cible fiable).
                 docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
@@ -2016,6 +2045,48 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                 drawLine(c, p, b, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
             }
             drawCircle(col, radius = 3.5.dp.toPx(), center = p)
+        }
+    }
+}
+
+/**
+ * Surlignage du TRAIT ancré (double tap sur un long bord) : halo + trait ambre, extrémités en
+ * pastilles, et deux ergots perpendiculaires au milieu (repère visuel « trait = axe »).
+ * Aucun état de lissage : la position vient de l'analyseur (~20 fps), déjà suivie au flux optique.
+ */
+@Composable
+private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<LineAnchorFrame?>) {
+    val frame = lineState.value ?: return
+    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+        val mapped = DocGeometry.mapToView(
+            listOf(frame.p0, frame.p1), frame.width, frame.height, size.width, size.height
+        ).map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
+        if (mapped.size != 2) return@Canvas
+        val a = mapped[0]
+        val b = mapped[1]
+        val col = if (frame.axis) Color(0xFFFFC400) else Color(0xFFFF9100)
+        // halo large puis trait net
+        drawLine(col.copy(alpha = 0.22f), a, b, strokeWidth = 16.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(col, a, b, strokeWidth = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        // extrémités
+        drawCircle(col, radius = 4.5.dp.toPx(), center = a)
+        drawCircle(col, radius = 4.5.dp.toPx(), center = b)
+        // ergots perpendiculaires au milieu du segment (axe de calage)
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val len = kotlin.math.hypot(dx, dy)
+        if (len > 1f) {
+            val nx = -dy / len
+            val ny = dx / len
+            val mid = androidx.compose.ui.geometry.Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+            val arm = 10.dp.toPx()
+            drawLine(
+                col.copy(alpha = 0.85f),
+                androidx.compose.ui.geometry.Offset(mid.x - nx * arm, mid.y - ny * arm),
+                androidx.compose.ui.geometry.Offset(mid.x + nx * arm, mid.y + ny * arm),
+                strokeWidth = 2.dp.toPx(),
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
         }
     }
 }
