@@ -1151,11 +1151,18 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     // --- Sauvegarde OneDrive (export complet, déclenché manuellement) ---
     val exportScope = rememberCoroutineScope()
     var exportInFlight by remember { mutableStateOf(false) }
+    var exportProgress by remember { mutableFloatStateOf(-1f) }
+    var exportLabel by remember { mutableStateOf("") }
     fun runOneDriveExport() {
         if (exportInFlight) return
         exportInFlight = true
+        exportProgress = -1f
+        exportLabel = "Préparation…"
         exportScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val res = ExportOneDrive.export(context)
+            val res = ExportOneDrive.export(context) { done, total, phase ->
+                exportProgress = if (total > 0) done.toFloat() / total else -1f
+                exportLabel = if (phase == "Copie") "Sauvegarde OneDrive… $done/$total fichiers" else phase
+            }
             val msg = when (res) {
                 is ExportOneDrive.Result.Ok -> "Sauvegarde OneDrive ✓ — ${res.filesCopied} fichier(s) (${res.validated} validée(s))" + if (res.originalsFallback > 0) " — ${res.originalsFallback} original(aux) sans dérivé envoyé(s)" else ""
                 is ExportOneDrive.Result.Error -> "Échec sauvegarde : ${res.message}"
@@ -1163,6 +1170,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                 exportInFlight = false
+                exportProgress = -1f
+                exportLabel = ""
                 toast(context, msg)
             }
         }
@@ -1945,6 +1954,17 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 }
                 IconButton(modifier = smallBtn, onClick = { selectionMode = false; clearSelection() }) {
                     Icon(Icons.Default.Close, modifier = Modifier.size(20.dp), contentDescription = "Quitter la sélection")
+                }
+            }
+        }
+
+        if (exportInFlight) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Text(exportLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                if (exportProgress >= 0f) {
+                    LinearProgressIndicator(progress = { exportProgress }, modifier = Modifier.fillMaxWidth().height(4.dp))
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp))
                 }
             }
         }
