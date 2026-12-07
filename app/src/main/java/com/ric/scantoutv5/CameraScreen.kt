@@ -6,10 +6,12 @@ import android.content.pm.PackageManager
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
-import androidx.camera.camera2.interop.Camera2Interop
-import android.hardware.camera2.CaptureRequest
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.camera.core.FocusMeteringAction
@@ -23,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.unit.IntOffset
@@ -64,6 +67,9 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
+import androidx.compose.material.icons.filled.LinearScale
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material3.*
 import kotlin.math.roundToInt
 import androidx.compose.runtime.*
@@ -93,6 +99,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 
 private const val HOLD_MS = 650L
+/** Seuil du niveau : en dessous, la bulle et l'angle passent au vert + haptique. */
+private const val NIVEAU_THRESHOLD_DEG = 1.5f
+/** Haptique : un coup court quand on repasse sur 0 (à ±0,5°, bruit capteur). */
+private const val NIVEAU_HAPTIC_ZERO_DEG = 0.5f
+/** Lissage passe-bas du tilt (0..1) : plus bas = moins nerveux. */
+private const val NIVEAU_SMOOTH = 0.01f
+/** Inclinaison qui amène la bulle d'un bord à l'autre de la piste (au-delà : butée). */
+private const val NIVEAU_FULL_TILT_DEG = 60f
+/** Piste du niveau à bulle : largeur, place réservée à la pastille d'angle, hauteur de la zone tap. */
+private val NIVEAU_TRACK_W = 220.dp
+private val NIVEAU_TOUCH_H = 96.dp
+private val NIVEAU_FLAT_BOX = 210.dp
+private const val NIVEAU_HORIZON_OVERSCAN = 60f
+private const val FLAT_LOCK_DEG = 2.0f
+private const val FLAT_RELEASE_DEG = 3.5f
 
 @Composable
 fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
@@ -122,16 +143,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         return
     }
 
-    var focusMode by remember { mutableStateOf(Settings.focusMode(context)) }
+    var focusMode by remember { mutableStateOf(Settings.focusMode(context).takeIf { it != "macro" } ?: "spot") }
     val imageCapture = remember(focusMode) {
+        // Pas d'AF forcé au binding (CONTROL_AF_MODE_OFF rejetait la session sur certains capteurs) —
+        // l'AF est piloté au déclenchement et au tap via Camera2CameraControl.
         val builder = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
-        if (focusMode == "macro") {
-            Camera2Interop.Extender(builder)
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 2.5f) // ~40 cm
-        }
         builder.build().apply {
             flashMode = when (Settings.flashStep(context)) {
                 1 -> ImageCapture.FLASH_MODE_ON
@@ -142,6 +160,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var zoomRatio by remember { mutableStateOf(1f) }
+    val lastAfAt = remember { mutableLongStateOf(0L) }
 
     var flashStep by remember { mutableStateOf(Settings.flashStep(context)) } // 0=off 1=on 2=auto 3=torche
     var menuOpen by remember { mutableStateOf(false) }
@@ -213,9 +232,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var stabQuality by remember { mutableStateOf(0f) }
     var showValidated by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var overlayResetTick by remember { mutableStateOf(0L) }
+    var manualAnchored by remember { mutableStateOf(false) }
+    var lastTapAt by remember { mutableStateOf(0L) }
+    var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     var focusTick by remember { mutableStateOf(0) }
     var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
     var stabAutoOn by remember { mutableStateOf(Settings.stabAuto(context)) }
+    var niveauOn by remember { mutableStateOf(Settings.niveauEnabled(context)) }
+    var gridOn by remember { mutableStateOf(Settings.gridEnabled(context)) }
     var stabShots by remember { mutableStateOf(Settings.stabShots(context)) }
     val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(holdingShutter) {
@@ -229,6 +254,91 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val haptics = LocalHapticFeedback.current
     val executor = remember { Executors.newSingleThreadExecutor() }
     val previewHolder = remember { object { var view: PreviewView? = null } }
+
+    // --- Détection document : 0 = OFF, 1 = OpenCV, 2 = ML Kit (comparatif).
+    // La session caméra NE reçoit le flux d'analyse que si un mode est actif : OFF ⇒
+    // preview + capture seulement, exactement la configuration d'avant ces lots (aucun 3e flux
+    // HAL, aucune frame livrée à l'analyseur). Le flux est ajouté/retiré au basculement.
+    // Les deux analyseurs partagent l'executor « doc-detect » et UN SEUL est attaché à la fois.
+    var docMode by remember { mutableStateOf(Settings.docDetectMode(context)) }
+    val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
+    val docAnalyzer = remember { DocAnalyzer { f -> docFrameState.value = f } }
+    val mlKitAnalyzer = remember {
+        MlKitDocAnalyzer(
+            onFrame = { f -> docFrameState.value = f },
+            onUnavailable = { reason ->
+                // ML Kit inutilisable : retour OFF + toast, l'app reste pleinement utilisable.
+                docMode = Settings.DOC_DETECT_OFF
+                Settings.setDocDetectMode(context, Settings.DOC_DETECT_OFF)
+                docFrameState.value = null
+                AppToast.post("ML Kit indisponible ($reason) — détection doc désactivée")
+            }
+        )
+    }
+    val docExecutor = remember { Executors.newSingleThreadExecutor { r -> Thread(r, "doc-detect") } }
+    val sessionRebind = remember { object { var bind: ((Boolean) -> Unit)? = null } }
+    val imageAnalysis = remember {
+        ImageAnalysis.Builder()
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    // Même cadrage que la preview (16:9) ⇒ projection FILL_CENTER exacte, ~640 px de large
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            android.util.Size(640, 360),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+            )
+            .build()
+    }
+    fun docModeName(mode: Int): String = when (mode) {
+        Settings.DOC_DETECT_OPENCV -> "OpenCV"
+        Settings.DOC_DETECT_MLKIT -> "ML Kit"
+        else -> "OFF"
+    }
+    fun cycleDocMode() {
+        val next = when (docMode) {
+            Settings.DOC_DETECT_OFF -> Settings.DOC_DETECT_OPENCV
+            Settings.DOC_DETECT_OPENCV -> Settings.DOC_DETECT_MLKIT
+            else -> Settings.DOC_DETECT_OFF
+        }
+        docMode = next
+        Settings.setDocDetectMode(context, next)
+    }
+    val docNeedsFrames = docMode != Settings.DOC_DETECT_OFF
+    // Un seul analyseur attaché au flux, jamais les deux (bascule 0 → 1 → 2 → 0).
+    LaunchedEffect(docMode) {
+        docAnalyzer.enabled = docMode == Settings.DOC_DETECT_OPENCV
+        mlKitAnalyzer.enabled = docMode == Settings.DOC_DETECT_MLKIT
+        docFrameState.value = null // aucun quad résiduel de l'ancien analyseur
+        manualAnchored = false
+        docAnalyzer.requestManualClear()
+        when (docMode) {
+            Settings.DOC_DETECT_OPENCV -> imageAnalysis.setAnalyzer(docExecutor, docAnalyzer)
+            Settings.DOC_DETECT_MLKIT -> imageAnalysis.setAnalyzer(docExecutor, mlKitAnalyzer)
+            else -> imageAnalysis.clearAnalyzer()
+        }
+    }
+    LaunchedEffect(docNeedsFrames) {
+        // no-op tant que la caméra n'est pas liée (le bind initial lit déjà docNeedsFrames)
+        sessionRebind.bind?.invoke(docNeedsFrames)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            imageAnalysis.clearAnalyzer()
+            // Libération des Mats / du TextRecognizer sérialisée sur le thread d'analyse :
+            // clearAnalyzer() n'attend pas la fin de l'analyse en vol, donc close() doit s'exécuter
+            // APRÈS elle sur le même mono-thread (FIFO), sinon release() natif concurrent = UB/SIGSEGV.
+            docExecutor.execute {
+                docAnalyzer.close()
+                mlKitAnalyzer.close()
+            }
+            docExecutor.shutdown()
+        }
+    }
 
     // B: la photo enregistrée = exactement le cadre visible en visée (recadrage centré à l'aspect de l'écran)
     fun cropToPreviewView(file: File, viewW: Int, viewH: Int) {
@@ -308,6 +418,39 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
     // Prise de vue unique asynchrone (pour la rafale).
     var lastCaptureError: String? = null
+    /** AF avant déclenchement : verrouille sur le centre du quad OCV (ou le centre du viseur) et ATTEND le résultat. */
+    suspend fun focusBeforeCapture() {
+        if (System.currentTimeMillis() - lastAfAt.longValue < 2000L) return // AF déjà frais (< 2 s)
+        val cam = camera ?: return
+        val view = previewHolder.view ?: return
+        val w = view.width.coerceAtLeast(1)
+        val h = view.height.coerceAtLeast(1)
+        var cx = w / 2f
+        var cy = h / 2f
+        val f = docFrameState.value
+        if (f != null) {
+            val mapped = DocGeometry.mapToView(f.quad, f.width, f.height, w.toFloat(), h.toFloat())
+            if (mapped.size == 4) {
+                cx = mapped.sumOf { it.x.toDouble() }.toFloat() / 4f
+                cy = mapped.sumOf { it.y.toDouble() }.toFloat() / 4f
+            }
+        }
+        val point = view.meteringPointFactory.createPoint(cx, cy)
+        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
+            .setAutoCancelDuration(2, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        lastAfAt.longValue = System.currentTimeMillis()
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(1800L) {
+                kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+                    cam.cameraControl.startFocusAndMetering(action)
+                        .addListener({ if (cont.isActive) cont.resumeWith(Result.success(Unit)) },
+                            ContextCompat.getMainExecutor(context))
+                }
+            }
+        } catch (_: Exception) { /* on capture quand même */ }
+    }
+
     suspend fun takePhotoOnce(): File? = suspendCancellableCoroutine { cont ->
         (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
             imageCapture.targetRotation = it
@@ -424,18 +567,39 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         val view = previewHolder.view ?: return
         val point = view.meteringPointFactory.createPoint(pos.x, pos.y)
         // Verrouillage AF sans auto-annulation : la capture n'a pas à relancer l'AF si l'image est déjà nette.
-        // Un nouveau tap ailleurs pose un nouveau verrou ; le passage en macro n'utilise pas l'AF.
+        // Un nouveau tap ailleurs pose un nouveau verrou.
         val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
             .disableAutoCancel()
             .build()
         cam.cameraControl.startFocusAndMetering(action)
         focusPoint = pos
         focusTick++
+        lastAfAt.longValue = System.currentTimeMillis()
+    }
+
+    /**
+     * Tap sur le preview : verrouille la cible OCV sous le doigt, ou la libère si le tap tombe hors
+     * de tout quad détecté. La mise au point (AF) reste déclenchée séparément par l'appelant.
+     */
+    fun docLockTap(viewPos: Offset) {
+        val frame = docFrameState.value
+        if (frame == null) {
+            docAnalyzer.requestUnlock()
+            return
+        }
+        if (rootSize.width <= 0 || rootSize.height <= 0) return
+        val p = DocGeometry.unmapFromView(
+            Pt(viewPos.x, viewPos.y), frame.width, frame.height,
+            rootSize.width.toFloat(), rootSize.height.toFloat()
+        ) ?: return
+        docAnalyzer.requestLockAt(p.x, p.y)
     }
 
     fun triggerMainCapture() {
         if (capturing) return
         capturing = true
+        autoScope.launch {
+            focusBeforeCapture()
         (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
             imageCapture.targetRotation = it
         }
@@ -456,16 +620,28 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
             }
         )
+        }
     }
 
     // Auto stab : attente fenêtre stable (gyro), puis N clichés, meilleur gardé
-    fun stabCapture() {
+    fun stabCapture(requireFraming: Boolean = false) {
         if (capturing || stabJobRef.get() != null) return
+        // Contrôle de cadrage OCV pour la capture en appui maintien : exiger un quad détecté
+        if (requireFraming && docMode == Settings.DOC_DETECT_OPENCV) {
+            val frame = docFrameState.value
+            // Un quad approximé ne vaut pas cadrage : pas de capture « maintien » dessus.
+            if (frame == null || frame.approx) {
+                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                AppToast.post("Cadrage OCV : document non détecté — capture annulée")
+                return
+            }
+        }
         // Flash forcé (ON) : un seul cliché (pas de rafale de flash). Flash auto / torche : la stab fonctionne normalement.
         if (flashStep == 1) {
             capturing = true
             val job = autoScope.launch {
                 try {
+                    focusBeforeCapture()
                     val f = takePhotoOnce()
                     if (f != null) processCaptured(f) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
@@ -477,6 +653,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             capturing = true
             val job = autoScope.launch {
                 try {
+                    focusBeforeCapture()
                     val shot = takePhotoOnce()
                     if (shot != null) processCaptured(shot) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
@@ -488,6 +665,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         stabQuality = 0f
         val job = autoScope.launch {
             try {
+                focusBeforeCapture()
                 // Fenêtre stable non trouvée en 2 s : on prend quand même les N clichés et on garde le meilleur
                 val stable = awaitStableWindow(2000L, updateUi = true)
                 stabilizing = false
@@ -552,7 +730,35 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         if (pressed.isEmpty()) {
                             if (!pinching && totalPan.getDistance() < viewConfiguration.touchSlop &&
                                 System.currentTimeMillis() - downTime < 300) {
-                                if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
+                                val nowTap = System.currentTimeMillis()
+                                val isDoubleTap = nowTap - lastTapAt < 350 &&
+                                    (down.position - lastTapPos).getDistance() < 96f
+                                if (isDoubleTap) {
+                                    // Double tap : poser un coin (4 taps = contour ancré) ; 5e tap = effacer
+                                    if (docMode != Settings.DOC_DETECT_OPENCV) {
+                                        docMode = Settings.DOC_DETECT_OPENCV
+                                        Settings.setDocDetectMode(context, Settings.DOC_DETECT_OPENCV)
+                                    }
+                                    if (manualAnchored) {
+                                        // Double tap sur le contour ancré : on désancre (retour détection auto)
+                                        docAnalyzer.requestManualClear()
+                                        manualAnchored = false
+                                        AppToast.post("Contour effacé")
+                                    } else {
+                                        // Double tap sur l'objet : encadrement auto (quad LK ancré)
+                                        docAnalyzer.requestAutoSelect(down.position.x, down.position.y, rootSize.width.toFloat(), rootSize.height.toFloat())
+                                        if (Settings.hapticsEnabled(context)) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                    lastTapAt = 0L
+                                } else {
+                                    if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
+                                    // Verrou de cible OCV : indépendant du réglage AF (le tap garde les deux rôles).
+                                    if (!manualAnchored && docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
+                                    lastTapAt = nowTap
+                                    lastTapPos = down.position
+                                }
                             }
                             break
                         }
@@ -592,76 +798,401 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     val provider = future.get()
                     val previewBuilder = Preview.Builder()
                         .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
-                    if (focusMode == "macro") {
-                        Camera2Interop.Extender(previewBuilder)
-                            .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                            .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, 2.5f) // ~40 cm
-                    }
                     val preview = previewBuilder.build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
-                    try {
-                        provider.unbindAll()
-                        camera = provider.bindToLifecycle(
-                            ctx as androidx.lifecycle.LifecycleOwner,
-                            CameraSelector.DEFAULT_BACK_CAMERA,
-                            preview,
-                            imageCapture
-                        )
-                        TorchController.attach(camera?.cameraControl)
-                    } catch (e: Exception) {
-                        AppToast.post("Caméra indisponible: ${e.message}")
+                    // Lie la session avec ou sans le flux d'analyse document selon le toggle.
+                    // Rebinder (bascule du toggle) rouvre la caméra : on restaure le zoom courant.
+                    val bindSession: (Boolean) -> Unit = { withDoc ->
+                        try {
+                            provider.unbindAll()
+                            camera = if (withDoc) {
+                                try {
+                                    provider.bindToLifecycle(ctx as androidx.lifecycle.LifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture, imageAnalysis)
+                                } catch (e1: Exception) {
+                                    android.util.Log.w("ScantoutCam", "bind avec analyse refusé, retry sans analyse", e1)
+                                    provider.unbindAll()
+                                    provider.bindToLifecycle(ctx as androidx.lifecycle.LifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+                                }
+                            } else {
+                                provider.bindToLifecycle(ctx as androidx.lifecycle.LifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+                            }
+                            TorchController.attach(camera?.cameraControl)
+                            if (zoomRatio != 1f) camera?.cameraControl?.setZoomRatio(zoomRatio)
+                        } catch (e: Exception) {
+                            AppToast.post("Caméra indisponible: ${e.message}")
+                        }
                     }
+                    sessionRebind.bind = bindSession
+                    bindSession(docNeedsFrames)
                 }, ContextCompat.getMainExecutor(ctx))
                 previewView
             }
         )
         } // key(focusMode)
 
+        // Grille de cadrage : tiers + diagonales, par-dessus le preview, sous le niveau
+        if (gridOn) {
+            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                val c = Color(0x40FFFFFF) // alpha 0.25
+                val w = size.width
+                val h = size.height
+                val thin = 1.dp.toPx()
+                // Lignes de tiers
+                drawLine(c, androidx.compose.ui.geometry.Offset(w / 3f, 0f), androidx.compose.ui.geometry.Offset(w / 3f, h), strokeWidth = thin)
+                drawLine(c, androidx.compose.ui.geometry.Offset(2f * w / 3f, 0f), androidx.compose.ui.geometry.Offset(2f * w / 3f, h), strokeWidth = thin)
+                drawLine(c, androidx.compose.ui.geometry.Offset(0f, h / 3f), androidx.compose.ui.geometry.Offset(w, h / 3f), strokeWidth = thin)
+                drawLine(c, androidx.compose.ui.geometry.Offset(0f, 2f * h / 3f), androidx.compose.ui.geometry.Offset(w, 2f * h / 3f), strokeWidth = thin)
+                // Diagonales (plus fines)
+                drawLine(c, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(w, h), strokeWidth = thin * 0.8f)
+                drawLine(c, androidx.compose.ui.geometry.Offset(w, 0f), androidx.compose.ui.geometry.Offset(0f, h), strokeWidth = thin * 0.8f)
+            }
+        }
+
+        // Détection document : quad projeté dans la vue (cyan = détecté, vert = aligné).
+        // Isolé dans son propre composable : seul lui se recompose à chaque frame analysée.
+        // Suit l'état du suivi manuel : verrouillé → ancré (pastilles masquées) ; perte → reset auto
+        LaunchedEffect(docFrameState.value) {
+            val f = docFrameState.value
+            if (f != null && f.manual && f.lockState == com.ric.scantoutv5.DocLockState.LOCKED && !f.approx && !manualAnchored) {
+                manualAnchored = true
+            } else if (f == null && manualAnchored) {
+                manualAnchored = false // suivi perdu (toast déjà émis par l'analyseur)
+            }
+        }
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick)
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
+        // Mode « à plat » : écart au plan horizontal en degrés + direction (x, y) normalisée dans le repère écran
+        var flatTilt by remember { mutableStateOf(Float.NaN) }
+        var flatVecX by remember { mutableFloatStateOf(0f) }
+        var flatVecY by remember { mutableFloatStateOf(0f) }
+        // Angle vertical du téléphone (0° = téléphone droit, 90° = à plat), adapté à l'orientation écran
+        var verticalTilt by remember { mutableStateOf(Float.NaN) }
+        // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
+        var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
         DisposableEffect(Unit) {
             val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            var displayRotation = 0
+            val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+            val dispListener = object : android.hardware.display.DisplayManager.DisplayListener {
+                override fun onDisplayAdded(id: Int) {}
+                override fun onDisplayRemoved(id: Int) {}
+                override fun onDisplayChanged(id: Int) { displayRotation = dm?.getDisplay(id)?.rotation ?: displayRotation }
+            }
+            dm?.registerDisplayListener(dispListener, null)
+            displayRotation = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation ?: 0
+            var zeroLock = true
+            var shownDeg = Float.NaN
+            var flatWasLevel = false
+            fun screenAxes(rot: Int): Pair<Pair<Float, Float>, Pair<Float, Float>> {
+                // repère écran : droite écran et haut écran en coordonnées appareil (x,y)
+                val r = Math.toRadians(when (rot) { 1 -> 90.0; 2 -> 180.0; 3 -> 270.0; else -> 0.0 })
+                val c = kotlin.math.cos(r).toFloat(); val s = kotlin.math.sin(r).toFloat()
+                return (c to -s) to (-s to -c)
+            }
             val listener = object : SensorEventListener {
+                var smooth = Float.NaN
                 override fun onSensorChanged(e: SensorEvent) {
                     val gx = e.values[0]; val gy = e.values[1]; val gz = e.values[2]
                     val inPlane = kotlin.math.hypot(gx, gy)
-                    horizonTilt = if (inPlane < 2.5f) Float.NaN else kotlin.math.atan2(gx, -gy)
+                    // Composantes gravité dans le repère ÉCRAN : l'angle ne dépend plus de l'orientation portrait/paysage
+                    val (rgt, upv) = screenAxes(displayRotation)
+                    val sxx = gx * rgt.first + gy * rgt.second
+                    val syy = gx * upv.first + gy * upv.second
+                    val magS = kotlin.math.hypot(sxx, syy)
+                    if (magS < 2.0f) {
+                        // Téléphone à plat : on bascule en niveau à bulle (écart au plan horizontal)
+                        val mag = kotlin.math.sqrt(gx * gx + gy * gy + gz * gz)
+                        val ang = if (mag > 0.5f) Math.toDegrees(kotlin.math.asin((magS / mag).coerceIn(0f, 1f).toDouble())).toFloat() else 0f
+                        flatTilt = ang
+                        // écran « up »/« down » : bulle côté opposé à la gravité projetée
+                        flatVecX = -sxx / mag
+                        flatVecY = -syy / mag
+                        smooth = Float.NaN
+                        horizonTilt = Float.NaN
+                        niveauLevel = if (niveauLevel == true) ang < FLAT_RELEASE_DEG else ang < FLAT_LOCK_DEG
+                        // haptique à l'entrée dans le verrouillage à plat
+                        if (ang < FLAT_LOCK_DEG && !flatWasLevel) {
+                            flatWasLevel = true
+                            if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        } else if (ang > FLAT_RELEASE_DEG) {
+                            flatWasLevel = false
+                        }
+                        return
+                    }
+                    flatTilt = Float.NaN
+                    flatWasLevel = false
+                    val raw = kotlin.math.atan2(sxx, -syy)
+                    // Dépliage d'angle : jamais de saut de ±180° (la ligne ne « tourne pas dans tous les sens »)
+                    if (smooth.isNaN()) smooth = raw else {
+                        var d = raw - smooth
+                        while (d > Math.PI.toFloat()) d -= (2 * Math.PI).toFloat()
+                        while (d < -Math.PI.toFloat()) d += (2 * Math.PI).toFloat()
+                        smooth += d * NIVEAU_SMOOTH
+                    }
+                    // Bulle stabilisée : lissage fort + hystérésis 0 (entrée <0,8°, sortie >1,2°)
+                    // + affichage « cranté » : la bulle ne bouge que par pas d'au moins 1°
+                    val deg7raw = Math.toDegrees(smooth.toDouble()).toFloat()
+                    // Zone magnétique : accroche autour de 0° (hystérésis 2,5°/4° pour l'haptique)
+                    if (zeroLock) { if (kotlin.math.abs(deg7raw) > 4.0f) zeroLock = false } else if (kotlin.math.abs(deg7raw) < 2.5f) zeroLock = true
+                    // Courbe magnétique continue : fortement amortie vers 0°, presque 1:1 au-delà de ~8°
+                    val absDeg = kotlin.math.abs(deg7raw)
+                    val eff = kotlin.math.sign(deg7raw) * (absDeg * absDeg) / (absDeg + 2.0f)
+                    // crans fins près de 0°, plus larges au-delà
+                    val step = if (absDeg < 6f) 0.5f else 2f
+                    val quant = Math.round(eff / step).toFloat() * step
+                    if (shownDeg.isNaN() || shownDeg != quant) shownDeg = quant
+                    horizonTilt = Math.toRadians(shownDeg.toDouble()).toFloat()
+                    niveauLevel = zeroLock
+                    // Angle vertical réel : angle entre l'axe « haut » de l'écran et la verticale monde
+                    val mag = kotlin.math.sqrt(gx * gx + gy * gy + gz * gz)
+                    if (mag > 0.5f) {
+                        val up = when (displayRotation) {
+                            android.view.Surface.ROTATION_0, android.view.Surface.ROTATION_180 -> kotlin.math.abs(gy)
+                            else -> kotlin.math.abs(gx)
+                        }
+                        verticalTilt = Math.toDegrees(kotlin.math.acos((up / mag).coerceIn(0f, 1f).toDouble())).toFloat()
+                    }
                 }
                 override fun onAccuracyChanged(s: Sensor?, a: Int) {}
             }
             if (grav != null) sm?.registerListener(listener, grav, SensorManager.SENSOR_DELAY_GAME)
-            onDispose { sm?.unregisterListener(listener) }
+            onDispose {
+                sm?.unregisterListener(listener)
+                dm?.unregisterDisplayListener(dispListener)
+            }
         }
-        if (!horizonTilt.isNaN()) {
-            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-                val tilt = horizonTilt
-                val deg = Math.toDegrees(tilt.toDouble()).toFloat()
-                val level = kotlin.math.abs(deg) < 1.5f
-                // Pendant une stab : la ligne passe rouge -> jaune -> vert selon la stabilité mesurée
-                val c = if (stabilizing) {
-                    val q = stabQuality.coerceIn(0f, 1f)
-                    if (q < 0.5f) androidx.compose.ui.graphics.lerp(Color(0xFFFF5252), Color(0xFFFFD54A), q / 0.5f)
-                    else androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (q - 0.5f) / 0.5f)
-                } else if (stabStep != null) Color(0xFF00E676) // rafale en cours : vert plein
-                else if (level) Color(0xFF00E676) else Color(0xE6FFFFFF)
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val half = 110.dp.toPx()
-                val rad = Math.toRadians(tilt.toDouble())
-                val dx = (kotlin.math.cos(rad) * half).toFloat()
-                val dy = (kotlin.math.sin(rad) * half).toFloat()
-                val nx = (-kotlin.math.sin(rad) * 12f).toFloat()
-                val ny = (kotlin.math.cos(rad) * 12f).toFloat()
-                drawLine(c, androidx.compose.ui.geometry.Offset(cx - dx, cy - dy), androidx.compose.ui.geometry.Offset(cx + dx, cy + dy), strokeWidth = 3f)
-                drawLine(c, androidx.compose.ui.geometry.Offset(cx - dx - nx, cy - dy - ny), androidx.compose.ui.geometry.Offset(cx - dx + nx, cy - dy + ny), strokeWidth = 3f)
-                drawLine(c, androidx.compose.ui.geometry.Offset(cx + dx - nx, cy + dy - ny), androidx.compose.ui.geometry.Offset(cx + dx + nx, cy + dy + ny), strokeWidth = 3f)
+        // Haptique : un coup court par passage depuis hors-0 vers ≈0 (≤ 0,5°, jamais en boucle)
+        var prevNiveauLevel by remember { mutableStateOf<Boolean?>(null) }
+        LaunchedEffect(niveauLevel) {
+            val cur = niveauLevel
+            val crossed = cur == true && prevNiveauLevel == false
+            prevNiveauLevel = cur
+            if (crossed && niveauOn && Settings.hapticsEnabled(context)) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+        if (niveauOn && !horizonTilt.isNaN()) {
+            val tilt = horizonTilt
+            val deg = Math.toDegrees(tilt.toDouble()).toFloat()
+            // Couleur de la ligne : pendant une stab, dégradé rouge -> jaune -> vert selon la stabilité
+            val lineColor = if (stabilizing) {
+                val q = stabQuality.coerceIn(0f, 1f)
+                if (q < 0.5f) androidx.compose.ui.graphics.lerp(Color(0xFFFF5252), Color(0xFFFFD54A), q / 0.5f)
+                else androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (q - 0.5f) / 0.5f)
+            } else if (stabStep != null) Color(0xFF00E676)
+            else if (niveauLevel == true) Color(0xFF00E676) else Color(0xCCFFFFFF)
+            // Type « Horizon » : grande ligne d'horizon pivotant autour du centre.
+            // La bande centrale consomme le tap : tap = éteindre le niveau ; tap-focus et pincement épargnés.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .height(NIVEAU_TOUCH_H)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var tapped = true
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                if (ev.changes.count { it.pressed } > 1) { tapped = false; break }
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) break
+                                if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) { tapped = false; break }
+                            }
+                            if (tapped) {
+                                currentEvent.changes.forEach { it.consume() }
+                                niveauOn = false
+                                Settings.setNiveauEnabled(context, false)
+                                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    }
+            ) {
+                androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    val cy = h / 2f
+                    val over = w * (NIVEAU_HORIZON_OVERSCAN / 100f)
+                    rotate(degrees = deg, pivot = androidx.compose.ui.geometry.Offset(w / 2f, cy)) {
+                        drawLine(
+                            color = lineColor,
+                            start = androidx.compose.ui.geometry.Offset(-over, cy),
+                            end = androidx.compose.ui.geometry.Offset(w + over, cy),
+                            strokeWidth = 3.dp.toPx(),
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round
+                        )
+                        val tick = 14.dp.toPx()
+                        drawLine(lineColor, androidx.compose.ui.geometry.Offset(-tick / 2f, cy - tick / 2f), androidx.compose.ui.geometry.Offset(-tick / 2f, cy + tick / 2f), strokeWidth = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                        drawLine(lineColor, androidx.compose.ui.geometry.Offset(w + tick / 2f, cy - tick / 2f), androidx.compose.ui.geometry.Offset(w + tick / 2f, cy + tick / 2f), strokeWidth = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                    }
+                }
+                Text(
+                    text = String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(deg)),
+                    color = lineColor,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .background(Color(0x6605070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                )
             }
         }
 
+        if (niveauOn && !flatTilt.isNaN()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(NIVEAU_FLAT_BOX)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var tapped = true
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                if (ev.changes.count { it.pressed } > 1) { tapped = false; break }
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) break
+                                if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) { tapped = false; break }
+                            }
+                            if (tapped) {
+                                currentEvent.changes.forEach { it.consume() }
+                                niveauOn = false
+                                Settings.setNiveauEnabled(context, false)
+                                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    }
+            ) {
+                val locked = niveauLevel == true
+                val bubbleColor = if (locked) Color(0xFF00E676) else Color(0xCCFFFFFF)
+                androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                    val r = size.minDimension / 2f
+                    val stroke = 3.dp.toPx()
+                    val ring = Color(0x99FFFFFF)
+                    drawCircle(ring, radius = r * 0.92f, center = center, style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke))
+                    drawCircle(ring, radius = r * 0.58f, center = center, style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke))
+                    drawCircle(ring.copy(alpha = 0.45f), radius = r * 0.26f, center = center, style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke))
+                    // réticule central
+                    val tick = r * 0.10f
+                    drawLine(ring, androidx.compose.ui.geometry.Offset(center.x - tick, center.y), androidx.compose.ui.geometry.Offset(center.x + tick, center.y), strokeWidth = stroke)
+                    drawLine(ring, androidx.compose.ui.geometry.Offset(center.x, center.y - tick), androidx.compose.ui.geometry.Offset(center.x, center.y + tick), strokeWidth = stroke)
+                    // bulle : décalée à l'opposé de la gravité projetée, plafonnée au rayon utile
+                    var ox = flatVecX * r * 4.5f
+                    var oy = flatVecY * r * 4.5f
+                    val maxOff = r * 0.74f
+                    val len = kotlin.math.hypot(ox, oy)
+                    if (len > maxOff) { ox = ox / len * maxOff; oy = oy / len * maxOff }
+                    drawCircle(bubbleColor, radius = r * 0.24f, center = androidx.compose.ui.geometry.Offset(center.x + ox, center.y + oy))
+                }
+                Text(
+                    text = String.format(java.util.Locale.FRANCE, "%.1f°", flatTilt),
+                    color = bubbleColor,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .background(Color(0x6605070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        // Lecture de l'angle vertical du téléphone en haut d'écran (0° droit, 90° à plat)
+        if (niveauOn && !verticalTilt.isNaN()) {
+            Text(
+                text = String.format(java.util.Locale.FRANCE, "↕ %.0f°", verticalTilt),
+                color = Color(0xFFECEFF8),
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp)
+                    .background(Color(0x3D05070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            )
+        }
+
+        // Détection doc : indication discrète quand un mode est actif, préfixée par le moteur
+        // (OCV = contour papier OpenCV, ML Kit = union des boîtes de texte).
+        if (docMode != Settings.DOC_DETECT_OFF) {
+            val docTag = if (docMode == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"
+            val docFrameNow = docFrameState.value
+            val docLocked = docFrameNow?.lockState == DocLockState.LOCKED
+            val (docLabel, docFg, docBg) = when {
+                docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
+                // Quad approximé : jamais l'état vert « aligné » (ce n'est pas une cible fiable).
+                docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
+                docFrameNow.aligned -> Triple("ALIGNÉ ($docTag)", Color(0xFF05070F), Color(0xFF00E676))
+                else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 46.dp else 12.dp)
+                    .background(docBg, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            ) {
+                // Cible verrouillée : petit cadenas « bac à sable » dessiné en Canvas (aucun drawable).
+                if (docLocked) {
+                    LockGlyph(color = docFg, modifier = Modifier.size(10.dp))
+                    Spacer(Modifier.size(4.dp))
+                }
+                Text(text = docLabel, color = docFg, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        // Alignement document : UNE impulsion haptique à la transition non-aligné → aligné
+        // (état mémorisé, pas de re-déclenchement tant qu'on reste aligné).
+        // derivedStateOf : le parent n'est invalidé que quand le booléen change, pas à chaque frame.
+        val docAligned by remember { derivedStateOf {
+            val f = docFrameState.value
+            docMode != Settings.DOC_DETECT_OFF && f?.aligned == true && !f.approx
+        } }
+        var prevDocAligned by remember { mutableStateOf(false) }
+        LaunchedEffect(docAligned) {
+            if (docAligned && !prevDocAligned) {
+                if (Settings.hapticsEnabled(context)) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            }
+            prevDocAligned = docAligned
+        }
+        // AF auto : muet pendant la recherche — se déclenche seulement quand OCV a VÉROUILLÉ
+        // une cible (lockState LOCKED), une fois par acquisition.
+        val docFramed by remember { derivedStateOf {
+            docMode != Settings.DOC_DETECT_OFF &&
+                docFrameState.value?.lockState == com.ric.scantoutv5.DocLockState.LOCKED
+        } }
+        var prevDocFramed by remember { mutableStateOf(false) }
+        LaunchedEffect(docFramed) {
+            if (docFramed && !prevDocFramed) {
+                val frame = docFrameState.value
+                if (frame != null && rootSize.width > 0 && rootSize.height > 0) {
+                    val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, rootSize.width.toFloat(), rootSize.height.toFloat())
+                    if (mapped.size == 4) {
+                        val cx = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
+                        val cy = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
+                        android.util.Log.d("ScantoutDoc", "auto-af (approx=${frame.approx}, sharpness=${frame.sharpness})")
+                        focusAtPoint(Offset(cx, cy))
+                        AppToast.post("Mise au point sur le document…")
+                    }
+                }
+            }
+            prevDocFramed = docFramed
+        }
         // Sélecteur de groupe (haut gauche) + badge traitement de fond
-        Row(modifier = Modifier.align(Alignment.TopStart).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopStart)
+                .padding(start = 8.dp, end = 8.dp, top = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         Box {
             TextButton(
                 onClick = { groups = GroupsStore.list(context); groupMenuOpen = true },
@@ -697,22 +1228,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
         Spacer(Modifier.size(8.dp))
         BackgroundWorkBadge()
-        }
-
-        // (les réglages rafale/stabilisation sont dans le menu ⚙)
-
-        // Toggles focus / stab auto / rafale (haut droite)
+        Spacer(Modifier.weight(1f))
+        // Toggles haut-droite
         Row(
-            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = {
-                focusMode = if (focusMode == "spot") "macro" else "spot"
-                Settings.setFocusMode(context, focusMode)
-            }) {
-                Icon(Icons.Default.LocalFlorist, contentDescription = "Mode macro (focus fixe ~40 cm)",
-                    tint = if (focusMode == "macro") Color(0xFF00E5FF) else Color(0x55FFFFFF))
-            }
             if (focusMode == "spot") {
                 IconButton(onClick = {
                     tapFocusOn = !tapFocusOn
@@ -729,10 +1249,38 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
                     tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
             }
+            IconButton(onClick = {
+                niveauOn = !niveauOn
+                Settings.setNiveauEnabled(context, niveauOn)
+            }) {
+                Icon(Icons.Default.LinearScale, contentDescription = "Niveau (ligne d'horizon et angle)",
+                    tint = if (niveauOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+            }
+            IconButton(onClick = {
+                gridOn = !gridOn
+                Settings.setGridEnabled(context, gridOn)
+            }) {
+                Icon(Icons.Default.GridOn, contentDescription = "Grille de cadrage",
+                    tint = if (gridOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+            }
+        }
         }
 
-        // Flash / torche (haut droite, sous les toggles)
-        IconButton(
+        // Détection doc + Flash / torche (haut droite, sous les toggles)
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 56.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = { cycleDocMode() }) {
+                Icon(
+                    Icons.Default.DocumentScanner,
+                    contentDescription = "Détection doc : ${docModeName(docMode)} (tap : OFF → OpenCV → ML Kit)",
+                    tint = if (docMode != Settings.DOC_DETECT_OFF) Color(0xFF00E5FF) else Color(0x55FFFFFF)
+                )
+            }
+            IconButton(
             onClick = {
                 flashStep = (flashStep + 1) % 4
                 // La torche n'est pas mémorisée : au prochain lancement on repart sur flash auto
@@ -743,10 +1291,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     else -> ImageCapture.FLASH_MODE_OFF
                 }
                 camera?.cameraControl?.enableTorch(flashStep == 3)
-            },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 56.dp, end = 8.dp)
+            }
         ) {
             Icon(
                 when (flashStep) {
@@ -758,6 +1303,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 contentDescription = "Flash",
                 tint = Color(0xFFFFEB3B)
             )
+        }
         }
 
         // Vignette dernière capture
@@ -814,7 +1360,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     fired = true
                                     holdingShutter = true
                                     if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    stabCapture()
+                                    stabCapture(requireFraming = true)
                                     holdingShutter = false
                                     continue
                                 }
@@ -927,6 +1473,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         }
                     )
                     DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                        text = { Text("Détection doc : ${docModeName(docMode)}") },
+                        onClick = { cycleDocMode() }
+                    )
+                    DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.MotionPhotosOn, contentDescription = null) },
                         text = { Text("Stab. auto : $stabShots photos") },
                         onClick = {
@@ -1018,7 +1569,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     longFired = true
                                     holdingShutter = false
                                     if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    stabCapture()
+                                    stabCapture(requireFraming = true)
                                     continue
                                 }
                                 val ch = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -1128,7 +1679,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 56.dp)
+                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 82.dp else 56.dp)
                     .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
@@ -1141,7 +1692,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 56.dp)
+                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 82.dp else 56.dp)
                     .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
@@ -1159,7 +1710,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 56.dp)
+                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 82.dp else 56.dp)
                     .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
@@ -1298,6 +1849,132 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }) { Text("Effacer") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Annuler") } }
+        )
+    }
+}
+
+/**
+ * Overlay « détection document » : projette le quad analysé dans la vue (cadrage FILL_CENTER,
+ * identique à la preview) et le trace en cyan, ou en vert quand le document est aligné.
+ * Composant séparé pour que seules ces frames (≤ 5 fps) recomposent cet overlay, jamais l'écran.
+ */
+@Composable
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L) {
+    if (!enabled) return
+    val frame = frameState.value
+    val tracker = remember { OverlayTracker() }
+    // Mémorise les dernières métadonnées d'image connues (dimensions, couleur) pour le fondu de sortie
+    val meta = remember { androidx.compose.runtime.mutableStateOf<DocFrame?>(null) }
+    if (frame != null) meta.value = frame
+    // Détection -> tracker (coordonnées image, indépendantes de la taille de la vue)
+    LaunchedEffect(frame) {
+        val f = frame
+        if (f == null) {
+            tracker.onFrame(null, System.nanoTime())
+        } else {
+            val arr = FloatArray(8) { i ->
+                val pt = f.quad[i / 2]
+                if (i % 2 == 0) pt.x else pt.y
+            }
+            tracker.onFrame(arr, System.nanoTime())
+        }
+    }
+    // Double tap → reset du lissage (recâblage immédiat sur la détection fraîche)
+    LaunchedEffect(resetTick) { if (resetTick != 0L) tracker.reset() }
+    // Boucle de rendu : interpolation temporelle à chaque vsync (60/120 Hz)
+    var out by remember { mutableStateOf<OverlayTracker.Out?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            androidx.compose.runtime.withFrameNanos {
+                out = tracker.sample(System.nanoTime())
+            }
+        }
+    }
+    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+        val o = out ?: return@Canvas
+        val m = meta.value ?: return@Canvas
+        val pts = List(4) { Pt(o.x[it * 2], o.x[it * 2 + 1]) }
+        val mapped = DocGeometry.mapToView(pts, m.width, m.height, size.width, size.height)
+            .map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
+        if (mapped.size != 4) return@Canvas
+        val alpha = o.alpha
+        val col = when {
+            m.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
+            m.aligned -> Color(0xFF00E676)
+            else -> Color(0xFF00E5FF)
+        }.copy(alpha = alpha)
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(mapped[0].x, mapped[0].y)
+            for (i in 1 until 4) lineTo(mapped[i].x, mapped[i].y)
+            close()
+        }
+        drawPath(path, color = col.copy(alpha = col.alpha * (if (m.approx) 0.9f else 0.28f)),
+            style = if (m.approx) {
+                androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = 2.5.dp.toPx(),
+                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
+                )
+            } else {
+                androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
+            })
+        if (m.approx) {
+            for (p in mapped) drawCircle(col, radius = 3.dp.toPx(), center = p)
+            return@Canvas
+        }
+        // équerres de cadrage aux 4 coins (halo + trait net)
+        val arm = 30.dp.toPx()
+        val stroke = 4.5.dp.toPx()
+        val halo = 9.dp.toPx()
+        for (i in 0 until 4) {
+            val p = mapped[i]
+            val prev = mapped[(i + 3) % 4]
+            val nxt = mapped[(i + 1) % 4]
+            val vPrev = prev - p; val vNext = nxt - p
+            val lPrev = kotlin.math.hypot(vPrev.x, vPrev.y)
+            val lNext = kotlin.math.hypot(vNext.x, vNext.y)
+            if (lPrev < 1f || lNext < 1f) continue
+            val uPrev = androidx.compose.ui.geometry.Offset(vPrev.x / lPrev, vPrev.y / lPrev)
+            val uNext = androidx.compose.ui.geometry.Offset(vNext.x / lNext, vNext.y / lNext)
+            val a = androidx.compose.ui.geometry.Offset(p.x + uPrev.x * arm, p.y + uPrev.y * arm)
+            val b = androidx.compose.ui.geometry.Offset(p.x + uNext.x * arm, p.y + uNext.y * arm)
+            listOf(halo to col.copy(alpha = col.alpha * 0.30f), stroke to col).forEach { (w, c) ->
+                drawLine(c, a, p, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                drawLine(c, p, b, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+            drawCircle(col, radius = 3.5.dp.toPx(), center = p)
+        }
+    }
+}
+
+/**
+ * Petit cadenas « bac à sable » dessiné en Canvas : corps arrondi + anse en arc.
+ * Aucun drawable n'est ajouté au projet (contrainte du lot verrouillage de cible).
+ */
+@Composable
+private fun LockGlyph(color: Color, modifier: Modifier = Modifier) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val bodyTop = h * 0.44f
+        // anse : demi-arc ouvert au-dessus du corps
+        drawArc(
+            color = color,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = androidx.compose.ui.geometry.Offset(w * 0.24f, h * 0.04f),
+            size = androidx.compose.ui.geometry.Size(w * 0.52f, h * 0.56f),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = h * 0.13f,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        )
+        // corps arrondi (cadenas fermé)
+        drawRoundRect(
+            color = color,
+            topLeft = androidx.compose.ui.geometry.Offset(0f, bodyTop),
+            size = androidx.compose.ui.geometry.Size(w, h - bodyTop),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.25f, w * 0.25f)
         )
     }
 }
