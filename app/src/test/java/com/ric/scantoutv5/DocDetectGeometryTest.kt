@@ -339,6 +339,30 @@ class DocDetectGeometryTest {
         }
     }
 
+    /**
+     * Non-régression : l'ellipse émise est en repère CAPTEUR ; le passage en repère écran doit
+     * rotationner ses 4 points extrêmes comme ceux d'un quad (sinon ellipse décalée à 90°/270°).
+     */
+    @Test
+    fun ellipseExtremes_tourneParRotateToUpright() {
+        val e = EllipseDetection(cx = 320f, cy = 180f, rx = 120f, ry = 60f, angleDeg = 30f)
+        val (rotated, dims) = DocGeometry.rotateToUpright(
+            DocGeometry.ellipseExtremePoints(e), rotationDegrees = 90, srcW = 640, srcH = 480
+        )
+        assertEquals(480, dims.first)
+        assertEquals(640, dims.second)
+        assertEquals(4, rotated.size)
+        val back = DocGeometry.ellipseFromExtremePoints(rotated[0], rotated[1], rotated[2], rotated[3])
+        assertNotNull(back)
+        // rotation rigide : centre, demi-axes inchangés, angle décalé de 90°
+        assertEquals(299f, back!!.cx, 0.5f)   // srcH-1-cy
+        assertEquals(320f, back.cy, 0.5f)     // cx
+        assertEquals(e.rx, back.rx, 0.5f)
+        assertEquals(e.ry, back.ry, 0.5f)
+        val delta = ((back.angleDeg - e.angleDeg) % 180f + 180f) % 180f
+        assertEquals(90f, delta, 0.5f)
+    }
+
     @Test
     fun circularity_cercleCarreEtLigne() {
         // cercle r=50 : aire πr², périmètre 2πr
