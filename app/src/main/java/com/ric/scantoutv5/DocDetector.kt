@@ -135,6 +135,9 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     // --- Coins manuels (double tap) : l'utilisateur pose 4 coins, suivi Lucas-Kanade ---
     @Volatile private var pendingAutoSelect: FloatArray? = null  // viewX, viewY, viewW, viewH
     @Volatile private var pendingManualClear = false
+    private var manualReanchorTick = 0L
+    private val MANUAL_REANCHOR_EVERY = 20L
+    private val MANUAL_REANCHOR_BLEND = 0.6f
     private val manualPts = ArrayList<Pt>(4)                     // repère capteur (brut)
     private var manualPrev: Mat? = null
     private var manualLost = IntArray(4)
@@ -780,6 +783,29 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             return true
         }
         // Moins de 4 coins : on n'émet rien (le HUD affiche les pastilles), on coupe l'auto-détection.
+        // Re-ancrage périodique : recale les coins sur une détection fraîche qui recouvre la cible
+        // (empêche la dérive/vrillage du suivi LK ; sans candidat, on garde LK tel quel).
+        manualReanchorTick++
+        if (manualPts.size == 4 && manualReanchorTick % MANUAL_REANCHOR_EVERY == 0L) {
+            try {
+                val cands = findQuadCandidates(src)
+                val diag = kotlin.math.hypot(src.cols().toDouble(), src.rows().toDouble()).toFloat()
+                val best = cands.map { it.first }
+                    .filter { c -> meanVertexDist(manualPts, alignCyclic(manualPts, c)) < diag * 0.35f }
+                    .maxByOrNull { DocGeometry.polygonArea(it) }
+                if (best != null) {
+                    for (i in 0 until 4) {
+                        manualPts[i] = Pt(
+                            manualPts[i].x + (best[i].x - manualPts[i].x) * MANUAL_REANCHOR_BLEND,
+                            manualPts[i].y + (best[i].y - manualPts[i].y) * MANUAL_REANCHOR_BLEND
+                        )
+                    }
+                    manualLost = IntArray(4)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Re-ancrage manuel : ${t.message}")
+            }
+        }
         if (manualPts.size < 4) {
             lastEmitted = null
             post(null)

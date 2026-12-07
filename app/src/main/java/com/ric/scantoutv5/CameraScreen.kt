@@ -1929,30 +1929,6 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         val mapped = DocGeometry.mapToView(pts, m.width, m.height, size.width, size.height)
             .map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
         if (mapped.size != 4) return@Canvas
-        // Flèches d'assistance : indiquent la direction de déplacement du tel pour centrer l'objet
-        if (!m.aligned) {
-            val pulse = 0.55f + 0.4f * (0.5f + 0.5f * kotlin.math.sin((System.nanoTime() / 1e9f) * 3.6f))
-            val ac = Color(0xFF00E5FF).copy(alpha = o.alpha * pulse)
-            val cxArr = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
-            val cyArr = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
-            val dx = cxArr - size.width / 2f
-            val dy = cyArr - size.height / 2f
-            val thresh = 30.dp.toPx()
-            val arm = 16.dp.toPx()
-            val sw = 5.dp.toPx()
-            val cap = androidx.compose.ui.graphics.StrokeCap.Round
-            fun chevron(cx: Float, cy: Float, dirX: Float, dirY: Float) {
-                // chevron pointant selon (dirX, dirY) : deux arcs depuis l'apex
-                val px = -dirY; val py = dirX
-                val apex = androidx.compose.ui.geometry.Offset(cx + dirX * arm, cy + dirY * arm)
-                drawLine(ac, apex, androidx.compose.ui.geometry.Offset(cx - dirX * arm * 0.2f + px * arm, cy - dirY * arm * 0.2f + py * arm), strokeWidth = sw, cap = cap)
-                drawLine(ac, apex, androidx.compose.ui.geometry.Offset(cx - dirX * arm * 0.2f - px * arm, cy - dirY * arm * 0.2f - py * arm), strokeWidth = sw, cap = cap)
-            }
-            if (dx < -thresh) { chevron(26.dp.toPx(), size.height / 2f, -1f, 0f) }
-            if (dx > thresh)  { chevron(size.width - 26.dp.toPx(), size.height / 2f, 1f, 0f) }
-            if (dy < -thresh) { chevron(size.width / 2f, 26.dp.toPx(), 0f, -1f) }
-            if (dy > thresh)  { chevron(size.width / 2f, size.height - 26.dp.toPx(), 0f, 1f) }
-        }
         // Forme ronde : tracé de l'ellipse reconstruite depuis les 4 points extrêmes lissés
         // (c ± A, c ± B). Même lissage que le quad, mais aucun warp/correction à la capture.
         if (m.ellipse != null) {
