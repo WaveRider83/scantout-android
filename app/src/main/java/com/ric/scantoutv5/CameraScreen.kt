@@ -261,6 +261,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // HAL, aucune frame livrée à l'analyseur). Le flux est ajouté/retiré au basculement.
     // Les deux analyseurs partagent l'executor « doc-detect » et UN SEUL est attaché à la fois.
     var docMode by remember { mutableStateOf(Settings.docDetectMode(context)) }
+    var ellipsesOn by remember { mutableStateOf(Settings.ocvEllipsesEnabled(context)) }
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
     val docAnalyzer = remember { DocAnalyzer { f -> docFrameState.value = f } }
     val mlKitAnalyzer = remember {
@@ -312,6 +313,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Un seul analyseur attaché au flux, jamais les deux (bascule 0 → 1 → 2 → 0).
     LaunchedEffect(docMode) {
         docAnalyzer.enabled = docMode == Settings.DOC_DETECT_OPENCV
+        docAnalyzer.ellipsesEnabled = ellipsesOn
         mlKitAnalyzer.enabled = docMode == Settings.DOC_DETECT_MLKIT
         docFrameState.value = null // aucun quad résiduel de l'ancien analyseur
         manualAnchored = false
@@ -326,6 +328,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // no-op tant que la caméra n'est pas liée (le bind initial lit déjà docNeedsFrames)
         sessionRebind.bind?.invoke(docNeedsFrames)
     }
+    // Réglage « formes rondes » : appliqué à chaud, sans re-binder le flux.
+    LaunchedEffect(ellipsesOn) { docAnalyzer.ellipsesEnabled = ellipsesOn }
     DisposableEffect(Unit) {
         onDispose {
             imageAnalysis.clearAnalyzer()
@@ -1132,6 +1136,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
                 // Quad approximé : jamais l'état vert « aligné » (ce n'est pas une cible fiable).
                 docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
+                // Ellipse/forme ronde : détection d'affichage (pas de cadrage « ALIGNÉ »).
+                docFrameNow.ellipse != null -> Triple("Forme ronde ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
                 docFrameNow.aligned -> Triple("ALIGNÉ ($docTag)", Color(0xFF05070F), Color(0xFF00E676))
                 else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
@@ -1484,6 +1490,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         text = { Text("Détection doc : ${docModeName(docMode)}") },
                         onClick = { cycleDocMode() }
                     )
+                    if (docMode == Settings.DOC_DETECT_OPENCV) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.CenterFocusStrong, contentDescription = null) },
+                            text = { Text(if (ellipsesOn) "Formes rondes (ellipses) : ON" else "Formes rondes (ellipses) : OFF") },
+                            onClick = {
+                                ellipsesOn = !ellipsesOn
+                                Settings.setOcvEllipsesEnabled(context, ellipsesOn)
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.MotionPhotosOn, contentDescription = null) },
                         text = { Text("Stab. auto : $stabShots photos") },
@@ -1904,6 +1920,34 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         val mapped = DocGeometry.mapToView(pts, m.width, m.height, size.width, size.height)
             .map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
         if (mapped.size != 4) return@Canvas
+        // Forme ronde : tracé de l'ellipse reconstruite depuis les 4 points extrêmes lissés
+        // (c ± A, c ± B). Même lissage que le quad, mais aucun warp/correction à la capture.
+        if (m.ellipse != null) {
+            val col = Color(0xFF00E5FF).copy(alpha = o.alpha)
+            val cx = (mapped[0].x + mapped[2].x) / 2f
+            val cy = (mapped[0].y + mapped[2].y) / 2f
+            val ax = (mapped[0].x - mapped[2].x) / 2f
+            val ay = (mapped[0].y - mapped[2].y) / 2f
+            val bx = (mapped[1].x - mapped[3].x) / 2f
+            val by = (mapped[1].y - mapped[3].y) / 2f
+            val path = androidx.compose.ui.graphics.Path()
+            val steps = 56
+            for (k in 0..steps) {
+                val t = 2.0 * Math.PI * k / steps
+                val ct = kotlin.math.cos(t).toFloat()
+                val st = kotlin.math.sin(t).toFloat()
+                val x = cx + ax * ct + bx * st
+                val y = cy + ay * ct + by * st
+                if (k == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path,
+                color = col.copy(alpha = col.alpha * 0.85f),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx())
+            )
+            for (p in mapped) drawCircle(col, radius = 3.dp.toPx(), center = p)
+            return@Canvas
+        }
         val alpha = o.alpha
         val col = when {
             m.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
