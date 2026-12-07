@@ -45,7 +45,7 @@ object ExportOneDrive {
     // ---------- Export ----------
 
     @SuppressLint("Recycle")
-    fun export(context: Context): Result {
+    fun export(context: Context, onProgress: ((done: Int, total: Int, phase: String) -> Unit)? = null): Result {
         val treeUri = configuredTree(context) ?: return Result.NeedFolder
         val root = try {
             DocumentFile.fromTreeUri(context, treeUri)
@@ -64,8 +64,11 @@ object ExportOneDrive {
         val optDirPath = CapturesStore.optDir(context).absolutePath
         val scansDirPath = CapturesStore.scansDir(context).absolutePath
         var originalsFallback = 0
-        for (f in base.walkTopDown().filter { it.isFile }) {
-            if (f.absolutePath.startsWith(optDirPath)) continue
+        val toCopy = base.walkTopDown().filter { it.isFile && !it.absolutePath.startsWith(optDirPath) }.toList()
+        val total = toCopy.size
+        var done = 0
+        onProgress?.invoke(0, total, "Copie")
+        for (f in toCopy) {
             var src = f
             if (f.absolutePath.startsWith(scansDirPath)) {
                 val opt = CapturesStore.optFile(context, f)
@@ -74,7 +77,10 @@ object ExportOneDrive {
             val rel = f.relativeTo(base).path.split(File.separatorChar)
             val dir = ensureDir(backupDir, rel.dropLast(1)) ?: return Result.Error("Dossier illisible : ${rel.dropLast(1).joinToString("/")}")
             if (writeFile(context, dir, rel.last(), src)) copied++ else return Result.Error("Échec copie : ${f.name}")
+            done++
+            onProgress?.invoke(done, total, "Copie")
         }
+        onProgress?.invoke(total, total, "Fiche PDF…")
 
         // 2) Fiche(s) PDF (captures validées uniquement) — un PDF par groupe si plusieurs groupes
         val validatedByGroup = validatedGroups(context)
