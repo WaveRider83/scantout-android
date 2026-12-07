@@ -356,4 +356,151 @@ object DocGeometry {
         if (perimeter <= 0f) return 0f
         return (4.0 * Math.PI * area / (perimeter.toDouble() * perimeter)).toFloat()
     }
+
+    // ---------------------------------------------------------------------------------------
+    // Ancrage sur trait (double tap) : segment, orientation, redressement du cadre
+    // ---------------------------------------------------------------------------------------
+
+    /** Longueur du segment [a,b]. */
+    fun segmentLength(a: Pt, b: Pt): Float = kotlin.math.hypot(b.x - a.x, b.y - a.y)
+
+    /** Distance signée d'un point à la DROITE infinie passant par (a,b) (0 si segment dégénéré). */
+    fun signedDistanceToLine(p: Pt, a: Pt, b: Pt): Float {
+        val len = segmentLength(a, b)
+        if (len < 1e-4f) return 0f
+        val ux = (b.x - a.x) / len
+        val uy = (b.y - a.y) / len
+        return (p.x - a.x) * -uy + (p.y - a.y) * ux
+    }
+
+    /** Distance absolue d'un point à la DROITE infinie (a,b) — sert à définir la bande de recherche. */
+    fun distanceToLine(p: Pt, a: Pt, b: Pt): Float = abs(signedDistanceToLine(p, a, b))
+
+    /** Distance d'un point au SEGMENT [a,b] — sert au hit-test du double tap sur un trait. */
+    fun distanceToSegment(p: Pt, a: Pt, b: Pt): Float {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val l2 = dx * dx + dy * dy
+        if (l2 < 1e-6f) return kotlin.math.hypot(p.x - a.x, p.y - a.y)
+        val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).coerceIn(0f, 1f)
+        return kotlin.math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+    }
+
+    /**
+     * Inclinaison du trait repliée comme [foldToHorizontal] : un trait HORIZONTAL comme un trait
+     * VERTICAL donnent ~0° (même axe de référence), un diagonal donne ~±45°.
+     */
+    fun lineTiltDeg(a: Pt, b: Pt): Float {
+        if (segmentLength(a, b) < 1e-3f) return Float.NaN
+        return foldToHorizontal(Math.toDegrees(atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())).toFloat())
+    }
+
+    /** Vrai si le trait est quasi horizontal OU vertical (axe fiable pour redresser le cadre). */
+    fun isAxisLine(a: Pt, b: Pt, toleranceDeg: Float = 15f): Boolean {
+        val t = lineTiltDeg(a, b)
+        return !t.isNaN() && abs(t) <= toleranceDeg
+    }
+
+    /**
+     * Candidat trait à ancrer sous un point : parmi des segments de longueur ≥ [minLen] dont la
+     * distance au point est ≤ [maxDist], retient le PLUS LONG. null si aucun.
+     */
+    fun pickLineAt(p: Pt, lines: List<List<Pt>>, maxDist: Float, minLen: Float): List<Pt>? {
+        var best: List<Pt>? = null
+        var bestLen = 0f
+        for (l in lines) {
+            if (l.size < 2) continue
+            val len = segmentLength(l[0], l[1])
+            if (len < minLen) continue
+            if (distanceToSegment(p, l[0], l[1]) > maxDist) continue
+            if (len > bestLen) { bestLen = len; best = listOf(l[0], l[1]) }
+        }
+        return best
+    }
+
+    /**
+     * Redresse un quad sur un trait ancré : l'arête la plus proche du trait est rendue parallèle au
+     * trait (rotation du quad entier autour de son centroïde — la forme rectangulaire est préservée)
+     * puis translatée sur la droite du trait. null si l'arête s'écarte de plus de [maxAngleDeg] du
+     * trait (le trait n'est alors qu'un repère visuel) ou si la translation dépasserait
+     * [maxShiftPx] (garde-fou anti saut).
+     */
+    fun snapQuadToLine(
+        quad: List<Pt>,
+        a: Pt,
+        b: Pt,
+        maxAngleDeg: Float = 12f,
+        maxShiftPx: Float = Float.MAX_VALUE
+    ): List<Pt>? {
+        if (quad.size != 4) return null
+        val len = segmentLength(a, b)
+        if (len < 1e-3f) return null
+        var edge = -1
+        var bestD = Float.MAX_VALUE
+        for (i in 0 until 4) {
+            val p = quad[i]
+            val q = quad[(i + 1) % 4]
+            val d = (distanceToLine(p, a, b) + distanceToLine(q, a, b)) / 2f
+            if (d < bestD) { bestD = d; edge = i }
+        }
+        if (edge < 0) return null
+        val p = quad[edge]
+        val q = quad[(edge + 1) % 4]
+        val angEdge = Math.toDegrees(atan2((q.y - p.y).toDouble(), (q.x - p.x).toDouble())).toFloat()
+        val angLine = Math.toDegrees(atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())).toFloat()
+        var delta = (angEdge - angLine) % 180f
+        if (delta > 90f) delta -= 180f
+        if (delta <= -90f) delta += 180f
+        if (abs(delta) > maxAngleDeg) return null
+        val cx = quad.sumOf { it.x.toDouble() }.toFloat() / 4f
+        val cy = quad.sumOf { it.y.toDouble() }.toFloat() / 4f
+        val rad = Math.toRadians(-delta.toDouble())
+        val c = kotlin.math.cos(rad).toFloat()
+        val s = kotlin.math.sin(rad).toFloat()
+        val rotated = quad.map {
+            val dx = it.x - cx
+            val dy = it.y - cy
+            Pt(cx + dx * c - dy * s, cy + dx * s + dy * c)
+        }
+        val mp = Pt(
+            (rotated[edge].x + rotated[(edge + 1) % 4].x) / 2f,
+            (rotated[edge].y + rotated[(edge + 1) % 4].y) / 2f
+        )
+        val d = signedDistanceToLine(mp, a, b)
+        if (abs(d) > maxShiftPx) return null
+        val nx = -(b.y - a.y) / len
+        val ny = (b.x - a.x) / len
+        return rotated.map { Pt(it.x - d * nx, it.y - d * ny) }
+    }
+
+    /**
+     * Découpe le segment [a,b] au rectangle (0..w-1, 0..h-1) par l'algorithme de Liang–Barsky.
+     * null si le segment est entièrement hors du cadre.
+     */
+    fun clipSegmentToRect(a: Pt, b: Pt, w: Int, h: Int): Pair<Pt, Pt>? {
+        if (w <= 0 || h <= 0) return null
+        var t0 = 0f
+        var t1 = 1f
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val pArr = floatArrayOf(-dx, dx, -dy, dy)
+        val qArr = floatArrayOf(a.x, (w - 1).toFloat() - a.x, a.y, (h - 1).toFloat() - a.y)
+        for (i in 0 until 4) {
+            val p = pArr[i]
+            val q = qArr[i]
+            if (abs(p) < 1e-6f) {
+                if (q < 0f) return null
+                continue
+            }
+            val r = q / p
+            if (p < 0f) {
+                if (r > t1) return null
+                if (r > t0) t0 = r
+            } else {
+                if (r < t0) return null
+                if (r < t1) t1 = r
+            }
+        }
+        return Pt(a.x + t0 * dx, a.y + t0 * dy) to Pt(a.x + t1 * dx, a.y + t1 * dy)
+    }
 }
