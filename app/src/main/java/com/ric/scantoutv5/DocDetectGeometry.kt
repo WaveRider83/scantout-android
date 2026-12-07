@@ -147,6 +147,35 @@ object DocGeometry {
         return abs(sum) / 2f
     }
 
+    /** Distance du centroïde d'un polygone à [p] (Float.MAX_VALUE si le polygone est vide). */
+    fun centroidDist(pts: List<Pt>, p: Pt): Float {
+        if (pts.isEmpty()) return Float.MAX_VALUE
+        var cx = 0f
+        var cy = 0f
+        for (q in pts) { cx += q.x; cy += q.y }
+        val n = pts.size.toFloat()
+        return kotlin.math.hypot(cx / n - p.x, cy / n - p.y)
+    }
+
+    /**
+     * Candidat à ancrer sous le doigt (double tap), parmi [cands] dont les coins sont donnés par
+     * [poly].
+     *
+     * Règle : le PLUS GRAND polygone qui contient [p] — c'est la page. Le plus petit accrochait un
+     * rectangle interne (étiquette, bloc de texte) au lieu du document entier. Sans candidat
+     * contenant [p], repli sur le polygone dont le centroïde est le plus proche, à condition que
+     * cette distance soit ≤ [fallbackRadius] (NaN ou ≤ 0 ⇒ aucun repli). null si rien d'exploitable.
+     */
+    fun <T> pickBestAt(p: Pt, cands: List<T>, fallbackRadius: Float = Float.NaN, poly: (T) -> List<Pt>): T? {
+        val valid = cands.filter { poly(it).size >= 3 }   // un « polygone » à < 3 points n'existe pas
+        if (valid.isEmpty()) return null
+        val containing = valid.filter { pointInPolygon(p, poly(it)) }
+        if (containing.isNotEmpty()) return containing.maxByOrNull { polygonArea(poly(it)) }
+        if (fallbackRadius.isNaN() || fallbackRadius <= 0f) return null
+        val nearest = valid.minByOrNull { centroidDist(poly(it), p) } ?: return null
+        return if (centroidDist(poly(nearest), p) <= fallbackRadius) nearest else null
+    }
+
     /** Angle intérieur (degrés) au sommet [i] d'un polygone fermé, entre arête précédente et suivante. */
     fun interiorAngleDeg(pts: List<Pt>, i: Int): Float {
         if (pts.size < 3) return Float.NaN
