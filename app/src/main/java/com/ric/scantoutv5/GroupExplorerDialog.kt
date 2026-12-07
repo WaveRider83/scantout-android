@@ -121,6 +121,7 @@ fun GroupExplorerDialog(
                     if (pickTarget == null) {
                         Row(
                             Modifier
+                                .height(36.dp)
                                 .horizontalScroll(rememberScrollState())
                                 .padding(top = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -128,6 +129,7 @@ fun GroupExplorerDialog(
                             Text(
                                 "Racine",
                                 style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
                                 fontWeight = if (pendingId == null) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (pendingId == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.clickable { currentId = null }.padding(4.dp)

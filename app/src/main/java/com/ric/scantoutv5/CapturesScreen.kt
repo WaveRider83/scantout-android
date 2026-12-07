@@ -1467,7 +1467,18 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "LIST"))
     val detailState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "DETAIL"))
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { BackgroundWork.run("ocr-sync") { runCatching { com.ric.scantoutv5.wo.OcrCapturesSync.sync(context) } } } }
-    LaunchedEffect(viewMode) { Settings.setViewMode(context, viewMode.name) }
+    var prevViewMode by remember { mutableStateOf(viewMode) }
+    LaunchedEffect(viewMode) {
+        Settings.setViewMode(context, viewMode.name)
+        if (viewMode != prevViewMode) {
+            prevViewMode = viewMode
+            when (viewMode) {
+                ViewMode.GRID -> gridState.scrollToItem(0, 0)
+                ViewMode.DETAIL -> detailState.scrollToItem(0, 0)
+                else -> listState.scrollToItem(0, 0)
+            }
+        }
+    }
     LaunchedEffect(edgeScroll) {
         if (edgeScroll == 0) return@LaunchedEffect
         while (edgeScroll != 0) {
@@ -1819,7 +1830,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             IconButton(modifier = Modifier.size(40.dp), onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
             BackgroundWorkBadge()
             if (selectionMode) {
-                Text("${checked.size + checkedGroups.size}", style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
+                val selCount = checked.size + checkedGroups.size
+                Text("$selCount sélectionnée${if (selCount > 1) "s" else ""}", style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
                 IconButton(modifier = Modifier.size(40.dp), onClick = { shareFiles(selectedFiles(), checkedGroups.toList()) }) {
                     Icon(Icons.Default.Share, modifier = Modifier.size(20.dp), contentDescription = "Partager la sélection",
                         tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3035,7 +3047,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
         OcrSelectionStore.save(context, file.name, shownZones().filter { it.id in selectedIds }.map { it.text })
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Retour") }
             Spacer(Modifier.width(8.dp))
@@ -3063,6 +3075,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             }
         }
 
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         val curBitmap = bitmap
         if (curBitmap != null && imageBitmap != null) {
             val bmpSafe = curBitmap
@@ -3262,6 +3275,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             enabled = editedText.isNotBlank(),
             modifier = Modifier.fillMaxWidth().padding(12.dp)
         ) { Text("Copier") }
+        }
     }
     if (shareDetailDialog) {
         ShareFormatDialog(listOf(file)) { shareDetailDialog = false }
