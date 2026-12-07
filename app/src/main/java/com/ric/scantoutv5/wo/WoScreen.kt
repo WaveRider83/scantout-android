@@ -1883,13 +1883,13 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                                 Text("ⓘ", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             androidx.compose.material3.DropdownMenu(expanded = draftInfoOpen, onDismissRequest = { draftInfoOpen = false }) {
-                                Text(draftInfoText, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+                                Text(draftInfoText, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).widthIn(max = 300.dp), style = MaterialTheme.typography.bodySmall)
                             }
                             IconButton(onClick = { formInfoOpen = true }, modifier = Modifier.size(32.dp)) {
                                 Text("ⓘ", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             androidx.compose.material3.DropdownMenu(expanded = formInfoOpen, onDismissRequest = { formInfoOpen = false }) {
-                                Text("Formulaire dans la mise en page du modèle. Vert = auto-rempli · orange = modifié · rouge = à compléter. « ▾ » = suggestions / valeur auto.", modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+                                Text("Formulaire dans la mise en page du modèle. Vert = auto-rempli · orange = modifié · rouge = à compléter. « ▾ » = suggestions / valeur auto.", modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).widthIn(max = 300.dp), style = MaterialTheme.typography.bodySmall)
                             }
                         }
                         Spacer(Modifier.weight(1f))
