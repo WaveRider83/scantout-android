@@ -62,4 +62,44 @@ class OverlayTrackerTest {
         }
         assertTrue("déviation résiduelle trop grande: $maxDev", maxDev < 6f)
     }
+
+    @Test
+    fun `lissage fort a l arret absorbe un bruit de detection de 3 px`() {
+        val t = OverlayTracker()
+        var now = 1_000_000_000L
+        t.onFrame(quad(100f), now)
+        repeat(60) { now += 16_666_667L; t.sample(now) }   // laisser le ressort se poser
+        var maxDev = 0f
+        // 40 détections bruitées ±3 px à 20 fps, rendu échantillonné à 60 fps
+        repeat(40) { i ->
+            val d = if (i % 2 == 0) 3f else -3f
+            t.onFrame(floatArrayOf(100f + d, 100f, 210f + d, 100f, 210f + d, 210f, 100f + d, 210f), now)
+            repeat(3) {
+                now += 16_666_667L
+                val out = t.sample(now)!!
+                maxDev = maxOf(maxDev, kotlin.math.abs(out.x[0] - 100f))
+            }
+        }
+        assertTrue("le régime « arrêt » doit fortement lisser (maxDev=$maxDev)", maxDev < 2f)
+    }
+
+    @Test
+    fun `regime mouvement rattrape un saut de 200 px en moins de 500 ms`() {
+        val t = OverlayTracker()
+        var now = 1_000_000_000L
+        t.onFrame(quad(100f), now)
+        repeat(60) { now += 16_666_667L; t.sample(now) }
+        var out: OverlayTracker.Out? = null
+        // déplacement franc : la cible doit être rejointe rapidement (lissage faible en mouvement)
+        repeat(10) {
+            t.onFrame(quad(300f), now)
+            repeat(3) { now += 16_666_667L; out = t.sample(now) }
+        }
+        assertNotNull(out)
+        assertTrue(
+            "rattrapage trop lent : x[0]=${out!!.x[0]}",
+            kotlin.math.abs(out!!.x[0] - 300f) < 10f
+        )
+        assertEquals(1f, out!!.alpha, 0.01f)
+    }
 }

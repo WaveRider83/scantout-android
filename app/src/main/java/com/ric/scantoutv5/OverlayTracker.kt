@@ -5,16 +5,36 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Suivi temporel d'un quad pour un rendu "aimanté" :
+ * Suivi temporel d'un quad pour un rendu « aimanté » :
  * - mesure la vitesse de chaque coin à chaque détection (EMA),
- * - extrapole la position entre deux détections (leads caméra limité à 150 ms),
- * - lisse par ressort à amortissement critique (k=260) → aucun overshoot, zéro vibration,
+ * - lisse par ressort à amortissement critique → aucun overshoot,
+ * - **lissage adaptatif** : fort à l'arrêt (le cadre ne tremble plus), faible en mouvement
+ *   (rattrapage rapide), avec **hystérésis** pour ne pas osciller entre les deux régimes,
  * - sur perte de détection : maintien 150 ms puis fondu sur 250 ms, puis abandon.
  *
  * Toutes les coordonnées sont en pixels d'écran, horodatage en nanoTime.
+ *
+ * Réglage fin (jugement au doigt sur S22, UNE constante à la fois) : les quatre constantes
+ * [MOVE_ENTER], [MOVE_EXIT] (seuils d'hystérésis de vitesse, px/s) et les couples
+ * ([TARGET_EMA_REST], [SPRING_K_REST]) / ([TARGET_EMA_MOVE], [SPRING_K_MOVE]) sont les seuls
+ * leviers : « trop nerveux à l'arrêt » ⇒ baisser TARGET_EMA_REST / SPRING_K_REST ;
+ * « n'accroche pas / traîne en mouvement » ⇒ monter TARGET_EMA_MOVE / SPRING_K_MOVE ou baisser
+ * MOVE_ENTER. [GAIN_SMOOTH] évite un saut visible de raideur au passage d'un régime à l'autre.
  */
 class OverlayTracker {
     class Out(val x: FloatArray, val alpha: Float, val active: Boolean)
+
+    // Réglages d'amortissement (ajustés terrain, déc. 2026)
+    private val LEAD_MAX_S = 0.0f       // aucune extrapolation : le magnétisme vient du lissage, pas de l'avance
+    private val VEL_EMA_OLD = 0.8f
+    private val VEL_CLAMP = 2500f       // px/s max par axe
+    private val TARGET_EMA_REST = 0.30f // à l'arrêt : très forte inertie (anti-frémissement)
+    private val TARGET_EMA_MOVE = 0.85f // en mouvement : la cible colle à la détection
+    private val SPRING_K_REST = 140f
+    private val SPRING_K_MOVE = 340f
+    private val MOVE_ENTER = 350f       // px/s : entrée en régime « mouvement »
+    private val MOVE_EXIT = 150f        // px/s : retour au régime « arrêt » (hystérésis)
+    private val GAIN_SMOOTH = 0.25f     // interpolation des gains (par détection)
 
     private val target = FloatArray(8)   // dernière détection
     private val vel = FloatArray(8)      // vitesse lissée par coin (px/s)
@@ -26,12 +46,17 @@ class OverlayTracker {
     private var lastSampleNs = 0L
     private var lostNs = -1L
 
-    // Réglages d'amortissement (ajustés terrain)
-    private val LEAD_MAX_S = 0.0f       // aucune extrapolation : le magnétisme vient du lissage, pas de l'avance
-    private val VEL_EMA_OLD = 0.8f
-    private val VEL_CLAMP_OLD = 2500f
-    private val VEL_CLAMP = 2500f       // px/s max par axe
-    private val TARGET_EMA = 0.52f      // forte inertie : l'aimant résiste au frémissement
+    // --- Régime de lissage adaptatif (vitesse des coins) ---------------------------------------
+    private var moving = false
+    private var gainEma = TARGET_EMA_REST
+    private var gainK = SPRING_K_REST
+
+    /** Attraction renforcée (tel droit + objet centré) : aimantation quasi instantanée. */
+    @Volatile var boost = false
+    private val BOOST_EMA = 0.90f
+    private val BOOST_K = 380f
+    private val BOOST_SNAP = 14f
+    private val SNAP = 8f
 
     /** Quadri interpolé vers la détection courante, null si rien n'a jamais été vu. */
     fun onFrame(quad: FloatArray?, nowNs: Long) {
@@ -48,8 +73,9 @@ class OverlayTracker {
                 }
             }
         }
+        updateGains()
         if (hasTarget) {
-            for (i in 0 until 8) target[i] = TARGET_EMA * quad[i] + (1f - TARGET_EMA) * target[i]
+            for (i in 0 until 8) target[i] = gainEma * quad[i] + (1f - gainEma) * target[i]
         } else {
             quad.copyInto(target)
         }
@@ -58,11 +84,26 @@ class OverlayTracker {
         lastDetectNs = nowNs
     }
 
+    /** Régime de lissage : hystérésis sur la vitesse moyenne des coins, gains interpolés. */
+    private fun updateGains() {
+        var speed = 0f
+        for (i in 0 until 8) speed += kotlin.math.abs(vel[i])
+        speed /= 8f
+        if (!moving && speed > MOVE_ENTER) moving = true
+        else if (moving && speed < MOVE_EXIT) moving = false
+        val baseEma = if (moving) TARGET_EMA_MOVE else TARGET_EMA_REST
+        val baseK = if (moving) SPRING_K_MOVE else SPRING_K_REST
+        val kTarget = if (boost) BOOST_EMA else baseEma
+        val kSpring = if (boost) BOOST_K else baseK
+        gainEma += (kTarget - gainEma) * GAIN_SMOOTH
+        gainK += (kSpring - gainK) * GAIN_SMOOTH
+    }
+
     fun sample(nowNs: Long): Out? {
         if (!hasTarget) return null
         val dt = if (lastSampleNs == 0L) 1f / 120f else ((nowNs - lastSampleNs) / 1e9f).coerceIn(0.001f, 0.05f)
         lastSampleNs = nowNs
-        // extrapolation bornée à 150 ms au-delà de la dernière détection
+        // extrapolation bornée (désactivée : LEAD_MAX_S = 0)
         val lead = min(((nowNs - lastDetectNs) / 1e9f), LEAD_MAX_S)
         val px = FloatArray(8) { target[it] + vel[it] * lead }
         if (!dispInit) {
@@ -70,13 +111,14 @@ class OverlayTracker {
             for (i in 0 until 8) dispVel[i] = 0f
             dispInit = true
         } else {
-            val k = 200f
+            val k = gainK
             val c = 2f * sqrt(k)
-            // Zone de verrouillage « aimant » : si tous les axes sont à moins de 4 px de la cible
+            // Zone de verrouillage « aimant » : si tous les axes sont à moins de 8 px de la cible
             // et que le ressort bouge lentement, on colle exactement (plus de frémissement résiduel).
+            val snap = if (boost) BOOST_SNAP else SNAP
             var closeAll = true
             for (i in 0 until 8) {
-                if (kotlin.math.abs(px[i] - disp[i]) >= 8f || kotlin.math.abs(dispVel[i]) >= 30f) { closeAll = false; break }
+                if (kotlin.math.abs(px[i] - disp[i]) >= snap || kotlin.math.abs(dispVel[i]) >= 30f) { closeAll = false; break }
             }
             if (closeAll) {
                 px.copyInto(disp)
@@ -110,6 +152,10 @@ class OverlayTracker {
         lostNs = -1L
         lastDetectNs = 0L
         lastSampleNs = 0L
+        moving = false
+        gainEma = TARGET_EMA_REST
+        gainK = SPRING_K_REST
+        boost = false
         target.fill(0f); vel.fill(0f); disp.fill(0f); dispVel.fill(0f)
     }
 }

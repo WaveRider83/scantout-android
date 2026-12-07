@@ -2,6 +2,8 @@ package com.ric.scantoutv5
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -262,5 +264,113 @@ class DocDetectGeometryTest {
         // sommet confondu avec son voisin → sommet dégénéré (180°) et non une exception
         val degeneré = listOf(Pt(0f, 0f), Pt(0f, 0f), Pt(0f, 50f), Pt(50f, 50f))
         assertEquals(180f, DocGeometry.interiorAngleDeg(degeneré, 0), 0.01f)
+    }
+
+    // --- Tolérance large : 4-6 sommets → quad ------------------------------------------------
+
+    @Test
+    fun minAreaRectArea_rectangleDroitEtTourne() {
+        assertEquals(400f * 200f, DocGeometry.minAreaRectArea(rect(400f, 200f)), 0.5f)
+        // même rectangle tourné de 30° : le minAreaRect garde l'aire 400×200
+        val a = Math.toRadians(30.0)
+        val rotated = rect(400f, 200f).map {
+            Pt((it.x * Math.cos(a) - it.y * Math.sin(a)).toFloat(), (it.x * Math.sin(a) + it.y * Math.cos(a)).toFloat())
+        }
+        assertEquals(400f * 200f, DocGeometry.minAreaRectArea(rotated), 1f)
+    }
+
+    @Test
+    fun maxSideRatio_detecteLesTranchesAberrantes() {
+        assertEquals(2f, DocGeometry.maxSideRatio(rect(400f, 200f)), 0.01f)
+        val tranche = listOf(Pt(0f, 0f), Pt(1000f, 0f), Pt(1000f, 10f), Pt(0f, 10f))
+        assertEquals(100f, DocGeometry.maxSideRatio(tranche), 0.01f)
+    }
+
+    @Test
+    fun quadFromPolygon_fusionneUnCoinArrondiEnQuad() {
+        // pentagone = rectangle 400×200 dont le coin supérieur droit est coupé par un petit biseau
+        val poly = listOf(
+            Pt(0f, 0f), Pt(360f, 0f), Pt(400f, 40f), Pt(400f, 200f), Pt(0f, 200f)
+        )
+        val quad = DocGeometry.quadFromPolygon(poly)
+        assertNotNull(quad)
+        assertEquals(4, quad!!.size)
+        assertTrue(DocGeometry.isConvexQuad(quad))
+        assertTrue(DocGeometry.isRectangleLike(quad, 45f))
+        // l'aire du quad reste proche de celle du rectangle nominal (le biseau est absorbé)
+        assertTrue(DocGeometry.polygonArea(quad) > 0.94f * 400f * 200f)
+    }
+
+    @Test
+    fun quadFromPolygon_rejetteUnTriangleEtUneTranche() {
+        assertNull(DocGeometry.quadFromPolygon(listOf(Pt(0f, 0f), Pt(100f, 0f), Pt(0f, 100f))))
+        // quadrilatère très allongé (rapport 50:1) : rejeté par le garde-fou de ratio
+        assertNull(
+            DocGeometry.quadFromPolygon(
+                listOf(Pt(0f, 0f), Pt(1000f, 0f), Pt(1000f, 20f), Pt(0f, 20f)),
+                maxDevDeg = 45f, minRectangularity = 0.55f, maxSideRatioLimit = 10f
+            )
+        )
+    }
+
+    // --- Ellipses ---------------------------------------------------------------------------
+
+    @Test
+    fun ellipseExtremes_et_retour() {
+        val e = EllipseDetection(cx = 320f, cy = 180f, rx = 120f, ry = 60f, angleDeg = 30f)
+        val pts = DocGeometry.ellipseExtremePoints(e)
+        assertEquals(4, pts.size)
+        val back = DocGeometry.ellipseFromExtremePoints(pts[0], pts[1], pts[2], pts[3])
+        assertNotNull(back)
+        assertEquals(e.cx, back!!.cx, 0.01f)
+        assertEquals(e.cy, back.cy, 0.01f)
+        assertEquals(e.rx, back.rx, 0.01f)
+        assertEquals(e.ry, back.ry, 0.01f)
+        assertEquals(e.angleDeg, back.angleDeg, 0.01f)
+        // les points extrêmes sont bien sur l'ellipse (distance normalisée = 1)
+        for (p in pts) {
+            val dx = p.x - e.cx
+            val dy = p.y - e.cy
+            val a = Math.toRadians(e.angleDeg.toDouble())
+            val u = dx * Math.cos(a) + dy * Math.sin(a)
+            val v = -dx * Math.sin(a) + dy * Math.cos(a)
+            val d = (u / e.rx) * (u / e.rx) + (v / e.ry) * (v / e.ry)
+            assertEquals(1.0f, d.toFloat(), 0.01f)
+        }
+    }
+
+    /**
+     * Non-régression : l'ellipse émise est en repère CAPTEUR ; le passage en repère écran doit
+     * rotationner ses 4 points extrêmes comme ceux d'un quad (sinon ellipse décalée à 90°/270°).
+     */
+    @Test
+    fun ellipseExtremes_tourneParRotateToUpright() {
+        val e = EllipseDetection(cx = 320f, cy = 180f, rx = 120f, ry = 60f, angleDeg = 30f)
+        val (rotated, dims) = DocGeometry.rotateToUpright(
+            DocGeometry.ellipseExtremePoints(e), rotationDegrees = 90, srcW = 640, srcH = 480
+        )
+        assertEquals(480, dims.first)
+        assertEquals(640, dims.second)
+        assertEquals(4, rotated.size)
+        val back = DocGeometry.ellipseFromExtremePoints(rotated[0], rotated[1], rotated[2], rotated[3])
+        assertNotNull(back)
+        // rotation rigide : centre, demi-axes inchangés, angle décalé de 90°
+        assertEquals(299f, back!!.cx, 0.5f)   // srcH-1-cy
+        assertEquals(320f, back.cy, 0.5f)     // cx
+        assertEquals(e.rx, back.rx, 0.5f)
+        assertEquals(e.ry, back.ry, 0.5f)
+        val delta = ((back.angleDeg - e.angleDeg) % 180f + 180f) % 180f
+        assertEquals(90f, delta, 0.5f)
+    }
+
+    @Test
+    fun circularity_cercleCarreEtLigne() {
+        // cercle r=50 : aire πr², périmètre 2πr
+        val area = (Math.PI * 50 * 50).toFloat()
+        val per = (2 * Math.PI * 50).toFloat()
+        assertEquals(1f, DocGeometry.circularity(area, per), 0.01f)
+        // carré 100×100 : 4πA/P² = π/4
+        assertEquals(0.785f, DocGeometry.circularity(10_000f, 400f), 0.01f)
+        assertEquals(0f, DocGeometry.circularity(10_000f, 0f), 0.001f)
     }
 }

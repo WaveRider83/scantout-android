@@ -39,11 +39,31 @@ data class DocFrame(
     /** Quad APPROXIMÉ (contour ouvert) : affichage seul, jamais de verrou, d'haptique ni de capture. */
     val approx: Boolean = false,
     /** true si ce quad est issu d'un ancrage manuel (double tap), pas de la détection auto. */
-    val manual: Boolean = false
+    val manual: Boolean = false,
+    /**
+     * Ellipse/forme ronde détectée (affichage de l'ellipse au lieu du polygone). Quand elle est
+     * présente, [quad] contient ses 4 points extrêmes (boîte englobante orientée) pour que les
+     * consommateurs existants (AF au centre, cadrage, suivi) continuent de fonctionner sans
+     * changement : aucune correction de perspective n'est appliquée à la capture.
+     */
+    val ellipse: EllipseDetection? = null
 )
 
 /** Machine d'état du verrou de cible : recherche libre, puis cadre, puis cible tenue. */
 enum class DocLockState { SEARCH, FRAMED, LOCKED }
+
+/**
+ * Trait rectiligne ancré par double tap, exprimé en repère ÉCRAN (redressé) pour l'overlay.
+ * [axis] = trait quasi horizontal/vertical (fiable comme axe de redressement du cadre) ;
+ * sinon le trait n'est qu'un repère visuel (bande de recherche + surlignage).
+ */
+data class LineAnchorFrame(
+    val p0: Pt,
+    val p1: Pt,
+    val width: Int,
+    val height: Int,
+    val axis: Boolean
+)
 
 /**
  * Analyseur CameraX OpenCV : Canny + contours → plus grand quad convexe ≥ 4 coins.
@@ -52,10 +72,19 @@ enum class DocLockState { SEARCH, FRAMED, LOCKED }
  * appel OpenCV (coût = un booléen par frame). Les Mats sont réutilisés d'une frame à l'autre.
  * Le résultat est publié sur le thread principal (5 fps max).
  */
-class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Analyzer, AutoCloseable {
+class DocAnalyzer(
+    private val onFrame: (DocFrame?) -> Unit,
+    private val onLine: (List<LineAnchorFrame>) -> Unit = {}
+) : ImageAnalysis.Analyzer, AutoCloseable {
 
     @Volatile
     var enabled: Boolean = false
+
+    /** Formes rondes (ellipses/cercles). Défaut OFF (réglage Settings, activé après tests terrain). */
+    @Volatile
+    var ellipsesEnabled: Boolean = false
+    /** 0 = faible, 1 = normale, 2 = élevée (contours plus tolérants). */
+    @Volatile var sensitivity: Int = 1
 
     private val main = Handler(Looper.getMainLooper())
     private var lastAttemptAt = 0L
@@ -100,6 +129,21 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     private var lastCands: List<Pair<List<Pt>, List<Pt>>> = emptyList()
     /** Quad approximé de la dernière frame (contour ouvert), null quand un quad fermé est trouvé. */
     private var approxQuad: List<Pt>? = null
+    /** Ellipse lissée de la dernière frame (sélection + EMA), null quand aucune forme ronde. */
+    private var lastEllipse: EllipseDetection? = null
+    private var lastEllipseAt = 0L
+    /** Compteur de frames pour le throttle du calcul de netteté. */
+    private var sharpTick = 0L
+    /** Dernière netteté mesurée (variance du Laplacien), recalculée 1 frame sur [SHARPNESS_EVERY]. */
+    private var lastSharpness = Float.NaN
+    /** Trame grise précédente (clone) pour le suivi LK des coins en VERROUILLÉ. */
+    private var lkPrev: Mat? = null
+    /** Tampon de ligne réutilisé pour la copie du plan Y (aucune allocation par frame). */
+    private var rowBuf: ByteArray? = null
+    /** Fenêtre glissante des durées de pipeline (ms) pour moyenner + p95 dans les logs. */
+    private val perfRing = FloatArray(PERF_WINDOW)
+    private var perfCount = 0
+    private var perfIndex = 0
     /** Tap en attente (repère image redressée), consommé par [analyze]. */
     @Volatile
     private var pendingLockAt: Pt? = null
@@ -109,10 +153,30 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     // --- Coins manuels (double tap) : l'utilisateur pose 4 coins, suivi Lucas-Kanade ---
     @Volatile private var pendingAutoSelect: FloatArray? = null  // viewX, viewY, viewW, viewH
     @Volatile private var pendingManualClear = false
+    private var manualReanchorTick = 0L
+    private val MANUAL_REANCHOR_EVERY = 20L
+    private val MANUAL_REANCHOR_BLEND = 0.6f
     private val manualPts = ArrayList<Pt>(4)                     // repère capteur (brut)
     private var manualPrev: Mat? = null
     private var manualLost = IntArray(4)
     private var manualLockedAt = 0L
+
+    // --- Trait ancré (double tap sur un long bord, HoughLinesP) : UN SEUL trait, suivi LK ---
+    @Volatile private var pendingLineClear = false
+    /** Trait ancré actif. Repère CAPTEUR : 2 points INTÉRIEURS (25 % et 75 % du segment ancré). */
+    /** Trait ancré (multi-trait) : chaque ancre suit ses 2 points intérieurs (25/75 %). */
+    private class LineAnchor(var a: Pt, var b: Pt) {
+        var prev: Mat? = null
+        var lost = 0
+        var reanchorTick = 0L
+    }
+    private val lineAnchors = ArrayList<LineAnchor>()
+    private val MAX_LINE_ANCHORS = 4
+    private var lineWasEmitted = false
+    /** Palier d'élargissement de la bande de recherche autour du trait (>= size ⇒ pleine image). */
+    private var bandStep = 0
+    /** Palier de recherche partant du centre (ou du trait) puis s'élargissant. */
+    private var centerStep = 0
 
     /**
      * Tap sur le preview (coordonnées de l'image redressée) : verrouille le candidat sous le doigt,
@@ -138,6 +202,11 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         pendingManualClear = true
     }
 
+    /** Détache le trait ancré (double tap sur le trait) : retour à la détection auto. */
+    fun requestLineClear() {
+        pendingLineClear = true
+    }
+
     override fun analyze(image: ImageProxy) {
         try {
             if (!enabled || closed) return
@@ -151,11 +220,48 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             val rotationDeg = image.imageInfo.rotationDegrees
             val srcW = src.cols()
             val srcH = src.rows()
+            // Trait(s) ancré(s) : libération explicite demandée (changement de mode…).
+            if (pendingLineClear) {
+                pendingLineClear = false
+                if (lineAnchors.isNotEmpty()) {
+                    clearLineAnchors()
+                    AppToast.post("Traits détachés")
+                }
+            }
             // Mode coins manuels prioritaire : suivi LK, court-circuite la détection auto.
             if (handleManual(now, rotationDeg, srcW, srcH, src)) return
-            val candidates = findQuadCandidates(src)
-            // Mêmes candidats dans le repère écran, pour le hit-test du tap.
-            lastCands = candidates.map { it.first to DocGeometry.rotateToUpright(it.first, rotationDeg, srcW, srcH).first }
+            // Trait ancré : suivi LK des 2 points intérieurs (25 % / 75 % du segment).
+            if (lineAnchors.isNotEmpty()) for (anchor in lineAnchors) trackAnchorLine(src, anchor)
+            // Balayage des traits perdus après le suivi (évite la modif pendant l'itération).
+            val dead = lineAnchors.filter { it.lost > LINE_LOST_FRAMES }
+            if (dead.isNotEmpty()) {
+                dead.forEach { it.prev?.release() }
+                lineAnchors.removeAll(dead.toSet())
+                AppToast.post(if (lineAnchors.isEmpty()) "Trait perdu — retour à la détection auto" else "Un trait perdu — ${lineAnchors.size} restant(s)")
+            }
+            // Suivi LK en VERROUILLÉ : on saute la détection complète (CLAHE + bilateral + Canny +
+            // seuillages) 2 frames sur 3 et on suit les 4 coins au flux optique ; une frame sur
+            // [LK_REDETECT_EVERY] relance la détection pour recaler. Un tap/double tap en attente
+            // force aussi la détection (le hit-test a besoin de candidats frais).
+            val wantTap = pendingAutoSelect != null || pendingLockAt != null || pendingUnlock
+            val canTrack = !wantTap && lockState == DocLockState.LOCKED && lastQuad != null &&
+                lastQuadRot == rotationDeg && lkPrev != null &&
+                frameCount % LK_REDETECT_EVERY != 0L
+            val tracked = if (canTrack) trackLockedQuad(src) else null
+            if (tracked != null) lastPath = "lk"
+            val candidates = if (tracked == null) {
+                findQuadCandidates(src).also { cands ->
+                    // Mêmes candidats dans le repère écran, pour le hit-test du tap.
+                    lastCands = cands.map { it.first to DocGeometry.rotateToUpright(it.first, rotationDeg, srcW, srcH).first }
+                }
+            } else emptyList()
+            // Re-ancrage périodique du trait sur une détection fraîche (anti-dérive du suivi LK).
+            if (lineAnchors.isNotEmpty() && tracked == null) {
+                for (anchor in lineAnchors) {
+                    anchor.reanchorTick++
+                    if (anchor.reanchorTick % LINE_REANCHOR_EVERY == 0L) reanchorLine(anchor)
+                }
+            }
 
             // Sélection auto d'objet (double tap) : ancre le plus GRAND candidat sous le doigt (la
             // page) ; à défaut, re-détection ciblée autour du doigt (ROI, seuils abaissés) — sinon toast.
@@ -166,12 +272,49 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 val p = DocGeometry.unmapFromView(Pt(req[0], req[1]), uprightW, uprightH, req[2], req[3])
                 var hit: List<Pt>? = null          // repère CAPTEUR (celui de manualPts)
                 var source = "none"
+                var tapHandled = false
+                // a) Tap sur un trait DÉJÀ ancré → on détache CE trait (toggle).
+                //    Sinon un long trait droit sous le doigt est ancré (prioritaire sur le quad, choix Ric).
                 if (p != null) {
-                    // a) parmi les quads DÉJÀ détectés : le plus GRAND qui contient le doigt (la
+                    val pRaw = DocGeometry.unrotateToRaw(p, rotationDeg, srcW, srcH)
+                    val segRadius = kotlin.math.hypot(srcW.toDouble(), srcH.toDouble()).toFloat() * LINE_HIT_RADIUS_RATIO
+                    var hitIdx = -1
+                    var bestD = segRadius
+                    for (i in lineAnchors.indices) {
+                        val d = distPointToSegment(pRaw, lineAnchors[i].a, lineAnchors[i].b)
+                        if (d < bestD) { bestD = d; hitIdx = i }
+                    }
+                    if (hitIdx >= 0) {
+                        val removed = lineAnchors.removeAt(hitIdx)
+                        removed.prev?.release()
+                        AppToast.post("Trait détaché (${lineAnchors.size}/$MAX_LINE_ANCHORS)")
+                        tapHandled = true
+                    } else {
+                        val lineFirst = pickLineUnder(p, rotationDeg, srcW, srcH)
+                        if (lineFirst != null) {
+                            if (lineAnchors.size >= MAX_LINE_ANCHORS) {
+                                AppToast.post("$MAX_LINE_ANCHORS traits max — double tap sur un trait pour le détacher")
+                            } else {
+                                manualPts.clear(); manualLost = IntArray(4); manualLockedAt = 0L
+                                manualPrev?.release(); manualPrev = null
+                                val a = lineFirst[0]; val b = lineFirst[1]
+                                lineAnchors.add(LineAnchor(
+                                    Pt(a.x + (b.x - a.x) * 0.25f, a.y + (b.y - a.y) * 0.25f),
+                                    Pt(a.x + (b.x - a.x) * 0.75f, a.y + (b.y - a.y) * 0.75f)
+                                ))
+                                bandStep = 0
+                                AppToast.post("Trait ancré (${lineAnchors.size}/$MAX_LINE_ANCHORS)")
+                            }
+                            tapHandled = true
+                        }
+                    }
+                }
+                if (!tapHandled && p != null) {
+                    // Parmi les quads DÉJÀ détectés : le plus GRAND qui contient le doigt (la
                     // page) — le plus petit accrochait un rectangle interne (étiquette, texte).
                     hit = DocGeometry.pickBestAt(p, lastCands) { it.second }?.first
                     if (hit != null) source = "cands" else {
-                        // b) sinon re-détection locale autour du doigt, sur la trame brute.
+                        // re-détection locale autour du doigt, sur la trame brute.
                         val pRaw = DocGeometry.unrotateToRaw(p, rotationDeg, srcW, srcH)
                         hit = detectQuadNear(src, pRaw)
                         if (hit != null) source = "roi"
@@ -200,8 +343,10 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                     for (q in hit) manualPts.add(Pt(q.x, q.y))
                     manualLost = IntArray(4); manualLockedAt = 0L
                     manualPrev?.release(); manualPrev = null
+                    // Ancre quad exclusive avec les traits : on efface les traits.
+                    clearLineAnchors()
                     AppToast.post("Contour ancré automatiquement — double tap pour effacer")
-                } else {
+                } else if (!tapHandled) {
                     AppToast.post("Aucun contour trouvé ici")
                 }
             }
@@ -216,44 +361,83 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             }
 
             val diag = kotlin.math.hypot(srcW.toDouble(), srcH.toDouble()).toFloat()
+            // Trait ancré : la recherche se resserre sur une bande autour du trait, élargie
+            // progressivement (paliers BAND_RATIOS) jusqu'à couvrir toute l'image si rien n'y est
+            // trouvé. Sans trait ancré : comportement d'origine inchangé.
+            val searchCands: List<Pair<List<Pt>, Double>> = if (lineAnchors.isEmpty()) candidates else {
+                val bandW = if (bandStep < BAND_RATIOS.size) BAND_RATIOS[bandStep] * diag else Float.MAX_VALUE
+                val inside = candidates.filter { c ->
+                    c.first.any { pt -> lineAnchors.any { a -> DocGeometry.distanceToLine(pt, a.a, a.b) <= bandW } }
+                }
+                bandStep = when {
+                    inside.isEmpty() && bandStep < BAND_RATIOS.size -> bandStep + 1
+                    inside.isNotEmpty() && bandStep > 0 -> bandStep - 1
+                    else -> bandStep
+                }
+                if (bandStep >= BAND_RATIOS.size) candidates else inside   // dernier palier : pleine image
+            }
             val ref = lastQuad
             // VERROUILLÉ : un candidat n'est accepté que s'il reste près du quad suivi (< 0.35 diag) ;
             // les autres sont ignorés (la cible ne saute plus sur un autre document).
             val pool = if (lockState == DocLockState.LOCKED && ref != null) {
-                candidates.filter { meanVertexDist(ref, alignCyclic(ref, it.first)) < diag * LOCK_RADIUS_RATIO }
-            } else candidates
-            val closedQuad = stabilize(pool, rotationDeg, now, srcW, srcH)
+                searchCands.filter { meanVertexDist(ref, alignCyclic(ref, it.first)) < diag * LOCK_RADIUS_RATIO }
+            } else searchCands
+            val lineCenter = if (lineAnchors.isEmpty()) null else Pt(
+                (lineAnchors.sumOf { (it.a.x + it.b.x).toDouble() } / (2.0 * lineAnchors.size)).toFloat(),
+                (lineAnchors.sumOf { (it.a.y + it.b.y).toDouble() } / (2.0 * lineAnchors.size)).toFloat()
+            )
+            val closedRaw = tracked ?: stabilize(pool, rotationDeg, now, srcW, srcH, lineCenter)
+            // Trait ancré ET quasi horizontal/vertical : il sert d'axe au cadre — arête la plus
+            // proche rendue parallèle au trait puis posée dessus (rotation + translation, forme
+            // préservée). Trait diagonal : simple repère visuel, aucun redressement.
+            val axisAnchor = lineAnchors.firstOrNull { DocGeometry.isAxisLine(it.a, it.b) }
+            val axisT0 = axisAnchor?.a
+            val axisT1 = axisAnchor?.b
+            val snapped = if (closedRaw != null && axisT0 != null && axisT1 != null) {
+                DocGeometry.snapQuadToLine(closedRaw, axisT0, axisT1, LINE_SNAP_MAX_ANGLE_DEG, LINE_SNAP_MAX_SHIFT_RATIO * diag)
+            } else null
+            val closedQuad = snapped ?: closedRaw
+            if (tracked != null) { lastQuad = tracked; lastQuadAt = now }
+            if (snapped != null) { lastQuad = snapped; lastQuadAt = now }
             // Quad approximé : uniquement quand aucun quad fermé n'est trouvé ET qu'aucune cible
             // n'est suivie. Affichage seul (heuristique de visée) : ni verrou, ni haptique, ni capture.
-            val approx = approxQuad
+            // Trait ancré + axe fiable : l'approximé est lui aussi redressé/posé sur le trait (le
+            // cadre « s'accroche » visuellement même quand aucun quad fermé n'existe).
+            val approxRaw = approxQuad
+            val approx = if (approxRaw != null && axisT0 != null && axisT1 != null) {
+                DocGeometry.snapQuadToLine(approxRaw, axisT0, axisT1, LINE_SNAP_MAX_ANGLE_DEG, LINE_SNAP_MAX_SHIFT_RATIO * diag) ?: approxRaw
+            } else approxRaw
             // Verroué : si aucun quad fermé n'est trouvé (flou de mouvement…), on suit le quad
             // approximé comme « prothèse » d'affichage — ni capture ni haptique (useApprox), mais le verrou ne décroche pas.
             val trackApprox = closedQuad == null && lockState == DocLockState.LOCKED && approx != null
             val useApprox = (closedQuad == null && lockState == DocLockState.SEARCH && approx != null) || trackApprox
             val quad = closedQuad ?: if (useApprox) approx else null
+            if (quad != null) lastEllipse = null
+            // Formes rondes : uniquement si aucun quad valide n'a été trouvé, et jamais pendant le
+            // suivi d'une cible (le quad reste prioritaire). Réglage `ellipsesEnabled` (défaut OFF).
+            val ellipse = if (closedQuad == null && approx == null && ellipsesEnabled &&
+                lockState == DocLockState.SEARCH
+            ) {
+                findEllipseCandidate(src)?.let { stabilizeEllipse(it, srcW, srcH, now) }
+            } else null
             stepLock(closedQuad != null || trackApprox, now)
             frameCount++
 
             val frame: DocFrame?
-            if (quad != null) {
-                val rotation = rotationDeg
-                val (upright, dims) = DocGeometry.rotateToUpright(quad, rotation, srcW, srcH)
-                val tilt = DocGeometry.quadTiltDeg(upright)
-                var sharp = Float.NaN
-                val lapMat = lap
-                // Netteté : inutile sur un quad approximé (pas d'haptique ni d'AF associés).
-                if (lapMat != null && !useApprox) {
-                    Imgproc.Laplacian(src, lapMat, CvType.CV_64F)
-                    val m = MatOfDouble(); val sd = MatOfDouble()
-                    Core.meanStdDev(lapMat, m, sd)
-                    val sdArr = sd.toArray()
-                    if (sdArr.isNotEmpty()) sharp = (sdArr[0] * sdArr[0]).toFloat()
-                    m.release(); sd.release()
+            if (quad != null || ellipse != null) {
+                val (upright, dims) = if (quad != null) {
+                    DocGeometry.rotateToUpright(quad, rotationDeg, srcW, srcH)
+                } else {
+                    DocGeometry.rotateToUpright(DocGeometry.ellipseExtremePoints(ellipse!!), rotationDeg, srcW, srcH)
                 }
+                val isEllipse = ellipse != null
+                val tilt = if (isEllipse) Float.NaN else DocGeometry.quadTiltDeg(upright)
+                // Netteté : inutile sur un quad approximé ou une ellipse (pas d'haptique ni d'AF).
+                val sharp = if (useApprox || isEllipse) Float.NaN else measureSharpness(src)
                 val lockAge = if (lockState == DocLockState.LOCKED) now - lockedAt else 0L
                 frame = DocFrame(
                     upright, dims.first, dims.second, tilt, DocGeometry.isAligned(tilt), sharp,
-                    lockState, lockAge, useApprox
+                    lockState, lockAge, useApprox, ellipse = ellipse
                 )
                 lastValidAt = now
                 lastEmitted = frame
@@ -265,19 +449,36 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 post(null)
             }
 
+            // Overlay du trait ancré (repère écran, découpé au cadre image) : il reste visible tant
+            // qu'il est suivi, même sans quad détecté.
+            if (lineAnchors.isNotEmpty()) emitLines(rotationDeg, srcW, srcH)
+            else if (lineWasEmitted) {
+                lineWasEmitted = false
+                postLine(emptyList())
+            }
+
+            // Trame de référence du suivi LK : clonée seulement quand un verrou est en cours
+            // (sinon elle ne servirait jamais et coûterait une copie par frame).
+            if (lockState != DocLockState.SEARCH) snapshotLk(src) else { lkPrev?.release(); lkPrev = null }
+
+            val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
+            perfRing[perfIndex] = elapsedMs.toFloat()
+            perfIndex = (perfIndex + 1) % PERF_WINDOW
+            if (perfCount < PERF_WINDOW) perfCount++
+
             if (logBurst > 0 || now - lastLogAt >= LOG_INTERVAL_MS) {
                 if (logBurst > 0) logBurst--
                 lastLogAt = now
                 val f = lastEmitted
                 // Temps plein pipeline (copie du plan Y, CLAHE, détection, netteté, projection).
-                val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
                 Log.d(
                     TAG,
                     String.format(
                         Locale.US,
-                        "detect[%d] %.1f ms (%dx%d rot=%d) path=%s quad=%s tilt=%s lock=%s",
-                        frameCount, elapsedMs, srcW, srcH, rotationDeg, lastPath,
+                        "detect[%d] %.1f ms %s (%dx%d rot=%d) path=%s quad=%s ellipse=%s tilt=%s lock=%s",
+                        frameCount, elapsedMs, perfStats(), srcW, srcH, rotationDeg, lastPath,
                         if (f == null) "non" else "oui",
+                        if (ellipse == null) "non" else String.format(Locale.US, "oui(%.0fx%.0f)", ellipse.rx * 2, ellipse.ry * 2),
                         if (f == null) "-" else String.format(Locale.US, "%.1f°", f.tiltDeg),
                         lockState.name
                     )
@@ -309,7 +510,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
         if (rowStride < w * pixelStride) return null
-        val rowBytes = ByteArray(rowStride)
+        val rowBytes = rowBuf?.takeIf { it.size >= rowStride } ?: ByteArray(rowStride).also { rowBuf = it }
         for (y in 0 until h) {
             buffer.position(y * rowStride)
             val available = minOf(rowStride, buffer.remaining())
@@ -372,6 +573,42 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                             approx.release()
                         }
                     }
+                    // Tolérance large (écrans, tableaux, objets à coins arrondis) : un contour à
+                    // 4-6 sommets est ramené à un quad si la forme reste crédible. Garde-fous
+                    // anti faux positifs : convexité, angles, rectangularité, rapport de côtés.
+                    // Score légèrement pénalisé : un quad strict de taille voisine gagne toujours.
+                    if (kept == null) {
+                        for (eps in doubleArrayOf(0.02, 0.03, 0.045, 0.06)) {
+                            val approx = MatOfPoint2f()
+                            try {
+                                Imgproc.approxPolyDP(curve, approx, eps * perimeter, true)
+                                val n = approx.total()
+                                if (n < 4L || n > 6L) continue
+                                val poly = approx.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
+                                val quadPts = if (n == 4L) {
+                                    if (!DocGeometry.isConvexQuad(poly)) continue
+                                    if (!DocGeometry.isRectangleLike(poly, TOLERANT_ANGLE_DEV_DEG)) continue
+                                    if (DocGeometry.maxSideRatio(poly) > TOLERANT_MAX_SIDE_RATIO) continue
+                                    poly
+                                } else {
+                                    DocGeometry.quadFromPolygon(
+                                        poly,
+                                        TOLERANT_ANGLE_DEV_DEG,
+                                        TOLERANT_MIN_RECTANGULARITY,
+                                        TOLERANT_MAX_SIDE_RATIO
+                                    ) ?: continue
+                                }
+                                val rect = DocGeometry.minAreaRectArea(quadPts).toDouble()
+                                if (rect <= 0.0) continue
+                                val rectangularity = (DocGeometry.polygonArea(quadPts) / rect.toFloat()).coerceIn(0f, 1f)
+                                if (rectangularity < TOLERANT_MIN_RECTANGULARITY) continue
+                                kept = quadPts to (area * rectangularity * TOLERANT_SCORE_PENALTY)
+                                break
+                            } finally {
+                                approx.release()
+                            }
+                        }
+                    }
                     if (kept != null) out.add(kept)
                 } finally {
                     curve.release()
@@ -383,16 +620,23 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         return out
     }
 
-    /** Sélectionne le quad le plus proche du précédent (anti-saut de cible), puis lissage temporel. */
-    private fun stabilize(cands: List<Pair<List<Pt>, Double>>, rot: Int, now: Long, w: Int, h: Int): List<Pt>? {
+    /**
+     * Sélectionne le quad le plus proche du précédent (anti-saut de cible), puis lissage temporel.
+     * En acquisition initiale, la cible est cherchée AUTOUR DE [center] (centre image, ou milieu du
+     * trait ancré) puis le rayon s'élargit progressivement si rien n'y est trouvé (voir [pickInitial]).
+     */
+    private fun stabilize(
+        cands: List<Pair<List<Pt>, Double>>, rot: Int, now: Long, w: Int, h: Int, center: Pt? = null
+    ): List<Pt>? {
         if (cands.isEmpty()) return null
         val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
         val prev = lastQuad
         if (prev == null || lastQuadRot != rot || now - lastQuadAt > 1500L) {
-            val pick = cands.maxByOrNull { it.second }!!.first
+            val pick = pickInitial(cands, w, h, center) ?: return null
             lastQuad = pick; lastQuadRot = rot; lastQuadAt = now
             return pick
         }
+
         var best: List<Pt>? = null
         var bestDist = Float.MAX_VALUE
         for ((pts, _) in cands) {
@@ -417,6 +661,234 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         }
         lastQuad = smoothed; lastQuadAt = now
         return smoothed
+    }
+
+    /**
+     * Acquisition initiale : le candidat le mieux noté DANS un rayon croissant autour de [center]
+     * (centre de l'image, ou milieu du trait ancré). Tant qu'aucun candidat n'est assez près, le
+     * rayon s'élargit d'un palier par frame (recherche centrée → balayage). Au-delà du dernier
+     * palier, tous les candidats sont acceptés (comportement d'origine : meilleur score de forme).
+     */
+    private fun pickInitial(cands: List<Pair<List<Pt>, Double>>, w: Int, h: Int, center: Pt?): List<Pt>? {
+        if (cands.isEmpty()) return null
+        val cx = center?.x ?: (w / 2f)
+        val cy = center?.y ?: (h / 2f)
+        val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
+        if (centerStep < CENTER_RATIOS.size) {
+            val r = CENTER_RATIOS[centerStep] * diag
+            val near = cands.filter { c -> DocGeometry.centroidDist(c.first, Pt(cx, cy)) <= r }
+            if (near.isEmpty()) {
+                centerStep++
+                return null
+            }
+            centerStep = 0
+            return near.maxByOrNull { it.second }!!.first
+        }
+        return cands.maxByOrNull { it.second }!!.first
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Ancrage sur trait rectiligne (double tap quand aucun quad n'est détectable)
+    // -------------------------------------------------------------------------------------
+
+    /** Extrémités PLEINES d'un trait, reconstruites depuis ses 2 points intérieurs suivis (25 %/75 %). */
+    private fun lineEnds(a: Pt, b: Pt): Pair<Pt, Pt> {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        return Pt(a.x - dx * 0.5f, a.y - dy * 0.5f) to Pt(b.x + dx * 0.5f, b.y + dy * 0.5f)
+    }
+
+    /** Distance point→segment (repère capteur brut). */
+    private fun distPointToSegment(p: Pt, a: Pt, b: Pt): Float {
+        val abx = b.x - a.x; val aby = b.y - a.y
+        val len2 = abx * abx + aby * aby
+        val t = if (len2 > 1e-6f) ((p.x - a.x) * abx + (p.y - a.y) * aby) / len2 else 0f
+        val tc = t.coerceIn(0f, 1f)
+        val dx = p.x - (a.x + tc * abx); val dy = p.y - (a.y + tc * aby)
+        return kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+    }
+
+    /**
+     * Cherche, sur la trame Canny de la frame courante, le plus LONG trait rectiligne passant près
+     * du point touché (repère écran). HoughLinesP ; longueur minimale [MIN_LINE_LEN_RATIO] ×
+     * diagonale (un « long trait », pas un détail de texture). Retourne le segment en repère CAPTEUR.
+     */
+    private fun pickLineUnder(pUpright: Pt, rotationDeg: Int, srcW: Int, srcH: Int): List<Pt>? {
+        val e = edges ?: return null
+        val diag = kotlin.math.hypot(srcW.toDouble(), srcH.toDouble()).toFloat()
+        val lines = Mat()
+        try {
+            Imgproc.HoughLinesP(
+                e, lines, 1.0, Math.PI / 180.0,
+                HOUGH_THRESHOLD,
+                (MIN_LINE_LEN_RATIO * diag).toDouble(),
+                (MAX_LINE_GAP_RATIO * minOf(srcW, srcH)).toDouble().coerceAtLeast(4.0)
+            )
+            if (lines.cols() == 0) return null
+            val upright = ArrayList<List<Pt>>(lines.rows())
+            val raw = ArrayList<List<Pt>>(lines.rows())
+            for (i in 0 until lines.rows()) {
+                val v = lines.get(i, 0) ?: continue
+                if (v.size < 4) continue
+                val a = Pt(v[0].toFloat(), v[1].toFloat())
+                val b = Pt(v[2].toFloat(), v[3].toFloat())
+                if (DocGeometry.segmentLength(a, b) < MIN_LINE_LEN_RATIO * diag) continue
+                val up = DocGeometry.rotateToUpright(listOf(a, b), rotationDeg, srcW, srcH).first
+                upright.add(up)
+                raw.add(listOf(a, b))
+            }
+            val idx = indexOfLineUnder(pUpright, upright, LINE_HIT_RADIUS_RATIO * diag)
+            return if (idx >= 0) raw[idx] else null
+        } catch (t: Throwable) {
+            Log.w(TAG, "HoughLinesP : ${t.message}")
+            return null
+        } finally {
+            lines.release()
+        }
+    }
+
+    /** Index du plus long trait à ≤ [maxDist] du point (repère écran), -1 si aucun. */
+    private fun indexOfLineUnder(p: Pt, lines: List<List<Pt>>, maxDist: Float): Int {
+        var best = -1
+        var bestLen = 0f
+        for (i in lines.indices) {
+            val l = lines[i]
+            if (l.size < 2) continue
+            if (DocGeometry.distanceToSegment(p, l[0], l[1]) > maxDist) continue
+            val len = DocGeometry.segmentLength(l[0], l[1])
+            if (len > bestLen) { bestLen = len; best = i }
+        }
+        return best
+    }
+
+    /** Ancre UN SEUL trait (repère capteur) : points intérieurs 25 % / 75 %, suivis au flux optique. */
+    /** Suivi LK des 2 points intérieurs d'un trait ; perte prolongée → marqué perdu, balayé par l'appelant. */
+    private fun trackAnchorLine(src: Mat, anchor: LineAnchor) {
+        val prev = anchor.prev
+        if (prev != null && prev.cols() == src.cols() && prev.rows() == src.rows()) {
+            var lost = false
+            try {
+                val from = org.opencv.core.MatOfPoint2f(
+                    org.opencv.core.Point(anchor.a.x.toDouble(), anchor.a.y.toDouble()),
+                    org.opencv.core.Point(anchor.b.x.toDouble(), anchor.b.y.toDouble())
+                )
+                val to = org.opencv.core.MatOfPoint2f()
+                val status = org.opencv.core.MatOfByte()
+                val err = org.opencv.core.MatOfFloat()
+                Video.calcOpticalFlowPyrLK(prev, src, from, to, status, err, Size(21.0, 21.0), 3)
+                val pts = to.toArray()
+                val st = status.toArray()
+                if (pts.size >= 2 && st.size >= 2 && st[0].toInt() == 1 && st[1].toInt() == 1) {
+                    anchor.a = Pt(pts[0].x.toFloat(), pts[0].y.toFloat())
+                    anchor.b = Pt(pts[1].x.toFloat(), pts[1].y.toFloat())
+                } else lost = true
+                from.release(); to.release(); status.release(); err.release()
+            } catch (t: Throwable) {
+                Log.w(TAG, "LK trait : ${t.message}")
+                lost = true
+            }
+            anchor.lost = if (lost) anchor.lost + 1 else 0
+        }
+        anchor.prev?.release()
+        anchor.prev = src.clone()
+    }
+
+    /**
+     * Re-ancrage périodique sur une détection FRAÎCHE : recale le trait sur un segment HoughLinesP
+     * quasi parallèle et proche (anti-dérive LK), mélange 50/50 pour éviter tout saut.
+     */
+    private fun reanchorLine(anchor: LineAnchor) {
+        val e = edges ?: return
+        val (cur0, cur1) = lineEnds(anchor.a, anchor.b)
+        val curDx = cur1.x - cur0.x
+        val curDy = cur1.y - cur0.y
+        val curLen = kotlin.math.hypot(curDx, curDy)
+        if (curLen < 1e-3f) return
+        val diag = kotlin.math.hypot(e.cols().toDouble(), e.rows().toDouble()).toFloat()
+        val midCur = Pt((cur0.x + cur1.x) / 2f, (cur0.y + cur1.y) / 2f)
+        val lines = Mat()
+        try {
+            Imgproc.HoughLinesP(
+                e, lines, 1.0, Math.PI / 180.0, HOUGH_THRESHOLD,
+                (MIN_LINE_LEN_RATIO * diag * 0.7).toDouble(),
+                (MAX_LINE_GAP_RATIO * minOf(e.cols(), e.rows())).toDouble().coerceAtLeast(4.0)
+            )
+            if (lines.cols() == 0) return
+            var best: List<Pt>? = null
+            var bestScore = Float.MAX_VALUE
+            for (i in 0 until lines.rows()) {
+                val v = lines.get(i, 0) ?: continue
+                if (v.size < 4) continue
+                val a = Pt(v[0].toFloat(), v[1].toFloat())
+                val b = Pt(v[2].toFloat(), v[3].toFloat())
+                val dx = b.x - a.x
+                val dy = b.y - a.y
+                val len = kotlin.math.hypot(dx, dy)
+                if (len < 1e-3f) continue
+                val cos = ((curDx * dx + curDy * dy) / (curLen * len)).coerceIn(-1f, 1f)
+                val ang = Math.toDegrees(kotlin.math.acos(kotlin.math.abs(cos)).toDouble()).toFloat()
+                if (ang > LINE_REANCHOR_MAX_ANGLE_DEG) continue
+                val mid = Pt((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+                val md = kotlin.math.hypot(mid.x - midCur.x, mid.y - midCur.y)
+                if (md > diag * LINE_REANCHOR_MAX_DIST_RATIO) continue
+                val score = md + ang
+                if (score < bestScore) { bestScore = score; best = listOf(a, b) }
+            }
+            if (best != null) {
+                val a = best[0]
+                val b = best[1]
+                anchor.a = Pt(
+                    anchor.a.x * 0.5f + (a.x + (b.x - a.x) * 0.25f) * 0.5f,
+                    anchor.a.y * 0.5f + (a.y + (b.y - a.y) * 0.25f) * 0.5f
+                )
+                anchor.b = Pt(
+                    anchor.b.x * 0.5f + (a.x + (b.x - a.x) * 0.75f) * 0.5f,
+                    anchor.b.y * 0.5f + (a.y + (b.y - a.y) * 0.75f) * 0.5f
+                )
+                anchor.lost = 0
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Re-ancrage trait : ${t.message}")
+        } finally {
+            lines.release()
+        }
+    }
+
+    /** Détache TOUS les traits et repasse en détection auto (idempotent). */
+    private fun clearLineAnchors() {
+        if (lineAnchors.isEmpty()) return
+        for (a in lineAnchors) a.prev?.release()
+        lineAnchors.clear()
+        bandStep = 0
+        centerStep = 0
+        if (lineWasEmitted) {
+            lineWasEmitted = false
+            postLine(emptyList())
+        }
+    }
+
+    /** Publie les traits ancrés en repère ÉCRAN (découpés au cadre image) pour l'overlay. */
+    private fun emitLines(rotationDeg: Int, srcW: Int, srcH: Int) {
+        val frames = ArrayList<LineAnchorFrame>(lineAnchors.size)
+        for (anchor in lineAnchors) {
+            val (full0, full1) = lineEnds(anchor.a, anchor.b)
+            val clipped = DocGeometry.clipSegmentToRect(full0, full1, srcW, srcH) ?: continue
+            val (ends, dims) = DocGeometry.rotateToUpright(listOf(clipped.first, clipped.second), rotationDeg, srcW, srcH)
+            frames.add(LineAnchorFrame(ends[0], ends[1], dims.first, dims.second, DocGeometry.isAxisLine(ends[0], ends[1])))
+        }
+        if (frames.isEmpty()) {
+            if (lineWasEmitted) {
+                lineWasEmitted = false
+                postLine(emptyList())
+            }
+            return
+        }
+        lineWasEmitted = true
+        postLine(frames)
+    }
+
+    private fun postLine(frames: List<LineAnchorFrame>) {
+        main.post { if (!closed) onLine(frames) }
     }
 
     private fun alignCyclic(prev: List<Pt>, cand: List<Pt>): List<Pt> {
@@ -482,6 +954,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         lockedAt = 0L
         lastQuad = null
         lastQuadAt = 0L
+        centerStep = 0
     }
 
     /** Tap : verrouille le candidat sous le doigt, ou libère la cible si le tap tombe à côté. */
@@ -581,20 +1054,31 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         val canny = edges ?: return emptyList()
         val hier = hierarchy ?: return emptyList()
         val core = kernel ?: return emptyList()
+        val sensCannyLow: Double
+        val sensCannyHigh: Double
+        val sensMinArea: Double
+        val sensMaxAngleDev: Float
+        val sensMinRect: Float
+        val sensAdaptiveC: Double
+        when (sensitivity) {
+            0 -> { sensCannyLow = 70.0; sensCannyHigh = 180.0; sensMinArea = 0.08; sensMaxAngleDev = 30f; sensMinRect = 0.70f; sensAdaptiveC = 14.0 }
+            2 -> { sensCannyLow = 25.0; sensCannyHigh = 90.0; sensMinArea = 0.03; sensMaxAngleDev = 45f; sensMinRect = 0.52f; sensAdaptiveC = 6.0 }
+            else -> { sensCannyLow = CANNY_LOW; sensCannyHigh = CANNY_HIGH; sensMinArea = MIN_AREA_RATIO; sensMaxAngleDev = MAX_ANGLE_DEV_DEG; sensMinRect = MIN_RECTANGULARITY; sensAdaptiveC = ADAPTIVE_C }
+        }
         // Égalisation de contraste locale AVANT tout : les bords du papier ressortent même en faible
         // lumière. Même image rehaussée pour les deux voies (Canny et seuillage adaptatif).
         val c = clahe
         if (c != null) c.apply(src, enh) else src.copyTo(enh)
         // Bilateral : lisse le bruit en préservant les bords (le flou gaussien effaçait les bords fins).
         Imgproc.bilateralFilter(enh, blur, BILATERAL_D, BILATERAL_SIGMA, BILATERAL_SIGMA)
-        Imgproc.Canny(blur, canny, CANNY_LOW, CANNY_HIGH)
+        Imgproc.Canny(blur, canny, sensCannyLow, sensCannyHigh)
         Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
-        quadCandidatesIn(canny, src, hier).let { if (it.isNotEmpty()) { lastPath = "canny"; return it } }
+        quadCandidatesIn(canny, src, hier, sensMinArea, sensMaxAngleDev, sensMinRect).let { if (it.isNotEmpty()) { lastPath = "canny"; return it } }
         val bw = adaptive ?: return emptyList()
         for (type in intArrayOf(Imgproc.THRESH_BINARY, Imgproc.THRESH_BINARY_INV)) {
-            Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type, ADAPTIVE_BLOCK, ADAPTIVE_C)
+            Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type, ADAPTIVE_BLOCK, sensAdaptiveC)
             Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
-            quadCandidatesIn(bw, src, hier).let {
+            quadCandidatesIn(bw, src, hier, sensMinArea, sensMaxAngleDev, sensMinRect).let {
                 if (it.isNotEmpty()) {
                     lastPath = if (type == Imgproc.THRESH_BINARY) "adaptive" else "adaptive-inv"
                     return it
@@ -615,7 +1099,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     private fun approxQuadIn(bin: Mat, src: Mat, hier: Mat): List<Pt>? {
         val contours = ArrayList<MatOfPoint>()
         Imgproc.findContours(bin, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-        val minArea = src.cols().toDouble() * src.rows() * MIN_AREA_RATIO
+        val sensRatio = when (sensitivity) { 0 -> 0.08; 2 -> 0.03; else -> MIN_AREA_RATIO }
+        val minArea = src.cols().toDouble() * src.rows() * sensRatio
         var best: List<Pt>? = null
         var bestArea = 0.0
         for (contour in contours) {
@@ -692,6 +1177,29 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             return true
         }
         // Moins de 4 coins : on n'émet rien (le HUD affiche les pastilles), on coupe l'auto-détection.
+        // Re-ancrage périodique : recale les coins sur une détection fraîche qui recouvre la cible
+        // (empêche la dérive/vrillage du suivi LK ; sans candidat, on garde LK tel quel).
+        manualReanchorTick++
+        if (manualPts.size == 4 && manualReanchorTick % MANUAL_REANCHOR_EVERY == 0L) {
+            try {
+                val cands = findQuadCandidates(src)
+                val diag = kotlin.math.hypot(src.cols().toDouble(), src.rows().toDouble()).toFloat()
+                val best = cands.map { it.first }
+                    .filter { c -> meanVertexDist(manualPts, alignCyclic(manualPts, c)) < diag * 0.35f }
+                    .maxByOrNull { DocGeometry.polygonArea(it) }
+                if (best != null) {
+                    for (i in 0 until 4) {
+                        manualPts[i] = Pt(
+                            manualPts[i].x + (best[i].x - manualPts[i].x) * MANUAL_REANCHOR_BLEND,
+                            manualPts[i].y + (best[i].y - manualPts[i].y) * MANUAL_REANCHOR_BLEND
+                        )
+                    }
+                    manualLost = IntArray(4)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Re-ancrage manuel : ${t.message}")
+            }
+        }
         if (manualPts.size < 4) {
             lastEmitted = null
             post(null)
@@ -742,6 +1250,183 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         return true
     }
 
+    /** Clone la trame grise courante comme référence du suivi LK de la frame suivante. */
+    private fun snapshotLk(src: Mat) {
+        lkPrev?.release()
+        lkPrev = try { src.clone() } catch (t: Throwable) { Log.w(TAG, "snapshot LK : ${t.message}"); null }
+    }
+
+    /**
+     * Suit les 4 coins du quad verrouillé au flux optique pyramidal (Lucas-Kanade, même méthode que
+     * l'ancrage manuel) sur la trame grise brute. Retourne les coins en repère CAPTEUR, ou null si
+     * un coin est perdu / sort de la trame / saute anormalement (la détection complète reprend).
+     */
+    private fun trackLockedQuad(src: Mat): List<Pt>? {
+        val prev = lkPrev ?: return null
+        val ref = lastQuad ?: return null
+        if (ref.size != 4 || prev.size() != src.size()) return null
+        val from = org.opencv.core.MatOfPoint2f(
+            *ref.map { org.opencv.core.Point(it.x.toDouble(), it.y.toDouble()) }.toTypedArray()
+        )
+        val to = org.opencv.core.MatOfPoint2f()
+        val status = org.opencv.core.MatOfByte()
+        val err = org.opencv.core.MatOfFloat()
+        return try {
+            Video.calcOpticalFlowPyrLK(prev, src, from, to, status, err, Size(21.0, 21.0), 3)
+            val pts = to.toArray()
+            val st = status.toArray()
+            if (pts.size < 4 || st.size < 4) return null
+            val w = src.cols()
+            val h = src.rows()
+            val out = ArrayList<Pt>(4)
+            for (i in 0 until 4) {
+                if (st[i].toInt() != 1) return null
+                val x = pts[i].x.toFloat()
+                val y = pts[i].y.toFloat()
+                if (x < -2f || y < -2f || x > w + 2f || y > h + 2f) return null
+                out.add(Pt(x, y))
+            }
+            // Saut brutal = LK décroché : on préfère une re-détection complète à un cadre faux.
+            val jump = meanVertexDist(ref, out)
+            if (jump > LK_MAX_JUMP_RATIO * kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()) null else out
+        } catch (t: Throwable) {
+            Log.w(TAG, "LK verrou : ${t.message}")
+            null
+        } finally {
+            from.release(); to.release(); status.release(); err.release()
+        }
+    }
+
+    /**
+     * Netteté (variance du Laplacien) — calculée 1 frame sur [SHARPNESS_EVERY] seulement : elle ne
+     * sert qu'au log de calibration, jamais de gate (l'AF se déclenche sur l'état du verrou).
+     */
+    private fun measureSharpness(src: Mat): Float {
+        sharpTick++
+        if (sharpTick % SHARPNESS_EVERY != 0L && !lastSharpness.isNaN()) return lastSharpness
+        val lapMat = lap ?: return Float.NaN
+        Imgproc.Laplacian(src, lapMat, CvType.CV_64F)
+        val m = MatOfDouble()
+        val sd = MatOfDouble()
+        Core.meanStdDev(lapMat, m, sd)
+        val sdArr = sd.toArray()
+        if (sdArr.isNotEmpty()) lastSharpness = (sdArr[0] * sdArr[0]).toFloat()
+        m.release(); sd.release()
+        return lastSharpness
+    }
+
+    /** Moyenne + p95 des durées de pipeline de la fenêtre glissante, pour les logs de perf. */
+    private fun perfStats(): String {
+        if (perfCount == 0) return "mean=- p95=- n=0"
+        val a = perfRing.copyOf(perfCount)
+        a.sort()
+        val mean = a.sum() / a.size
+        val p95 = a[(((a.size - 1) * 0.95f).toInt()).coerceIn(0, a.size - 1)]
+        return String.format(Locale.US, "mean=%.1f p95=%.1f n=%d", mean, p95, a.size)
+    }
+
+    /**
+     * Cherche une forme ronde (assiette, cercle) : `fitEllipse` sur les contours fermés de la voie
+     * Canny puis (secours, 1 frame sur 3) `HoughCircles` sur l'image bilatérale. Garde-fous :
+     * aire minimale, rapport d'axes ≤ [ELLIPSE_MAX_AXIS_RATIO], remplissage du contour ≥ 0.80 et
+     * périmètre compatible avec l'ellipse ajustée (rejette les blobs et les quadrilatères).
+     */
+    private fun findEllipseCandidate(src: Mat): EllipseDetection? {
+        val w = src.cols()
+        val h = src.rows()
+        if (w <= 0 || h <= 0) return null
+        val frameArea = w.toDouble() * h
+        val hier = hierarchy
+        val canny = edges
+        if (hier != null && canny != null) {
+            val contours = ArrayList<MatOfPoint>()
+            Imgproc.findContours(canny, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+            var best: EllipseDetection? = null
+            var bestScore = 0.0
+            for (contour in contours) {
+                try {
+                    val area = Imgproc.contourArea(contour)
+                    if (area < frameArea * ELLIPSE_MIN_AREA_RATIO || area > frameArea * 0.95) continue
+                    if (contour.total() < 5L) continue
+                    val curve = MatOfPoint2f(*contour.toArray())
+                    try {
+                        val rr = Imgproc.fitEllipse(curve)
+                        val rw = rr.size.width.toDouble()
+                        val rh = rr.size.height.toDouble()
+                        if (rw < ELLIPSE_MIN_AXIS_PX || rh < ELLIPSE_MIN_AXIS_PX) continue
+                        val axisRatio = maxOf(rw, rh) / minOf(rw, rh)
+                        if (axisRatio > ELLIPSE_MAX_AXIS_RATIO) continue
+                        val ellipseArea = Math.PI * rw * rh / 4.0
+                        if (ellipseArea <= 0.0) continue
+                        val fill = area / ellipseArea
+                        if (fill < ELLIPSE_MIN_FILL || fill > 1.10) continue
+                        val perimeter = Imgproc.arcLength(curve, true)
+                        // Périmètre de Ramanujan : un contour qui s'en écarte n'est pas une ellipse.
+                        val ellPer = Math.PI * (3.0 * (rw + rh) / 2.0 - Math.sqrt(rw * rh))
+                        if (perimeter > ellPer * 1.25) continue
+                        val score = ellipseArea * fill
+                        if (score > bestScore) {
+                            bestScore = score
+                            val angle = if (rw >= rh) rr.angle else rr.angle + 90.0
+                            best = EllipseDetection(
+                                rr.center.x.toFloat(), rr.center.y.toFloat(),
+                                (maxOf(rw, rh) / 2.0).toFloat(), (minOf(rw, rh) / 2.0).toFloat(),
+                                angle.toFloat()
+                            )
+                        }
+                    } finally {
+                        curve.release()
+                    }
+                } finally {
+                    contour.release()
+                }
+            }
+            if (best != null) return best
+        }
+        // Secours HoughCircles (borné : 1 frame sur 3, rayons plausibles) quand les contours
+        // fermés ne donnent rien (cercle flou, faible contraste).
+        if (frameCount % HOUGH_EVERY != 0L) return null
+        val blur = blurred ?: return null
+        val minSide = minOf(w, h)
+        val circles = Mat()
+        try {
+            Imgproc.HoughCircles(
+                blur, circles, Imgproc.HOUGH_GRADIENT, 1.5, minSide * 0.30,
+                110.0, 55.0, (minSide * 0.14).toInt(), (minSide * 0.48).toInt()
+            )
+            if (circles.cols() == 0) return null
+            val c = circles.get(0, 0) ?: return null
+            val r = c[2].toFloat()
+            if (r < ELLIPSE_MIN_AXIS_PX) return null
+            return EllipseDetection(c[0].toFloat(), c[1].toFloat(), r, r, 0f)
+        } catch (t: Throwable) {
+            Log.w(TAG, "HoughCircles : ${t.message}")
+            return null
+        } finally {
+            circles.release()
+        }
+    }
+
+    /** Sélection + lissage temporel de l'ellipse (EMA 50/50 si proche de la précédente). */
+    private fun stabilizeEllipse(cand: EllipseDetection, w: Int, h: Int, now: Long): EllipseDetection {
+        val prev = lastEllipse
+        val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
+        val out = if (prev != null &&
+            kotlin.math.hypot((prev.cx - cand.cx).toDouble(), (prev.cy - cand.cy).toDouble()).toFloat() < diag * 0.12f
+        ) {
+            EllipseDetection(
+                (prev.cx + cand.cx) / 2f,
+                (prev.cy + cand.cy) / 2f,
+                (prev.rx + cand.rx) / 2f,
+                (prev.ry + cand.ry) / 2f,
+                cand.angleDeg
+            )
+        } else cand
+        lastEllipse = out
+        lastEllipseAt = now
+        return out
+    }
+
     private fun ensureOpenCv(): Boolean {
         if (openCvState == 1) return true
         if (openCvState == -1) return false
@@ -775,6 +1460,10 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         gray?.release(); blurred?.release(); edges?.release(); enhanced?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release(); lap?.release()
         gray = null; blurred = null; edges = null; enhanced = null; hierarchy = null; kernel = null; adaptive = null; lap = null
         manualPrev?.release(); manualPrev = null
+        for (a in lineAnchors) a.prev?.release()
+        lineAnchors.clear()
+        lkPrev?.release(); lkPrev = null
+        rowBuf = null
         clahe?.collectGarbage()
         clahe = null
     }
@@ -823,5 +1512,44 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         private const val ROI_MAX_ANGLE_DEV_DEG = 45f
         private const val ROI_MIN_RECTANGULARITY = 0.5f
         private const val ROI_ADAPTIVE_BLOCK = 31
+        // Tolérance large (écrans/tableaux/objets) : quads issus de contours 4-6 sommets.
+        // Garde-fous stricts (convexité, angles, rectangularité, rapport de côtés) — Ric a demandé
+        // la tolérance large partout (recherche ET verrouillé) mais jamais au prix d'un faux positif.
+        private const val TOLERANT_ANGLE_DEV_DEG = 45f
+        private const val TOLERANT_MIN_RECTANGULARITY = 0.55f
+        private const val TOLERANT_MAX_SIDE_RATIO = 10f
+        private const val TOLERANT_SCORE_PENALTY = 0.92
+        // Formes rondes : fitEllipse sur contours fermés + HoughCircles en secours.
+        private const val ELLIPSE_MIN_AREA_RATIO = 0.05
+        private const val ELLIPSE_MIN_FILL = 0.80
+        private const val ELLIPSE_MAX_AXIS_RATIO = 3.0
+        private const val ELLIPSE_MIN_AXIS_PX = 24.0
+        private const val HOUGH_EVERY = 3L
+        // Suivi LK en VERROUILLÉ : détection complète 1 frame sur 3, LK les autres.
+        private const val LK_REDETECT_EVERY = 3L
+        /** Saut LK max toléré entre deux frames, en fraction de la diagonale. */
+        private const val LK_MAX_JUMP_RATIO = 0.12f
+        /** Netteté recalculée 1 frame sur N (log de calibration uniquement, jamais en gate). */
+        private const val SHARPNESS_EVERY = 5L
+        /** Fenêtre glissante des stats de perf (moyenne + p95). */
+        private const val PERF_WINDOW = 240
+        // Trait ancré : HoughLinesP sur la trame Canny, longueur min 22 % de la diagonale (un long
+        // bord, pas un détail), hit-test du double tap à 10 % de la diagonale du trait.
+        private const val MIN_LINE_LEN_RATIO = 0.22f
+        private const val MAX_LINE_GAP_RATIO = 0.03f
+        private const val HOUGH_THRESHOLD = 50
+        private const val LINE_HIT_RADIUS_RATIO = 0.10f
+        /** ~2,25 s à 20 fps sans suivi avant d'abandonner le trait. */
+        private const val LINE_LOST_FRAMES = 45
+        private const val LINE_REANCHOR_EVERY = 12L
+        private const val LINE_REANCHOR_MAX_ANGLE_DEG = 12f
+        private const val LINE_REANCHOR_MAX_DIST_RATIO = 0.35f
+        /** Redressement : écart d'angle max arête/trait, décalage max de l'arête (fraction diagonale). */
+        private const val LINE_SNAP_MAX_ANGLE_DEG = 12f
+        private const val LINE_SNAP_MAX_SHIFT_RATIO = 0.25f
+        /** Bande de recherche autour du trait (fraction de la diagonale), paliers d'élargissement. */
+        private val BAND_RATIOS = floatArrayOf(0.05f, 0.10f, 0.20f, 0.40f)
+        /** Rayons de la recherche centrée initiale (fraction de la diagonale), paliers successifs. */
+        private val CENTER_RATIOS = floatArrayOf(0.18f, 0.35f, 0.60f)
     }
 }

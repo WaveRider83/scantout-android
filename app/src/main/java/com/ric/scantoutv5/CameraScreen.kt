@@ -234,6 +234,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var overlayResetTick by remember { mutableStateOf(0L) }
     var manualAnchored by remember { mutableStateOf(false) }
+    var lineAnchored by remember { mutableStateOf(false) }
     var lastTapAt by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     var focusTick by remember { mutableStateOf(0) }
@@ -261,8 +262,17 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // HAL, aucune frame livrée à l'analyseur). Le flux est ajouté/retiré au basculement.
     // Les deux analyseurs partagent l'executor « doc-detect » et UN SEUL est attaché à la fois.
     var docMode by remember { mutableStateOf(Settings.docDetectMode(context)) }
+    var ellipsesOn by remember { mutableStateOf(Settings.ocvEllipsesEnabled(context)) }
+    var sensitivity by remember { mutableStateOf(Settings.ocvSensitivity(context)) }
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
-    val docAnalyzer = remember { DocAnalyzer { f -> docFrameState.value = f } }
+    // Trait ancré (double tap sur un long bord) : overlay + pastille dédiés.
+    val docLineState = remember { mutableStateOf<List<LineAnchorFrame>>(emptyList()) }
+    val docAnalyzer = remember {
+        DocAnalyzer(
+            onFrame = { f -> docFrameState.value = f },
+            onLine = { l -> docLineState.value = l }
+        )
+    }
     val mlKitAnalyzer = remember {
         MlKitDocAnalyzer(
             onFrame = { f -> docFrameState.value = f },
@@ -312,10 +322,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Un seul analyseur attaché au flux, jamais les deux (bascule 0 → 1 → 2 → 0).
     LaunchedEffect(docMode) {
         docAnalyzer.enabled = docMode == Settings.DOC_DETECT_OPENCV
+        docAnalyzer.ellipsesEnabled = ellipsesOn
+        docAnalyzer.sensitivity = sensitivity
         mlKitAnalyzer.enabled = docMode == Settings.DOC_DETECT_MLKIT
         docFrameState.value = null // aucun quad résiduel de l'ancien analyseur
         manualAnchored = false
+        lineAnchored = false
+        docLineState.value = emptyList()
         docAnalyzer.requestManualClear()
+        docAnalyzer.requestLineClear()
         when (docMode) {
             Settings.DOC_DETECT_OPENCV -> imageAnalysis.setAnalyzer(docExecutor, docAnalyzer)
             Settings.DOC_DETECT_MLKIT -> imageAnalysis.setAnalyzer(docExecutor, mlKitAnalyzer)
@@ -326,6 +341,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // no-op tant que la caméra n'est pas liée (le bind initial lit déjà docNeedsFrames)
         sessionRebind.bind?.invoke(docNeedsFrames)
     }
+    // Réglage « formes rondes » : appliqué à chaud, sans re-binder le flux.
+    LaunchedEffect(ellipsesOn) { docAnalyzer.ellipsesEnabled = ellipsesOn }
+    // Sensibilité contours : appliquée à chaud.
+    LaunchedEffect(sensitivity) { docAnalyzer.sensitivity = sensitivity }
     DisposableEffect(Unit) {
         onDispose {
             imageAnalysis.clearAnalyzer()
@@ -371,6 +390,25 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
     // Post-traitement commun (capture simple et rafale) : recadrage, compression, analyse, groupe, historique.
     fun processCaptured(out: File) {
+        // Assignation au groupe actif AVANT tout traitement lourd (recadrage, compression, OCR) :
+        // ces étapes ne doivent pas pouvoir faire perdre le classement de la capture.
+        run {
+            val gid = GroupsStore.activeGroupId(context)
+            if (gid != activeGroupId) activeGroupId = gid
+            if (gid == null) {
+                android.util.Log.w("ScantoutCam", "capture ${out.name} : aucun groupe actif -> non classee")
+                ContextCompat.getMainExecutor(context).execute {
+                    AppToast.post("Capture hors groupe (aucun groupe actif)")
+                }
+            } else {
+                GroupsStore.addPage(context, gid, out.name)
+                ContextCompat.getMainExecutor(context).execute {
+                    groups = GroupsStore.list(context)
+                    val gname = groups.firstOrNull { it.id == gid }?.name ?: "groupe"
+                    AppToast.post("Ajoutée à « $gname »")
+                }
+            }
+        }
         val pv = previewHolder.view
         // Le recadrage ne doit jamais empêcher l'assignation au groupe actif
         if (pv != null) runCatching { cropToPreviewView(out, pv.width, pv.height) }
@@ -395,21 +433,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     }
                 }
                 } finally { BackgroundWork.end("ocr", System.currentTimeMillis() - t0) }
-            }
-        }
-        var gid = GroupsStore.activeGroupId(context)
-        if (gid != activeGroupId) activeGroupId = gid
-        if (gid == null) android.util.Log.w("ScantoutCam", "capture ${out.name} : aucun groupe actif -> non classée")
-        if (gid != null) {
-            GroupsStore.addPage(context, gid, out.name)
-            ContextCompat.getMainExecutor(context).execute {
-                groups = GroupsStore.list(context)
-                val gname = groups.firstOrNull { it.id == gid }?.name ?: "groupe"
-                AppToast.post("Ajoutée à « $gname »")
-            }
-        } else {
-            ContextCompat.getMainExecutor(context).execute {
-                AppToast.post("Capture hors groupe (aucun groupe actif)")
             }
         }
         lastCaptured = out
@@ -752,7 +775,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                         manualAnchored = false
                                         AppToast.post("Contour effacé")
                                     } else {
-                                        // Double tap sur l'objet : encadrement auto (quad LK ancré)
+                                        // Double tap sur l'objet : encadrement auto (quad LK ancré) ;
+                                        // à défaut de contour, l'analyseur tente un ancrage sur trait.
                                         docAnalyzer.requestAutoSelect(down.position.x, down.position.y, rootSize.width.toFloat(), rootSize.height.toFloat())
                                         if (Settings.hapticsEnabled(context)) {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -867,7 +891,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 manualAnchored = false // suivi perdu (toast déjà émis par l'analyseur)
             }
         }
-        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick)
+        // Trait ancré : miroir de l'état de l'analyseur (perte/abandon → toast déjà émis).
+        LaunchedEffect(docLineState.value) {
+            lineAnchored = docLineState.value.isNotEmpty()
+        }
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
         // Mode « à plat » : écart au plan horizontal en degrés + direction (x, y) normalisée dans le repère écran
@@ -878,6 +905,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true)
+        // Trait ancré : surlignage au-dessus du cadre OCV (ambre), visible même sans quad.
+        LineAnchorOverlay(docLineState, niveauLevel)
         DisposableEffect(Unit) {
             val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
@@ -1129,9 +1159,17 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val docFrameNow = docFrameState.value
             val docLocked = docFrameNow?.lockState == DocLockState.LOCKED
             val (docLabel, docFg, docBg) = when {
+                // Trait ancré : état prioritaire (le cadre est aimanté sur ce trait).
+                lineAnchored -> Triple(
+                    if (docLineState.value.size > 1) "Traits ancrés ×${docLineState.value.size} ($docTag)"
+                    else if (docLineState.value.firstOrNull()?.axis == true) "Trait ancré · axe ($docTag)" else "Trait ancré ($docTag)",
+                    Color(0xFFFFC400), Color(0x6605070F)
+                )
                 docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
                 // Quad approximé : jamais l'état vert « aligné » (ce n'est pas une cible fiable).
                 docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
+                // Ellipse/forme ronde : détection d'affichage (pas de cadrage « ALIGNÉ »).
+                docFrameNow.ellipse != null -> Triple("Forme ronde ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
                 docFrameNow.aligned -> Triple("ALIGNÉ ($docTag)", Color(0xFF05070F), Color(0xFF00E676))
                 else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
@@ -1484,6 +1522,26 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         text = { Text("Détection doc : ${docModeName(docMode)}") },
                         onClick = { cycleDocMode() }
                     )
+                    if (docMode == Settings.DOC_DETECT_OPENCV) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.CenterFocusStrong, contentDescription = null) },
+                            text = { Text(if (ellipsesOn) "Formes rondes (ellipses) : ON" else "Formes rondes (ellipses) : OFF") },
+                            onClick = {
+                                ellipsesOn = !ellipsesOn
+                                Settings.setOcvEllipsesEnabled(context, ellipsesOn)
+                            }
+                        )
+                    }
+                    if (docMode == Settings.DOC_DETECT_OPENCV) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.LinearScale, contentDescription = null) },
+                            text = { Text("Sensibilité contours : " + listOf("Faible", "Normale", "Élevée")[sensitivity]) },
+                            onClick = {
+                                sensitivity = (sensitivity + 1) % 3
+                                Settings.setOcvSensitivity(context, sensitivity)
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.MotionPhotosOn, contentDescription = null) },
                         text = { Text("Stab. auto : $stabShots photos") },
@@ -1866,7 +1924,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
  * Composant séparé pour que seules ces frames (≤ 5 fps) recomposent cet overlay, jamais l'écran.
  */
 @Composable
-private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L) {
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false) {
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
@@ -1893,6 +1951,15 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     LaunchedEffect(Unit) {
         while (true) {
             androidx.compose.runtime.withFrameNanos {
+                // Aimantation renforcée : tel droit + objet centré dans le viseur → accroche franche.
+                val f = meta.value
+                tracker.boost = levelLocked && f != null && run {
+                    var cx = 0f; var cy = 0f
+                    f.quad.forEach { cx += it.x; cy += it.y }
+                    val kx = (cx / 4f - f.width / 2f) / f.width
+                    val ky = (cy / 4f - f.height / 2f) / f.height
+                    kotlin.math.abs(kx) < 0.12f && kotlin.math.abs(ky) < 0.12f
+                }
                 out = tracker.sample(System.nanoTime())
             }
         }
@@ -1904,6 +1971,34 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         val mapped = DocGeometry.mapToView(pts, m.width, m.height, size.width, size.height)
             .map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
         if (mapped.size != 4) return@Canvas
+        // Forme ronde : tracé de l'ellipse reconstruite depuis les 4 points extrêmes lissés
+        // (c ± A, c ± B). Même lissage que le quad, mais aucun warp/correction à la capture.
+        if (m.ellipse != null) {
+            val col = Color(0xFF00E5FF).copy(alpha = o.alpha)
+            val cx = (mapped[0].x + mapped[2].x) / 2f
+            val cy = (mapped[0].y + mapped[2].y) / 2f
+            val ax = (mapped[0].x - mapped[2].x) / 2f
+            val ay = (mapped[0].y - mapped[2].y) / 2f
+            val bx = (mapped[1].x - mapped[3].x) / 2f
+            val by = (mapped[1].y - mapped[3].y) / 2f
+            val path = androidx.compose.ui.graphics.Path()
+            val steps = 56
+            for (k in 0..steps) {
+                val t = 2.0 * Math.PI * k / steps
+                val ct = kotlin.math.cos(t).toFloat()
+                val st = kotlin.math.sin(t).toFloat()
+                val x = cx + ax * ct + bx * st
+                val y = cy + ay * ct + by * st
+                if (k == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path,
+                color = col.copy(alpha = col.alpha * 0.85f),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx())
+            )
+            for (p in mapped) drawCircle(col, radius = 3.dp.toPx(), center = p)
+            return@Canvas
+        }
         val alpha = o.alpha
         val col = when {
             m.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
@@ -1950,6 +2045,51 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             }
             drawCircle(col, radius = 3.5.dp.toPx(), center = p)
         }
+    }
+}
+
+/**
+ * Surlignage du TRAIT ancré (double tap sur un long bord) : halo + trait ambre, extrémités en
+ * pastilles, et deux ergots perpendiculaires au milieu (repère visuel « trait = axe »).
+ * Aucun état de lissage : la position vient de l'analyseur (~20 fps), déjà suivie au flux optique.
+ */
+@Composable
+private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<List<LineAnchorFrame>>, niveauLevel: Boolean? = null) {
+    val frames = lineState.value
+    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+      for (frame in frames) {
+        val mapped = DocGeometry.mapToView(
+            listOf(frame.p0, frame.p1), frame.width, frame.height, size.width, size.height
+        ).map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
+        if (mapped.size != 2) continue
+        val a = mapped[0]
+        val b = mapped[1]
+        // Trait d'axe quand le tel est droit : vert transparent (validé, rien à corriger).
+        val col = if (frame.axis && niveauLevel == true) Color(0x5500E676) else if (frame.axis) Color(0xFFFFC400) else Color(0xFFFF9100)
+        // halo large puis trait net
+        drawLine(col.copy(alpha = 0.22f), a, b, strokeWidth = 16.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(col, a, b, strokeWidth = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        // extrémités
+        drawCircle(col, radius = 4.5.dp.toPx(), center = a)
+        drawCircle(col, radius = 4.5.dp.toPx(), center = b)
+        // ergots perpendiculaires au milieu du segment (axe de calage)
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val len = kotlin.math.hypot(dx, dy)
+        if (len > 1f) {
+            val nx = -dy / len
+            val ny = dx / len
+            val mid = androidx.compose.ui.geometry.Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+            val arm = 10.dp.toPx()
+            drawLine(
+                col.copy(alpha = 0.85f),
+                androidx.compose.ui.geometry.Offset(mid.x - nx * arm, mid.y - ny * arm),
+                androidx.compose.ui.geometry.Offset(mid.x + nx * arm, mid.y + ny * arm),
+                strokeWidth = 2.dp.toPx(),
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        }
+      }
     }
 }
 
