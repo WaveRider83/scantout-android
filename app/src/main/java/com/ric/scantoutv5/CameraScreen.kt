@@ -262,6 +262,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Les deux analyseurs partagent l'executor « doc-detect » et UN SEUL est attaché à la fois.
     var docMode by remember { mutableStateOf(Settings.docDetectMode(context)) }
     var ellipsesOn by remember { mutableStateOf(Settings.ocvEllipsesEnabled(context)) }
+    var sensitivity by remember { mutableStateOf(Settings.ocvSensitivity(context)) }
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
     val docAnalyzer = remember { DocAnalyzer { f -> docFrameState.value = f } }
     val mlKitAnalyzer = remember {
@@ -314,6 +315,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     LaunchedEffect(docMode) {
         docAnalyzer.enabled = docMode == Settings.DOC_DETECT_OPENCV
         docAnalyzer.ellipsesEnabled = ellipsesOn
+        docAnalyzer.sensitivity = sensitivity
         mlKitAnalyzer.enabled = docMode == Settings.DOC_DETECT_MLKIT
         docFrameState.value = null // aucun quad résiduel de l'ancien analyseur
         manualAnchored = false
@@ -330,6 +332,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
     // Réglage « formes rondes » : appliqué à chaud, sans re-binder le flux.
     LaunchedEffect(ellipsesOn) { docAnalyzer.ellipsesEnabled = ellipsesOn }
+    // Sensibilité contours : appliquée à chaud.
+    LaunchedEffect(sensitivity) { docAnalyzer.sensitivity = sensitivity }
     DisposableEffect(Unit) {
         onDispose {
             imageAnalysis.clearAnalyzer()
@@ -1497,6 +1501,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             onClick = {
                                 ellipsesOn = !ellipsesOn
                                 Settings.setOcvEllipsesEnabled(context, ellipsesOn)
+                            }
+                        )
+                    }
+                    if (docMode == Settings.DOC_DETECT_OPENCV) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.LinearScale, contentDescription = null) },
+                            text = { Text("Sensibilité contours : " + listOf("Faible", "Normale", "Élevée")[sensitivity]) },
+                            onClick = {
+                                sensitivity = (sensitivity + 1) % 3
+                                Settings.setOcvSensitivity(context, sensitivity)
                             }
                         )
                     }
