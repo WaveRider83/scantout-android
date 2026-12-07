@@ -1801,6 +1801,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         CaptureDetail(file = current, onBack = {
             selected = null
             captures = CapturesStore.list(context)
+            refreshGroups()
             ocrGen++
         }, onRenamed = { newFile ->
             GroupsStore.renamePageEverywhere(context, current.name, newFile.name)
