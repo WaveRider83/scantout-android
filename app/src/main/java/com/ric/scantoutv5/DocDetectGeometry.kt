@@ -7,6 +7,19 @@ import kotlin.math.atan2
 data class Pt(val x: Float, val y: Float)
 
 /**
+ * Ellipse détectée dans l'image redressée (repère écran), issue de `fitEllipse` sur un contour
+ * fermé. [rx] = demi-grand axe, [ry] = demi-petit axe, [angleDeg] = orientation du grand axe
+ * (degrés, repère écran y vers le bas). Affichage seul : aucune correction de perspective.
+ */
+data class EllipseDetection(
+    val cx: Float,
+    val cy: Float,
+    val rx: Float,
+    val ry: Float,
+    val angleDeg: Float
+)
+
+/**
  * Géométrie pure de la détection document (aucune dépendance Android/OpenCV → testable en JUnit).
  *
  * - [orderCorners] : coins TL, TR, BR, BL.
@@ -205,5 +218,142 @@ object DocGeometry {
     fun isRectangleLike(pts: List<Pt>, maxDevDeg: Float): Boolean {
         val dev = maxAngleDeviationDeg(pts)
         return !dev.isNaN() && dev <= maxDevDeg
+    }
+
+    /**
+     * Aire du plus petit rectangle orienté contenant le polygone (approche « rotating calipers »
+     * par arête : pour un polygone convexe, le rectangle minimal a un côté colinéaire à une arête).
+     * 0 si le polygone est dégénéré.
+     */
+    fun minAreaRectArea(pts: List<Pt>): Float {
+        if (pts.size < 3) return 0f
+        var best = Float.MAX_VALUE
+        for (i in pts.indices) {
+            val a = pts[i]
+            val b = pts[(i + 1) % pts.size]
+            val dx = b.x - a.x
+            val dy = b.y - a.y
+            val len = kotlin.math.hypot(dx, dy)
+            if (len < 1e-4f) continue
+            val ux = dx / len
+            val uy = dy / len
+            var minU = Float.MAX_VALUE; var maxU = -Float.MAX_VALUE
+            var minV = Float.MAX_VALUE; var maxV = -Float.MAX_VALUE
+            for (p in pts) {
+                val u = p.x * ux + p.y * uy
+                val v = -p.x * uy + p.y * ux
+                if (u < minU) minU = u; if (u > maxU) maxU = u
+                if (v < minV) minV = v; if (v > maxV) maxV = v
+            }
+            val area = (maxU - minU) * (maxV - minV)
+            if (area > 0f && area < best) best = area
+        }
+        return if (best == Float.MAX_VALUE) 0f else best
+    }
+
+    /** Rapport du plus long côté au plus court d'un polygone (garde-fou anti « tranche » aberrante). */
+    fun maxSideRatio(pts: List<Pt>): Float {
+        if (pts.size < 3) return Float.MAX_VALUE
+        var maxSide = 0f
+        var minSide = Float.MAX_VALUE
+        for (i in pts.indices) {
+            val a = pts[i]
+            val b = pts[(i + 1) % pts.size]
+            val len = kotlin.math.hypot(b.x - a.x, b.y - a.y)
+            if (len > maxSide) maxSide = len
+            if (len < minSide) minSide = len
+        }
+        return if (minSide < 1e-4f) Float.MAX_VALUE else maxSide / minSide
+    }
+
+    /**
+     * Réduit un contour polygonal de 4 à 6 sommets à un quadrilatère : fusionne itérativement le
+     * sommet dont la suppression retire le moins d'aire (coins arrondis, bords bruités), puis
+     * valide la forme (convexité, angles à ±[maxDevDeg] de 90°, rectangularité ≥ [minRectangularity]
+     * et rapport de côtés ≤ [maxSideRatioLimit] — garde-fous anti faux positifs).
+     * null si le résultat n'est pas un quad crédible.
+     */
+    fun quadFromPolygon(
+        pts: List<Pt>,
+        maxDevDeg: Float = 45f,
+        minRectangularity: Float = 0.55f,
+        maxSideRatioLimit: Float = 10f
+    ): List<Pt>? {
+        if (pts.size < 4) return null
+        val work = pts.toMutableList()
+        // Points quasi confondus (contour bruité) : on les retire d'abord.
+        var removed = true
+        while (removed && work.size > 3) {
+            removed = false
+            for (i in work.indices) {
+                val j = (i + 1) % work.size
+                if (kotlin.math.hypot(work[i].x - work[j].x, work[i].y - work[j].y) < 2f) {
+                    work.removeAt(j); removed = true; break
+                }
+            }
+        }
+        while (work.size > 4) {
+            var worstIdx = -1
+            var worstArea = Float.MAX_VALUE
+            for (i in work.indices) {
+                val a = work[(i + work.size - 1) % work.size]
+                val b = work[i]
+                val c = work[(i + 1) % work.size]
+                val tri = abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2f
+                if (tri < worstArea) { worstArea = tri; worstIdx = i }
+            }
+            if (worstIdx < 0) break
+            work.removeAt(worstIdx)
+        }
+        if (work.size != 4) return null
+        if (!isConvexQuad(work)) return null
+        if (!isRectangleLike(work, maxDevDeg)) return null
+        val rectArea = minAreaRectArea(work)
+        if (rectArea <= 0f) return null
+        val rectangularity = polygonArea(work) / rectArea
+        if (rectangularity < minRectangularity || rectangularity > 1.05f) return null
+        if (maxSideRatio(work) > maxSideRatioLimit) return null
+        return work
+    }
+
+    /**
+     * Quatre points extrêmes d'une ellipse (c + A, c + B, c − A, c − B), où A = rx·(cos a, sin a) et
+     * B = ry·(−sin a, cos a). Sert à faire suivre/lisser une ellipse par le même tracker de quad et
+     * à reconstruire ses paramètres après lissage.
+     */
+    fun ellipseExtremePoints(e: EllipseDetection): List<Pt> {
+        val a = Math.toRadians(e.angleDeg.toDouble())
+        val cosA = kotlin.math.cos(a).toFloat()
+        val sinA = kotlin.math.sin(a).toFloat()
+        val ax = e.rx * cosA; val ay = e.rx * sinA
+        val bx = -e.ry * sinA; val by = e.ry * cosA
+        return listOf(
+            Pt(e.cx + ax, e.cy + ay),
+            Pt(e.cx + bx, e.cy + by),
+            Pt(e.cx - ax, e.cy - ay),
+            Pt(e.cx - bx, e.cy - by)
+        )
+    }
+
+    /** Inverse de [ellipseExtremePoints] : reconstruit l'ellipse depuis les 4 points c±A, c±B. */
+    fun ellipseFromExtremePoints(p0: Pt, p1: Pt, p2: Pt, p3: Pt): EllipseDetection? {
+        val cx = (p0.x + p1.x + p2.x + p3.x) / 4f
+        val cy = (p0.y + p1.y + p2.y + p3.y) / 4f
+        val ax = (p0.x - p2.x) / 2f
+        val ay = (p0.y - p2.y) / 2f
+        val bx = (p1.x - p3.x) / 2f
+        val by = (p1.y - p3.y) / 2f
+        val rx = kotlin.math.hypot(ax, ay)
+        val ry = kotlin.math.hypot(bx, by)
+        if (rx < 1f || ry < 1f) return null
+        val angle = Math.toDegrees(kotlin.math.atan2(ay, ax).toDouble()).toFloat()
+        return if (rx >= ry) EllipseDetection(cx, cy, rx, ry, angle)
+        else EllipseDetection(cx, cy, ry, rx, angle + 90f)
+    }
+
+    /** Circularité d'un contour : 1 pour un cercle parfait, ~0,78 pour un carré. */
+    fun circularity(area: Float, perimeter: Float): Float {
+        if (perimeter <= 0f) return 0f
+        return (4.0 * Math.PI * area / (perimeter.toDouble() * perimeter)).toFloat()
     }
 }
