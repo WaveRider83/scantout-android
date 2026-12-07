@@ -3412,6 +3412,30 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) { Text("Réinitialiser", style = MaterialTheme.typography.labelMedium) }
+                OutlinedButton(
+                    onClick = {
+                        val src = bitmap
+                        if (src == null) { AppToast.post("Image indisponible"); return@OutlinedButton }
+                        val l = cropDraft.left.coerceIn(0f, 1f); val t = cropDraft.top.coerceIn(0f, 1f)
+                        val r = cropDraft.right.coerceIn(0f, 1f); val b = cropDraft.bottom.coerceIn(0f, 1f)
+                        if (r - l < 0.02f || b - t < 0.02f) { AppToast.post("Zone trop petite"); return@OutlinedButton }
+                        val cropped = cropBitmap(src, floatArrayOf(l, t, r, b))
+                        val target = CapturesStore.newCaptureFile(context)
+                        val ok = runCatching {
+                            java.io.FileOutputStream(target).use { out ->
+                                cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out)
+                            }
+                        }.isSuccess
+                        if (ok) {
+                            cropMode = false
+                            AppToast.post("Nouvelle capture créée (original conservé)")
+                        } else {
+                            runCatching { target.delete() }
+                            AppToast.post("Échec de la création")
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) { Text("Nouvelle capture", style = MaterialTheme.typography.labelMedium) }
             }
         } else {
         Row(
