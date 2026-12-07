@@ -40,6 +40,8 @@ object Settings {
     private const val KEY_DOC_DETECT = "doc_detect_enabled"
     private const val KEY_DOC_DETECT_MODE = "doc_detect_mode"
     private const val KEY_DOC_DETECT_MODE_MIGRATED = "doc_detect_mode_migrated_v1"
+    private const val KEY_OCV_ELLIPSES = "ocv_ellipses_enabled"
+    private const val KEY_OCV_SENSITIVITY = "ocv_contour_sensitivity"
 
     /** Détection document : 0 = OFF (défaut), 1 = OpenCV, 2 = ML Kit. */
     const val DOC_DETECT_OFF = 0
@@ -292,6 +294,23 @@ object Settings {
 
     fun setDocDetectEnabled(context: Context, value: Boolean) =
         setDocDetectMode(context, if (value) DOC_DETECT_OPENCV else DOC_DETECT_OFF)
+
+    /**
+     * Formes rondes (ellipses/cercles) en complément du quad papier. Défaut OFF : activé après
+     * tests terrain de Ric (risque de faux positifs sur scènes chargées).
+     */
+    fun ocvEllipsesEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_OCV_ELLIPSES, false)
+
+    fun setOcvEllipsesEnabled(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_OCV_ELLIPSES, value).apply()
+
+    /** Sensibilité de détection de contours OCV : 0 = Faible, 1 = Normale (défaut), 2 = Élevée. */
+    fun ocvSensitivity(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_OCV_SENSITIVITY, 1).coerceIn(0, 2)
+
+    fun setOcvSensitivity(context: Context, value: Int) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OCV_SENSITIVITY, value.coerceIn(0, 2)).apply()
 
     fun barcodesEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARCODES, true)

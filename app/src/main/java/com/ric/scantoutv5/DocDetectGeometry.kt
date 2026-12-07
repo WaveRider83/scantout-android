@@ -7,6 +7,19 @@ import kotlin.math.atan2
 data class Pt(val x: Float, val y: Float)
 
 /**
+ * Ellipse détectée dans l'image redressée (repère écran), issue de `fitEllipse` sur un contour
+ * fermé. [rx] = demi-grand axe, [ry] = demi-petit axe, [angleDeg] = orientation du grand axe
+ * (degrés, repère écran y vers le bas). Affichage seul : aucune correction de perspective.
+ */
+data class EllipseDetection(
+    val cx: Float,
+    val cy: Float,
+    val rx: Float,
+    val ry: Float,
+    val angleDeg: Float
+)
+
+/**
  * Géométrie pure de la détection document (aucune dépendance Android/OpenCV → testable en JUnit).
  *
  * - [orderCorners] : coins TL, TR, BR, BL.
@@ -205,5 +218,289 @@ object DocGeometry {
     fun isRectangleLike(pts: List<Pt>, maxDevDeg: Float): Boolean {
         val dev = maxAngleDeviationDeg(pts)
         return !dev.isNaN() && dev <= maxDevDeg
+    }
+
+    /**
+     * Aire du plus petit rectangle orienté contenant le polygone (approche « rotating calipers »
+     * par arête : pour un polygone convexe, le rectangle minimal a un côté colinéaire à une arête).
+     * 0 si le polygone est dégénéré.
+     */
+    fun minAreaRectArea(pts: List<Pt>): Float {
+        if (pts.size < 3) return 0f
+        var best = Float.MAX_VALUE
+        for (i in pts.indices) {
+            val a = pts[i]
+            val b = pts[(i + 1) % pts.size]
+            val dx = b.x - a.x
+            val dy = b.y - a.y
+            val len = kotlin.math.hypot(dx, dy)
+            if (len < 1e-4f) continue
+            val ux = dx / len
+            val uy = dy / len
+            var minU = Float.MAX_VALUE; var maxU = -Float.MAX_VALUE
+            var minV = Float.MAX_VALUE; var maxV = -Float.MAX_VALUE
+            for (p in pts) {
+                val u = p.x * ux + p.y * uy
+                val v = -p.x * uy + p.y * ux
+                if (u < minU) minU = u; if (u > maxU) maxU = u
+                if (v < minV) minV = v; if (v > maxV) maxV = v
+            }
+            val area = (maxU - minU) * (maxV - minV)
+            if (area > 0f && area < best) best = area
+        }
+        return if (best == Float.MAX_VALUE) 0f else best
+    }
+
+    /** Rapport du plus long côté au plus court d'un polygone (garde-fou anti « tranche » aberrante). */
+    fun maxSideRatio(pts: List<Pt>): Float {
+        if (pts.size < 3) return Float.MAX_VALUE
+        var maxSide = 0f
+        var minSide = Float.MAX_VALUE
+        for (i in pts.indices) {
+            val a = pts[i]
+            val b = pts[(i + 1) % pts.size]
+            val len = kotlin.math.hypot(b.x - a.x, b.y - a.y)
+            if (len > maxSide) maxSide = len
+            if (len < minSide) minSide = len
+        }
+        return if (minSide < 1e-4f) Float.MAX_VALUE else maxSide / minSide
+    }
+
+    /**
+     * Réduit un contour polygonal de 4 à 6 sommets à un quadrilatère : fusionne itérativement le
+     * sommet dont la suppression retire le moins d'aire (coins arrondis, bords bruités), puis
+     * valide la forme (convexité, angles à ±[maxDevDeg] de 90°, rectangularité ≥ [minRectangularity]
+     * et rapport de côtés ≤ [maxSideRatioLimit] — garde-fous anti faux positifs).
+     * null si le résultat n'est pas un quad crédible.
+     */
+    fun quadFromPolygon(
+        pts: List<Pt>,
+        maxDevDeg: Float = 45f,
+        minRectangularity: Float = 0.55f,
+        maxSideRatioLimit: Float = 10f
+    ): List<Pt>? {
+        if (pts.size < 4) return null
+        val work = pts.toMutableList()
+        // Points quasi confondus (contour bruité) : on les retire d'abord.
+        var removed = true
+        while (removed && work.size > 3) {
+            removed = false
+            for (i in work.indices) {
+                val j = (i + 1) % work.size
+                if (kotlin.math.hypot(work[i].x - work[j].x, work[i].y - work[j].y) < 2f) {
+                    work.removeAt(j); removed = true; break
+                }
+            }
+        }
+        while (work.size > 4) {
+            var worstIdx = -1
+            var worstArea = Float.MAX_VALUE
+            for (i in work.indices) {
+                val a = work[(i + work.size - 1) % work.size]
+                val b = work[i]
+                val c = work[(i + 1) % work.size]
+                val tri = abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2f
+                if (tri < worstArea) { worstArea = tri; worstIdx = i }
+            }
+            if (worstIdx < 0) break
+            work.removeAt(worstIdx)
+        }
+        if (work.size != 4) return null
+        if (!isConvexQuad(work)) return null
+        if (!isRectangleLike(work, maxDevDeg)) return null
+        val rectArea = minAreaRectArea(work)
+        if (rectArea <= 0f) return null
+        val rectangularity = polygonArea(work) / rectArea
+        if (rectangularity < minRectangularity || rectangularity > 1.05f) return null
+        if (maxSideRatio(work) > maxSideRatioLimit) return null
+        return work
+    }
+
+    /**
+     * Quatre points extrêmes d'une ellipse (c + A, c + B, c − A, c − B), où A = rx·(cos a, sin a) et
+     * B = ry·(−sin a, cos a). Sert à faire suivre/lisser une ellipse par le même tracker de quad et
+     * à reconstruire ses paramètres après lissage.
+     */
+    fun ellipseExtremePoints(e: EllipseDetection): List<Pt> {
+        val a = Math.toRadians(e.angleDeg.toDouble())
+        val cosA = kotlin.math.cos(a).toFloat()
+        val sinA = kotlin.math.sin(a).toFloat()
+        val ax = e.rx * cosA; val ay = e.rx * sinA
+        val bx = -e.ry * sinA; val by = e.ry * cosA
+        return listOf(
+            Pt(e.cx + ax, e.cy + ay),
+            Pt(e.cx + bx, e.cy + by),
+            Pt(e.cx - ax, e.cy - ay),
+            Pt(e.cx - bx, e.cy - by)
+        )
+    }
+
+    /** Inverse de [ellipseExtremePoints] : reconstruit l'ellipse depuis les 4 points c±A, c±B. */
+    fun ellipseFromExtremePoints(p0: Pt, p1: Pt, p2: Pt, p3: Pt): EllipseDetection? {
+        val cx = (p0.x + p1.x + p2.x + p3.x) / 4f
+        val cy = (p0.y + p1.y + p2.y + p3.y) / 4f
+        val ax = (p0.x - p2.x) / 2f
+        val ay = (p0.y - p2.y) / 2f
+        val bx = (p1.x - p3.x) / 2f
+        val by = (p1.y - p3.y) / 2f
+        val rx = kotlin.math.hypot(ax, ay)
+        val ry = kotlin.math.hypot(bx, by)
+        if (rx < 1f || ry < 1f) return null
+        val angle = Math.toDegrees(kotlin.math.atan2(ay, ax).toDouble()).toFloat()
+        return if (rx >= ry) EllipseDetection(cx, cy, rx, ry, angle)
+        else EllipseDetection(cx, cy, ry, rx, angle + 90f)
+    }
+
+    /** Circularité d'un contour : 1 pour un cercle parfait, ~0,78 pour un carré. */
+    fun circularity(area: Float, perimeter: Float): Float {
+        if (perimeter <= 0f) return 0f
+        return (4.0 * Math.PI * area / (perimeter.toDouble() * perimeter)).toFloat()
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Ancrage sur trait (double tap) : segment, orientation, redressement du cadre
+    // ---------------------------------------------------------------------------------------
+
+    /** Longueur du segment [a,b]. */
+    fun segmentLength(a: Pt, b: Pt): Float = kotlin.math.hypot(b.x - a.x, b.y - a.y)
+
+    /** Distance signée d'un point à la DROITE infinie passant par (a,b) (0 si segment dégénéré). */
+    fun signedDistanceToLine(p: Pt, a: Pt, b: Pt): Float {
+        val len = segmentLength(a, b)
+        if (len < 1e-4f) return 0f
+        val ux = (b.x - a.x) / len
+        val uy = (b.y - a.y) / len
+        return (p.x - a.x) * -uy + (p.y - a.y) * ux
+    }
+
+    /** Distance absolue d'un point à la DROITE infinie (a,b) — sert à définir la bande de recherche. */
+    fun distanceToLine(p: Pt, a: Pt, b: Pt): Float = abs(signedDistanceToLine(p, a, b))
+
+    /** Distance d'un point au SEGMENT [a,b] — sert au hit-test du double tap sur un trait. */
+    fun distanceToSegment(p: Pt, a: Pt, b: Pt): Float {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val l2 = dx * dx + dy * dy
+        if (l2 < 1e-6f) return kotlin.math.hypot(p.x - a.x, p.y - a.y)
+        val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).coerceIn(0f, 1f)
+        return kotlin.math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+    }
+
+    /**
+     * Inclinaison du trait repliée comme [foldToHorizontal] : un trait HORIZONTAL comme un trait
+     * VERTICAL donnent ~0° (même axe de référence), un diagonal donne ~±45°.
+     */
+    fun lineTiltDeg(a: Pt, b: Pt): Float {
+        if (segmentLength(a, b) < 1e-3f) return Float.NaN
+        return foldToHorizontal(Math.toDegrees(atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())).toFloat())
+    }
+
+    /** Vrai si le trait est quasi horizontal OU vertical (axe fiable pour redresser le cadre). */
+    fun isAxisLine(a: Pt, b: Pt, toleranceDeg: Float = 15f): Boolean {
+        val t = lineTiltDeg(a, b)
+        return !t.isNaN() && abs(t) <= toleranceDeg
+    }
+
+    /**
+     * Candidat trait à ancrer sous un point : parmi des segments de longueur ≥ [minLen] dont la
+     * distance au point est ≤ [maxDist], retient le PLUS LONG. null si aucun.
+     */
+    fun pickLineAt(p: Pt, lines: List<List<Pt>>, maxDist: Float, minLen: Float): List<Pt>? {
+        var best: List<Pt>? = null
+        var bestLen = 0f
+        for (l in lines) {
+            if (l.size < 2) continue
+            val len = segmentLength(l[0], l[1])
+            if (len < minLen) continue
+            if (distanceToSegment(p, l[0], l[1]) > maxDist) continue
+            if (len > bestLen) { bestLen = len; best = listOf(l[0], l[1]) }
+        }
+        return best
+    }
+
+    /**
+     * Redresse un quad sur un trait ancré : l'arête la plus proche du trait est rendue parallèle au
+     * trait (rotation du quad entier autour de son centroïde — la forme rectangulaire est préservée)
+     * puis translatée sur la droite du trait. null si l'arête s'écarte de plus de [maxAngleDeg] du
+     * trait (le trait n'est alors qu'un repère visuel) ou si la translation dépasserait
+     * [maxShiftPx] (garde-fou anti saut).
+     */
+    fun snapQuadToLine(
+        quad: List<Pt>,
+        a: Pt,
+        b: Pt,
+        maxAngleDeg: Float = 12f,
+        maxShiftPx: Float = Float.MAX_VALUE
+    ): List<Pt>? {
+        if (quad.size != 4) return null
+        val len = segmentLength(a, b)
+        if (len < 1e-3f) return null
+        var edge = -1
+        var bestD = Float.MAX_VALUE
+        for (i in 0 until 4) {
+            val p = quad[i]
+            val q = quad[(i + 1) % 4]
+            val d = (distanceToLine(p, a, b) + distanceToLine(q, a, b)) / 2f
+            if (d < bestD) { bestD = d; edge = i }
+        }
+        if (edge < 0) return null
+        val p = quad[edge]
+        val q = quad[(edge + 1) % 4]
+        val angEdge = Math.toDegrees(atan2((q.y - p.y).toDouble(), (q.x - p.x).toDouble())).toFloat()
+        val angLine = Math.toDegrees(atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())).toFloat()
+        var delta = (angEdge - angLine) % 180f
+        if (delta > 90f) delta -= 180f
+        if (delta <= -90f) delta += 180f
+        if (abs(delta) > maxAngleDeg) return null
+        val cx = quad.sumOf { it.x.toDouble() }.toFloat() / 4f
+        val cy = quad.sumOf { it.y.toDouble() }.toFloat() / 4f
+        val rad = Math.toRadians(-delta.toDouble())
+        val c = kotlin.math.cos(rad).toFloat()
+        val s = kotlin.math.sin(rad).toFloat()
+        val rotated = quad.map {
+            val dx = it.x - cx
+            val dy = it.y - cy
+            Pt(cx + dx * c - dy * s, cy + dx * s + dy * c)
+        }
+        val mp = Pt(
+            (rotated[edge].x + rotated[(edge + 1) % 4].x) / 2f,
+            (rotated[edge].y + rotated[(edge + 1) % 4].y) / 2f
+        )
+        val d = signedDistanceToLine(mp, a, b)
+        if (abs(d) > maxShiftPx) return null
+        val nx = -(b.y - a.y) / len
+        val ny = (b.x - a.x) / len
+        return rotated.map { Pt(it.x - d * nx, it.y - d * ny) }
+    }
+
+    /**
+     * Découpe le segment [a,b] au rectangle (0..w-1, 0..h-1) par l'algorithme de Liang–Barsky.
+     * null si le segment est entièrement hors du cadre.
+     */
+    fun clipSegmentToRect(a: Pt, b: Pt, w: Int, h: Int): Pair<Pt, Pt>? {
+        if (w <= 0 || h <= 0) return null
+        var t0 = 0f
+        var t1 = 1f
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val pArr = floatArrayOf(-dx, dx, -dy, dy)
+        val qArr = floatArrayOf(a.x, (w - 1).toFloat() - a.x, a.y, (h - 1).toFloat() - a.y)
+        for (i in 0 until 4) {
+            val p = pArr[i]
+            val q = qArr[i]
+            if (abs(p) < 1e-6f) {
+                if (q < 0f) return null
+                continue
+            }
+            val r = q / p
+            if (p < 0f) {
+                if (r > t1) return null
+                if (r > t0) t0 = r
+            } else {
+                if (r < t0) return null
+                if (r < t1) t1 = r
+            }
+        }
+        return Pt(a.x + t0 * dx, a.y + t0 * dy) to Pt(a.x + t1 * dx, a.y + t1 * dy)
     }
 }
