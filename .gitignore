@@ -16,3 +16,6 @@ tools/checklist-pm/defaults.json
 tools/checklist-pm/out/
 __pycache__/
 *.pyc
+
+# Worktrees locaux (revues/chantiers) — jamais sur GitHub
+.worktrees/
