@@ -903,7 +903,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
         DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true)
         // Trait ancré : surlignage au-dessus du cadre OCV (ambre), visible même sans quad.
-        LineAnchorOverlay(docLineState)
+        LineAnchorOverlay(docLineState, niveauLevel)
         DisposableEffect(Unit) {
             val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val grav = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)
@@ -2050,8 +2050,9 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
  * Aucun état de lissage : la position vient de l'analyseur (~20 fps), déjà suivie au flux optique.
  */
 @Composable
-private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<List<LineAnchorFrame>>) {
-    val frames = lineState.value
+private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<List<LineAnchorFrame>>, niveauLevel: Boolean? = null) {
+    // Trait = niveau à bulle : un trait quasi horizontal/vertical disparaît quand le tel est droit.
+    val frames = lineState.value.filter { !(it.axis && niveauLevel == true) }
     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
       for (frame in frames) {
         val mapped = DocGeometry.mapToView(
