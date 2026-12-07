@@ -539,6 +539,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 AppToast.post("Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""))
                 return
             }
+            // Assigne TOUS les clichés au groupe actif dès leur prise (retrait des perdants plus bas) :
+            // sinon les rafales restent "à la racine" pendant l'analyse OCR (jusqu'à ~1 min).
+            val burstGid = GroupsStore.activeGroupId(context)
+            if (burstGid != null) shots.forEach { GroupsStore.addPage(context, burstGid, it.name) }
             var scored = shots.zip(scores)
             var best = scored.maxByOrNull { it.second }!!.first
             val top2 = scored.sortedByDescending { it.second }.take(2).map { it.first }
@@ -554,7 +558,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 val s2 = ocrScore(top2[1])
                 if (s2 > s1) best = top2[1]
             }
-            shots.filter { it != best }.forEach { it.delete() }
+            shots.filter { it != best }.forEach { f ->
+                f.delete()
+                if (burstGid != null) GroupsStore.removePage(context, burstGid, f.name)
+            }
             processCaptured(best)
         } finally {
             stabStep = null
