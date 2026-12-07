@@ -16,20 +16,44 @@ object Suggestions {
 
     private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 
+    /**
+     * Tokens des pages données, classés par pertinence :
+     *  1. fréquence documentaire (nb de pages où le token apparaît — plus robuste que le
+     *     nombre brut d'occurrences, qui favorise un OCR bavard sur une seule page) ;
+     *  2. à fréquence égale, page la plus récente d'abord (les pages sont passées dans
+     *     l'ordre du groupe, croissant = plus ancien ; derniere occurrence = plus récent) ;
+     *  3. puis longueur croissante (tokens courts = souvent plus parlants).
+     */
     private fun tokensOf(context: Context, pageNames: List<String>): List<String> {
-        val freq = LinkedHashMap<String, Int>()
-        for (name in pageNames) {
-            val text = OcrSelectionStore.loadText(context, name)?.takeIf { it.isNotBlank() } ?: continue
+        val freq = HashMap<String, Int>()
+        val lastSeen = HashMap<String, Int>()
+        pageNames.forEachIndexed { idx, name ->
+            val text = OcrSelectionStore.loadText(context, name)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+            val seenInPage = HashSet<String>()
             for (m in snToken.findAll(text)) {
                 val t = m.value.trim('-', '_', '.', '/')
                 if (t.length in 5..20 && t.any { it.isLetter() } && t.any { it.isDigit() }) {
-                    freq[t] = (freq[t] ?: 0) + 1
+                    if (seenInPage.add(t)) freq[t] = (freq[t] ?: 0) + 1
+                    lastSeen[t] = idx
                 }
             }
         }
         return freq.entries
-            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.length })
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Int>> { it.value }
+                    .thenByDescending { lastSeen[it.key] ?: 0 }
+                    .thenBy { it.key.length }
+            )
             .map { it.key }
+    }
+
+    /** Sous-groupes (DFS) calculés depuis une liste déjà chargée — évite un re-parse groups.json. */
+    private fun subtreeOf(all: List<CaptureGroup>, rootId: String): List<CaptureGroup> {
+        val byParent = all.groupBy { it.parentId }
+        val out = mutableListOf<CaptureGroup>()
+        fun walk(id: String) { byParent[id].orEmpty().forEach { child -> out += child; walk(child.id) } }
+        walk(rootId)
+        return out
     }
 
     private fun groupDirectTokens(g: CaptureGroup): List<String> =
@@ -84,9 +108,9 @@ object Suggestions {
         }
         // sans groupe explicite mais avec fichiers : rien de plus ici (déjà tier 1)
 
-        // 3. Sous-groupes (noms, notes, OCR de leurs pages)
+        // 3. Sous-groupes (noms, notes, OCR de leurs pages) — liste déjà chargée, pas de re-parse
         for (g in selected) {
-            for ((_, sub) in GroupsStore.subtree(context, g.id)) {
+            for (sub in subtreeOf(groups, g.id)) {
                 addAll(groupDirectTokens(sub))
                 addAll(tokensOf(context, sub.pages))
             }
@@ -96,15 +120,15 @@ object Suggestions {
             GroupsStore.groupsOf(context, anchor.name).forEach { g ->
                 addAll(groupDirectTokens(g))
                 addAll(tokensOf(context, g.pages.filter { it != anchor.name }))
-                for ((_, sub) in GroupsStore.subtree(context, g.id)) {
+                for (sub in subtreeOf(groups, g.id)) {
                     addAll(groupDirectTokens(sub))
                     addAll(tokensOf(context, sub.pages))
                 }
             }
         }
 
-        // 4. Index global en dernier recours
-        addAll(SuggestIndex.suggest(context))
+        // 4. Index global en dernier recours, plafonné : au-delà de ~40 entrées c'est du bruit
+        addAll(SuggestIndex.suggest(context, limit = 40))
 
         // dédup insensible à la casse, premier rang gagnant
         val seen = HashSet<String>()

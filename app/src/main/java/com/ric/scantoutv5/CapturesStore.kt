@@ -66,8 +66,15 @@ object CapturesStore {
         return if (v == -1L) null else v
     }
 
+    // Cache mémoire (clé path+mtime) : l'EXIF ne change pas pour une capture donnée,
+    // évite de relire chaque fichier à chaque ouverture de fiche groupe.
+    private val photoTimeCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     /** Date d'affichage/tri : EXIF si présent, sinon lastModified. */
-    fun photoTime(file: File): Long = exifTime(file) ?: file.lastModified()
+    fun photoTime(file: File): Long {
+        val key = "${file.absolutePath}:${file.lastModified()}"
+        return photoTimeCache.getOrPut(key) { exifTime(file) ?: file.lastModified() }
+    }
 
     /** Date de la page la plus récente du groupe (EXIF si dispo) ; fallback si vide. */
     fun newestPageTime(context: Context, pages: List<String>, fallback: Long): Long {

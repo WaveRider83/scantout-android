@@ -88,35 +88,42 @@ fun GroupEditScreen(
         var name by remember { mutableStateOf(group.name) }
         var notes by remember { mutableStateOf(group.notes) }
         val scansDir = remember { CapturesStore.scansDir(context) }
-        val captures = remember(group.id, group.pages, reload) {
-            group.pages.map { File(scansDir, it) }.filter { it.exists() }
-                .sortedBy { runCatching { CapturesStore.photoTime(it) }.getOrDefault(Long.MAX_VALUE) }
-        }
-        val validated = remember(group.id, group.pages, captures.size, reload) {
-            captures.mapNotNull { f ->
-                OcrSelectionStore.loadText(context, f.name)?.takeIf { it.isNotBlank() }?.let { f to it }
+        // Calculs lourds (EXIF, OCR, re-parse groups.json) hors thread principal :
+        // l'UI s'affiche immédiatement, l'état se remplit dès que l'IO a fini.
+        var captures by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
+        var validated by remember { mutableStateOf<List<Pair<java.io.File, String>>>(emptyList()) }
+        var allSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+        var neverAnalyzed by remember { mutableIntStateOf(0) }
+        var ocrTexts by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
+        var calcLoading by remember { mutableStateOf(true) }
+        LaunchedEffect(group.id, group.pages, reload) {
+            calcLoading = true
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val caps = group.pages.map { java.io.File(scansDir, it) }.filter { it.exists() }
+                    .sortedBy { runCatching { CapturesStore.photoTime(it) }.getOrDefault(Long.MAX_VALUE) }
+                val texts = caps.associate { f -> f.name to OcrSelectionStore.loadText(context, f.name) }
+                val val_ = caps.mapNotNull { f ->
+                    texts[f.name]?.takeIf { it.isNotBlank() }?.let { f to it }
+                }
+                val nav = GroupsStore.list(context)
+                val byParent = nav.groupBy { it.parentId }
+                val subPages = mutableListOf<String>()
+                fun walk(id: String) { byParent[id]?.forEach { child -> subPages += child.pages; walk(child.id) } }
+                walk(group.id)
+                val generic = Regex("""(?i)^(scan|img|pxl|photo|screenshot|capture|image|dsc)[-_ ]?\d+.*""")
+                val captureNames = ((caps.map { it.nameWithoutExtension } + subPages.map { it.substringBeforeLast('.') })
+                    .map { it.trim() }.filter { it.length >= 4 && !generic.matches(it) }).distinct()
+                val sugg = (Suggestions.ranked(context, files = caps, groupIds = listOf(group.id)) + captureNames)
+                    .distinctBy { it.uppercase() }
+                val na = caps.count { texts[it.name] == null && OcrSelectionStore.load(context, it.name).isEmpty() }
+                Triple(caps, val_, Triple(texts, sugg, na))
             }
-        }
-        val subtree = remember(reload, group.id) {
-            val all = GroupsStore.list(context)
-            val byParent = all.groupBy { it.parentId }
-            val pages = mutableListOf<String>()
-            fun walk(id: String) {
-                byParent[id]?.forEach { child -> pages += child.pages; walk(child.id) }
-            }
-            walk(group.id)
-            pages
-        }
-        val generic = Regex("""(?i)^(scan|img|pxl|photo|screenshot|capture|image|dsc)[-_ ]?\d+.*""")
-        val captureNames = remember(subtree) {
-            (captures.map { it.nameWithoutExtension } + subtree.map { it.substringBeforeLast('.') })
-                .map { it.trim() }.filter { it.length >= 4 && !generic.matches(it) }
-                .distinct()
-        }
-        // hiérarchie : pages du groupe → nom/notes du groupe → sous-groupes → index global (+ noms de fichiers)
-        val allSuggestions = remember(reload, captures, subtree) {
-            (Suggestions.ranked(context, files = captures, groupIds = listOf(group.id)) + captureNames)
-                .distinctBy { it.uppercase() }
+            captures = result.first
+            validated = result.second
+            ocrTexts = result.third.first
+            allSuggestions = result.third.second
+            neverAnalyzed = result.third.third
+            calcLoading = false
         }
         var batchRunning by remember { mutableStateOf(false) }
         var batchMode by remember { mutableStateOf("all") }
@@ -158,14 +165,14 @@ fun GroupEditScreen(
                     label = { Text("Nom du groupe") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
-                                    SuggestionChips(allSuggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
+                                    if (calcLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else SuggestionChips(allSuggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     value = notes, onValueChange = { notes = it },
                     label = { Text("Notes") },
                     placeholder = { Text("Ex. machine, client, consignes…") },
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Notes" }, minLines = 5, maxLines = 12,
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), notes) })
-                SuggestionChips(allSuggestions, modifier = Modifier.fillMaxWidth(), onPick = { tok ->
+                if (calcLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else SuggestionChips(allSuggestions, modifier = Modifier.fillMaxWidth(), onPick = { tok ->
                     notes = if (notes.isBlank()) tok else if (notes.contains(tok)) notes else notes.trimEnd() + "\n" + tok
                 })
                 Text(
@@ -288,7 +295,7 @@ fun GroupEditScreen(
                     )
                 }
 
-                val neverAnalyzed = captures.count { OcrSelectionStore.loadText(context, it.name) == null && OcrSelectionStore.load(context, it.name).isEmpty() }
+                // neverAnalyzed calculé en arrière-plan (voir LaunchedEffect)
                 val startOnlyNewBatch: () -> Unit = {
                     batchMode = "onlyNew"
                     batchRunning = true
@@ -384,7 +391,9 @@ fun GroupEditScreen(
                         }
                     }
                 }
-                if (captures.isEmpty()) {
+                if (captures.isEmpty() && calcLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else if (captures.isEmpty()) {
                     Text(
                         "Aucune capture dans ce groupe.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -392,7 +401,7 @@ fun GroupEditScreen(
                     )
                 }
                 captures.forEach { f ->
-                    val text = OcrSelectionStore.loadText(context, f.name)?.takeIf { it.isNotBlank() }
+                    val text = ocrTexts[f.name]?.takeIf { it.isNotBlank() }
                     val sn = text?.let { snOf(it) }.orEmpty()
                     Surface(
                         shape = MaterialTheme.shapes.small,
