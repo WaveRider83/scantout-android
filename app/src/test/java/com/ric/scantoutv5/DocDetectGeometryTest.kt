@@ -184,6 +184,53 @@ class DocDetectGeometryTest {
     }
 
     @Test
+    fun pickBestAt_doigtSurUneEtiquette_choisitLaPagePasLeRectangleInterne() {
+        // Page 400x300 et étiquette 120x40 toutes deux sous le doigt : la PAGE doit gagner,
+        // alors que le choix du plus petit quad ancrait l'étiquette (retour terrain 07/12).
+        val page = rect(400f, 300f, cx = 200f, cy = 150f)
+        val etiquette = rect(120f, 40f, cx = 210f, cy = 160f)
+        val doigt = Pt(205f, 158f)
+        assertTrue(DocGeometry.pointInPolygon(doigt, page))
+        assertTrue(DocGeometry.pointInPolygon(doigt, etiquette))
+        assertEquals(page, DocGeometry.pickBestAt(doigt, listOf(etiquette, page)) { it })
+        assertEquals(page, DocGeometry.pickBestAt(doigt, listOf(page, etiquette)) { it })
+        // même règle sur la structure de lastCands (capteur → écran) : on renvoie le couple entier
+        val cands = listOf(etiquette to etiquette, page to page)
+        assertEquals(page, DocGeometry.pickBestAt(doigt, cands) { it.second }?.first)
+    }
+
+    @Test
+    fun pickBestAt_doigtDansLeSeulRectangleInterne_choisitCeRectangle() {
+        // Page décalée (le doigt est dehors) : l'étiquette est le seul candidat contenant le point.
+        val page = rect(400f, 300f, cx = 200f, cy = 150f)      // x 0..400, y 0..300
+        val etiquette = rect(120f, 40f, cx = 600f, cy = 160f)   // x 540..660
+        val doigt = Pt(605f, 158f)
+        assertEquals(etiquette, DocGeometry.pickBestAt(doigt, listOf(page, etiquette)) { it })
+    }
+
+    @Test
+    fun pickBestAt_sansCandidatContenant_repliCentroideDansLeRayon() {
+        val a = rect(100f, 100f, cx = 0f, cy = 0f)     // centroïde (0,0)
+        val b = rect(100f, 100f, cx = 300f, cy = 0f)   // centroïde (300,0)
+        val doigt = Pt(110f, 0f)                       // dehors des deux
+        // centroïde le plus proche = a (110 px) → retenu si ≤ rayon
+        assertEquals(a, DocGeometry.pickBestAt(doigt, listOf(a, b), 200f) { it })
+        // rayon trop court → aucun ancrage
+        assertEquals(null, DocGeometry.pickBestAt(doigt, listOf(a, b), 100f) { it })
+        // sans rayon de repli (défaut) → aucun ancrage hors contenance
+        assertEquals(null, DocGeometry.pickBestAt(doigt, listOf(a, b)) { it })
+    }
+
+    @Test
+    fun pickBestAt_listeVideOuPointsDegeneres() {
+        assertEquals(null, DocGeometry.pickBestAt(Pt(0f, 0f), emptyList<List<Pt>>()) { it })
+        // polygone de moins de 3 points : jamais « contenant »
+        assertEquals(null, DocGeometry.pickBestAt(Pt(0f, 0f), listOf(listOf(Pt(0f, 0f))), 10f) { it })
+        assertEquals(Float.MAX_VALUE, DocGeometry.centroidDist(emptyList(), Pt(0f, 0f)), 0f)
+        assertEquals(50f, DocGeometry.centroidDist(rect(100f, 100f), Pt(50f, 0f)), 0.01f)
+    }
+
+    @Test
     fun polygonArea_rectangleEtTriangle() {
         assertEquals(400f * 200f, DocGeometry.polygonArea(rect(400f, 200f)), 0.01f)
         // orientation inverse (sens horaire) → toujours positive

@@ -157,8 +157,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             // Mêmes candidats dans le repère écran, pour le hit-test du tap.
             lastCands = candidates.map { it.first to DocGeometry.rotateToUpright(it.first, rotationDeg, srcW, srcH).first }
 
-            // Sélection auto d'objet (double tap) : ancre le plus petit candidat sous le doigt ; à
-            // défaut, re-détection ciblée autour du doigt (ROI, seuils abaissés) — sinon toast.
+            // Sélection auto d'objet (double tap) : ancre le plus GRAND candidat sous le doigt (la
+            // page) ; à défaut, re-détection ciblée autour du doigt (ROI, seuils abaissés) — sinon toast.
             pendingAutoSelect?.let { req ->
                 pendingAutoSelect = null
                 val uprightW = if (rotationDeg == 90 || rotationDeg == 270) srcH else srcW
@@ -167,11 +167,9 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 var hit: List<Pt>? = null          // repère CAPTEUR (celui de manualPts)
                 var source = "none"
                 if (p != null) {
-                    // a) parmi les quads DÉJÀ détectés : le plus petit qui contient le doigt.
-                    hit = lastCands
-                        .filter { DocGeometry.pointInPolygon(p, it.second) }
-                        .minByOrNull { DocGeometry.polygonArea(it.first) }
-                        ?.first
+                    // a) parmi les quads DÉJÀ détectés : le plus GRAND qui contient le doigt (la
+                    // page) — le plus petit accrochait un rectangle interne (étiquette, texte).
+                    hit = DocGeometry.pickBestAt(p, lastCands) { it.second }?.first
                     if (hit != null) source = "cands" else {
                         // b) sinon re-détection locale autour du doigt, sur la trame brute.
                         val pRaw = DocGeometry.unrotateToRaw(p, rotationDeg, srcW, srcH)
@@ -179,7 +177,24 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                         if (hit != null) source = "roi"
                     }
                 }
-                Log.d(TAG, "double tap upright=$p → ${if (hit != null) "ancré ($source)" else "aucun contour"}")
+                // Couverture = part de la trame couverte par le quad ancré (diagnostic terrain :
+                // 100 % ≈ page entière, quelques % ≈ rectangle interne), et couvertures de TOUS les
+                // candidats contenant le doigt (le plus grand est retenu).
+                val frameArea = srcW.toFloat() * srcH
+                val cover = if (hit != null) DocGeometry.polygonArea(hit) / frameArea * 100f else 0f
+                val containing = if (p != null) {
+                    lastCands.filter { DocGeometry.pointInPolygon(p, it.second) }
+                        .map { DocGeometry.polygonArea(it.first) / frameArea * 100f }
+                        .sortedDescending()
+                        .joinToString(",") { String.format(Locale.US, "%.1f", it) }
+                } else ""
+                Log.d(
+                    TAG,
+                    String.format(
+                        Locale.US, "double tap upright=%s → %s couverture=%.1f%% contenants=[%s]",
+                        p, if (hit != null) "ancré ($source)" else "aucun contour", cover, containing
+                    )
+                )
                 if (hit != null) {
                     manualPts.clear()
                     for (q in hit) manualPts.add(Pt(q.x, q.y))
@@ -492,8 +507,9 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
      * [CANNY_LOW_ROI]/[CANNY_HIGH_ROI], aire 3 %, angles ±45°, rectangularité 0.5) pour retrouver
      * un document que la détection plein cadre rate (fond faiblement contrasté, objet partiel).
      *
-     * Sélection : le plus PETIT quad contenant le point ; à défaut son centroïde le plus proche
-     * (≤ [ROI_CENTROID_RADIUS_RATIO] × côté du crop). Retourne les 4 coins en repère CAPTEUR.
+     * Sélection (voir [DocGeometry.pickBestAt]) : le plus GRAND quad contenant le point — c'est la
+     * page ; à défaut son centroïde le plus proche (≤ [ROI_CENTROID_RADIUS_RATIO] × côté du crop).
+     * Retourne les 4 coins en repère CAPTEUR.
      */
     private fun detectQuadNear(src: Mat, p: Pt): List<Pt>? {
         if (src.empty()) return null
@@ -541,27 +557,15 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
             }
             if (local.isEmpty()) return null
             val here = Pt(p.x - x0, p.y - y0)   // repère du crop
-            val containing = local
-                .filter { DocGeometry.pointInPolygon(here, it.first) }
-                .minByOrNull { DocGeometry.polygonArea(it.first) }
-            val chosen = containing ?: run {
-                val nearest = local.minByOrNull { centroidDist(it.first, here) } ?: return null
-                if (centroidDist(nearest.first, here) <= ROI_CENTROID_RADIUS_RATIO * side) nearest else null
-            } ?: return null
+            // Le plus GRAND quad du crop qui contient le doigt (la page), jamais le plus petit :
+            // ce dernier ancrait une étiquette / un bloc de texte au lieu du document.
+            val chosen = DocGeometry.pickBestAt(
+                here, local, ROI_CENTROID_RADIUS_RATIO * side
+            ) { it.first } ?: return null
             return chosen.first.map { Pt(it.x + x0, it.y + y0) }
         } finally {
             roi.release(); enhR.release(); blurR.release(); binR.release(); hierR.release()
         }
-    }
-
-    /** Distance du centroïde du quad à un point (repère commun). */
-    private fun centroidDist(pts: List<Pt>, p: Pt): Float {
-        if (pts.isEmpty()) return Float.MAX_VALUE
-        var cx = 0f
-        var cy = 0f
-        for (q in pts) { cx += q.x; cy += q.y }
-        val n = pts.size.toFloat()
-        return dist(Pt(cx / n, cy / n), p)
     }
 
     /**
