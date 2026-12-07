@@ -1166,7 +1166,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 is ExportOneDrive.Result.Ok -> "Sauvegarde OneDrive ✓ — ${res.filesCopied} fichier(s) (${res.validated} validée(s))" + if (res.originalsFallback > 0) " — ${res.originalsFallback} original(aux) sans dérivé envoyé(s)" else ""
                 is ExportOneDrive.Result.Error -> "Échec sauvegarde : ${res.message}"
                 ExportOneDrive.Result.NeedFolder -> "Dossier OneDrive non configuré"
+                ExportOneDrive.Result.Cancelled -> "Sauvegarde OneDrive annulée"
             }
+            if (res !is ExportOneDrive.Result.NeedFolder) Settings.setOneDriveLastSync(context, msg)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                 exportInFlight = false
                 exportProgress = -1f
@@ -1871,11 +1873,14 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         tint = MaterialTheme.colorScheme.primary)
                 }
                 IconButton(modifier = Modifier.size(48.dp), onClick = {
-                    if (exportInFlight) return@IconButton
-                    if (Settings.oneDriveTreeUri(context) != null) runOneDriveExport() else oneDrivePicker.launch(null)
+                    if (exportInFlight) {
+                        OneDriveBackupState.cancelRequested.value = true
+                        toast(context, "Annulation de la sauvegarde…")
+                    } else if (Settings.oneDriveTreeUri(context) != null) runOneDriveExport() else oneDrivePicker.launch(null)
                 }) {
-                    Icon(Icons.Default.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = "Sauvegarde OneDrive",
-                        tint = if (exportInFlight) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Default.CloudUpload, modifier = Modifier.size(20.dp),
+                        contentDescription = if (exportInFlight) "Arrêter la sauvegarde OneDrive" else "Lancer la sauvegarde OneDrive",
+                        tint = if (exportInFlight) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                 }
                 var viewMenuOpen by remember { mutableStateOf(false) }
                 Box {
@@ -1906,6 +1911,21 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 onClick = { viewMode = mode; viewMenuOpen = false }
                             )
                         }
+                        val lastSync = Settings.oneDriveLastSync(context)
+                        val syncStatus = when {
+                            exportInFlight -> exportLabel
+                            lastSync == null -> "Dernière sync : jamais"
+                            else -> {
+                                val (ts, msg) = lastSync
+                                "Dernière sync : " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date(ts)) + " — " + msg.take(80)
+                            }
+                        }
+                        DropdownMenuItem(
+                            text = { Text(syncStatus, style = MaterialTheme.typography.bodySmall, maxLines = 2) },
+                            leadingIcon = { Icon(Icons.Default.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            enabled = false,
+                            onClick = {}
+                        )
                         DropdownMenuItem(
                             text = { Text("Dossier OneDrive…") },
                             leadingIcon = { Icon(Icons.Default.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = null) },
