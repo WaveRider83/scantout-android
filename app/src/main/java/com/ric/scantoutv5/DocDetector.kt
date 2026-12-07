@@ -67,6 +67,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     /** Formes rondes (ellipses/cercles). Défaut OFF (réglage Settings, activé après tests terrain). */
     @Volatile
     var ellipsesEnabled: Boolean = false
+    /** 0 = faible, 1 = normale, 2 = élevée (contours plus tolérants). */
+    @Volatile var sensitivity: Int = 1
 
     private val main = Handler(Looper.getMainLooper())
     private var lastAttemptAt = 0L
@@ -672,20 +674,31 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         val canny = edges ?: return emptyList()
         val hier = hierarchy ?: return emptyList()
         val core = kernel ?: return emptyList()
+        val sensCannyLow: Double
+        val sensCannyHigh: Double
+        val sensMinArea: Double
+        val sensMaxAngleDev: Float
+        val sensMinRect: Float
+        val sensAdaptiveC: Double
+        when (sensitivity) {
+            0 -> { sensCannyLow = 70.0; sensCannyHigh = 180.0; sensMinArea = 0.08; sensMaxAngleDev = 30f; sensMinRect = 0.70f; sensAdaptiveC = 14.0 }
+            2 -> { sensCannyLow = 25.0; sensCannyHigh = 90.0; sensMinArea = 0.03; sensMaxAngleDev = 45f; sensMinRect = 0.52f; sensAdaptiveC = 6.0 }
+            else -> { sensCannyLow = CANNY_LOW; sensCannyHigh = CANNY_HIGH; sensMinArea = MIN_AREA_RATIO; sensMaxAngleDev = MAX_ANGLE_DEV_DEG; sensMinRect = MIN_RECTANGULARITY; sensAdaptiveC = ADAPTIVE_C }
+        }
         // Égalisation de contraste locale AVANT tout : les bords du papier ressortent même en faible
         // lumière. Même image rehaussée pour les deux voies (Canny et seuillage adaptatif).
         val c = clahe
         if (c != null) c.apply(src, enh) else src.copyTo(enh)
         // Bilateral : lisse le bruit en préservant les bords (le flou gaussien effaçait les bords fins).
         Imgproc.bilateralFilter(enh, blur, BILATERAL_D, BILATERAL_SIGMA, BILATERAL_SIGMA)
-        Imgproc.Canny(blur, canny, CANNY_LOW, CANNY_HIGH)
+        Imgproc.Canny(blur, canny, sensCannyLow, sensCannyHigh)
         Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
-        quadCandidatesIn(canny, src, hier).let { if (it.isNotEmpty()) { lastPath = "canny"; return it } }
+        quadCandidatesIn(canny, src, hier, sensMinArea, sensMaxAngleDev, sensMinRect).let { if (it.isNotEmpty()) { lastPath = "canny"; return it } }
         val bw = adaptive ?: return emptyList()
         for (type in intArrayOf(Imgproc.THRESH_BINARY, Imgproc.THRESH_BINARY_INV)) {
-            Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type, ADAPTIVE_BLOCK, ADAPTIVE_C)
+            Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type, ADAPTIVE_BLOCK, sensAdaptiveC)
             Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
-            quadCandidatesIn(bw, src, hier).let {
+            quadCandidatesIn(bw, src, hier, sensMinArea, sensMaxAngleDev, sensMinRect).let {
                 if (it.isNotEmpty()) {
                     lastPath = if (type == Imgproc.THRESH_BINARY) "adaptive" else "adaptive-inv"
                     return it
@@ -706,7 +719,8 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
     private fun approxQuadIn(bin: Mat, src: Mat, hier: Mat): List<Pt>? {
         val contours = ArrayList<MatOfPoint>()
         Imgproc.findContours(bin, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-        val minArea = src.cols().toDouble() * src.rows() * MIN_AREA_RATIO
+        val sensRatio = when (sensitivity) { 0 -> 0.08; 2 -> 0.03; else -> MIN_AREA_RATIO }
+        val minArea = src.cols().toDouble() * src.rows() * sensRatio
         var best: List<Pt>? = null
         var bestArea = 0.0
         for (contour in contours) {
