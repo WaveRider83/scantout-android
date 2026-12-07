@@ -20,7 +20,6 @@ object Settings {
     private const val KEY_MANUAL_ORDER = "manual_order"
     private const val KEY_HAPTICS = "haptics_enabled"
     private const val KEY_ONEDRIVE_URI = "onedrive_tree_uri"
-    private const val KEY_ONEDRIVE_AUTO = "onedrive_auto_sync"
     private const val KEY_ONEDRIVE_LAST_TS = "onedrive_last_sync_ts"
     private const val KEY_ONEDRIVE_LAST_MSG = "onedrive_last_sync_msg"
     private const val KEY_AUTO_COMPRESS = "auto_compress"
@@ -172,13 +171,6 @@ object Settings {
             if (value == null) remove(KEY_ONEDRIVE_URI) else putString(KEY_ONEDRIVE_URI, value)
         }.apply()
     }
-
-    /** Sync auto OneDrive à l'ouverture de l'app (défaut : off). */
-    fun oneDriveAutoSync(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ONEDRIVE_AUTO, false)
-
-    fun setOneDriveAutoSync(context: Context, value: Boolean) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ONEDRIVE_AUTO, value).apply()
 
     /** Dernière sync OneDrive : Pair(timestampMs, message) ou null si jamais. */
     fun oneDriveLastSync(context: Context): Pair<Long, String>? {
