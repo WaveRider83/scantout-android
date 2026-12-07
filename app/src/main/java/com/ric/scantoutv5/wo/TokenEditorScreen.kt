@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -162,7 +163,7 @@ fun TokenEditorScreen(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
             Column(Modifier.weight(1f)) {
                 Text("Éditer les zones — $templateName", fontWeight = FontWeight.Bold, maxLines = 1)
                 Text(
@@ -205,7 +206,7 @@ fun TokenEditorScreen(
                         label = { Text("Texte de la zone") },
                         minLines = 3,
                         modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp),
-                    trailingIcon = { CopyIconButton(editValue.text) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), editValue.text) })
                     Spacer(Modifier.height(8.dp))
                     Text("Aperçu", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Surface(
@@ -221,7 +222,7 @@ fun TokenEditorScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    trailingIcon = { CopyIconButton(jetonFilter) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), jetonFilter) })
                     val q = jetonFilter.trim().lowercase()
                     fun match(t: String) = q.isBlank() || t.lowercase().contains(q)
                     TOKEN_GROUPS.forEach { (group, keys) ->

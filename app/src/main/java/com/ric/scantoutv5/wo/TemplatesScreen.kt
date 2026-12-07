@@ -142,9 +142,9 @@ fun TemplatesScreen(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
             Text("Modèles de documents", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { importLauncher.launch(arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream", "*/*")) }) {
+            IconButton(modifier = Modifier.size(48.dp), onClick = { importLauncher.launch(arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream", "*/*")) }) {
                 Icon(Icons.Default.Add, contentDescription = "Importer un modèle .docx")
             }
         }
@@ -164,7 +164,7 @@ fun TemplatesScreen(
             singleLine = true,
             label = { Text("Rechercher un modèle…") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            trailingIcon = if (query.isNotBlank()) ({ IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Effacer") } }) else null,
+            trailingIcon = if (query.isNotBlank()) ({ IconButton(modifier = Modifier.size(48.dp), onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Effacer") } }) else null,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
         Spacer(Modifier.height(8.dp))
@@ -192,9 +192,9 @@ fun TemplatesScreen(
                         color = if (unmapped > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = { tokenEditing = t }) { Icon(Icons.Default.Edit, contentDescription = "Éditer les zones et jetons") }
-                IconButton(onClick = { editing = t }) { Icon(Icons.Default.Settings, contentDescription = "Régler le mapping") }
-                IconButton(onClick = { deleteTarget = t }) { Icon(Icons.Default.Delete, contentDescription = "Supprimer le modèle", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)) }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { tokenEditing = t }) { Icon(Icons.Default.Edit, contentDescription = "Éditer les zones et jetons") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { editing = t }) { Icon(Icons.Default.Settings, contentDescription = "Régler le mapping") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { deleteTarget = t }) { Icon(Icons.Default.Delete, contentDescription = "Supprimer le modèle", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)) }
                 if (onGenerate != null) Button(onClick = { onGenerate(t) }) { Text("Générer") }
             }
         }
@@ -259,7 +259,7 @@ private fun TokenMappingEditor(
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-            IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
             Column(Modifier.weight(1f)) {
                 Text("Mapping — ${template.name}", fontWeight = FontWeight.Bold, maxLines = 1)
                 Text("$bound/$total jetons liés · ${required.size} obligatoire(s)", style = MaterialTheme.typography.bodySmall,
@@ -294,7 +294,7 @@ private fun TokenMappingEditor(
                 value = filter, onValueChange = { filter = it },
                 label = { Text("Filtrer les jetons") }, singleLine = true,
                 modifier = Modifier.weight(1f),
-                    trailingIcon = { CopyIconButton(filter) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), filter) })
             Spacer(Modifier.padding(start = 8.dp))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
@@ -407,7 +407,7 @@ private fun TokenMappingEditor(
                                 "ok" -> Icon(Icons.Default.Check, contentDescription = "Lié", tint = MaterialTheme.colorScheme.primary)
                                 "orphan" -> Icon(Icons.Default.Warning, contentDescription = "Liaison orpheline", tint = MaterialTheme.colorScheme.error)
                             }
-                            IconButton(onClick = { required = if (required.contains(token)) required - token else required + token }, modifier = Modifier.size(36.dp)) {
+                            IconButton(onClick = { required = if (required.contains(token)) required - token else required + token }, modifier = Modifier.size(48.dp)) {
                                 Text(if (required.contains(token)) "★" else "☆",
                                     fontSize = 20.sp,
                                     color = if (required.contains(token)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -439,7 +439,7 @@ private fun TokenMappingEditor(
                                     value = srcFilter, onValueChange = { srcFilter = it },
                                     singleLine = true, placeholder = { Text("Rechercher une source…") },
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth(),
-                    trailingIcon = { CopyIconButton(srcFilter) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), srcFilter) })
                                 fun match(label: String) = srcFilter.isBlank() || label.contains(srcFilter.trim(), ignoreCase = true)
                                 DropdownMenuItem(text = { Text("— non lié —") }, onClick = {
                                     draft = draft.toMutableMap().apply { this[token] = "" }; expanded = false
@@ -545,7 +545,7 @@ private fun TokenMappingEditor(
                     Text("Créé dans la fiche client/machine — utilisable aussi à l'import et dans les prochains modèles.")
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = newFieldName, onValueChange = { newFieldName = it }, singleLine = true, label = { Text("Nom du champ") },
-                    trailingIcon = { CopyIconButton(newFieldName) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), newFieldName) })
                 }
             },
             confirmButton = {
@@ -583,7 +583,7 @@ private fun NewBaseFieldDialog(onDismiss: () -> Unit, onCreated: (tableId: Strin
                 ExposedDropdownMenuBox(expanded = tableOpen, onExpandedChange = { tableOpen = it }) {
                     OutlinedTextField(value = tables.find { it.id == tableId }?.label ?: "", onValueChange = {}, readOnly = true,
                         label = { Text("Table") }, modifier = Modifier.menuAnchor().fillMaxWidth(),
-                    trailingIcon = { CopyIconButton(tables.find { it.id == tableId }?.label ?: "") })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), tables.find { it.id == tableId }?.label ?: "") })
                     ExposedDropdownMenu(expanded = tableOpen, onDismissRequest = { tableOpen = false }) {
                         tables.forEach { t -> DropdownMenuItem(text = { Text(t.label) }, onClick = { tableId = t.id; tableOpen = false }) }
                     }
@@ -591,12 +591,12 @@ private fun NewBaseFieldDialog(onDismiss: () -> Unit, onCreated: (tableId: Strin
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true,
                     label = { Text("Libellé du champ") }, modifier = Modifier.fillMaxWidth(),
-                    trailingIcon = { CopyIconButton(label) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), label) })
                 Spacer(Modifier.height(8.dp))
                 ExposedDropdownMenuBox(expanded = typeOpen, onExpandedChange = { typeOpen = it }) {
                     OutlinedTextField(value = type.label, onValueChange = {}, readOnly = true,
                         label = { Text("Type") }, modifier = Modifier.menuAnchor().fillMaxWidth(),
-                    trailingIcon = { CopyIconButton(type.label) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), type.label) })
                     ExposedDropdownMenu(expanded = typeOpen, onDismissRequest = { typeOpen = false }) {
                         FieldType.entries.forEach { t -> DropdownMenuItem(text = { Text(t.label) }, onClick = { type = t; typeOpen = false }) }
                     }

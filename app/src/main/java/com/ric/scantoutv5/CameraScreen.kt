@@ -1234,7 +1234,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (focusMode == "spot") {
-                IconButton(onClick = {
+                IconButton(modifier = Modifier.size(48.dp), onClick = {
                     tapFocusOn = !tapFocusOn
                     Settings.setTapFocus(context, tapFocusOn)
                 }) {
@@ -1242,21 +1242,21 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         tint = if (tapFocusOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
                 }
             }
-            IconButton(onClick = {
+            IconButton(modifier = Modifier.size(48.dp), onClick = {
                 stabAutoOn = !stabAutoOn
                 Settings.setStabAuto(context, stabAutoOn)
             }) {
                 Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
                     tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
             }
-            IconButton(onClick = {
+            IconButton(modifier = Modifier.size(48.dp), onClick = {
                 niveauOn = !niveauOn
                 Settings.setNiveauEnabled(context, niveauOn)
             }) {
                 Icon(Icons.Default.LinearScale, contentDescription = "Niveau (ligne d'horizon et angle)",
                     tint = if (niveauOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
             }
-            IconButton(onClick = {
+            IconButton(modifier = Modifier.size(48.dp), onClick = {
                 gridOn = !gridOn
                 Settings.setGridEnabled(context, gridOn)
             }) {
@@ -1273,14 +1273,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 .padding(top = 56.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { cycleDocMode() }) {
+            IconButton(modifier = Modifier.size(48.dp), onClick = { cycleDocMode() }) {
                 Icon(
                     Icons.Default.DocumentScanner,
                     contentDescription = "Détection doc : ${docModeName(docMode)} (tap : OFF → OpenCV → ML Kit)",
                     tint = if (docMode != Settings.DOC_DETECT_OFF) Color(0xFF00E5FF) else Color(0x55FFFFFF)
                 )
             }
-            IconButton(
+            IconButton(modifier = Modifier.size(48.dp), 
             onClick = {
                 flashStep = (flashStep + 1) % 4
                 // La torche n'est pas mémorisée : au prochain lancement on repart sur flash auto
@@ -1339,7 +1339,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = { onOpenCaptures(null) }) {
+            IconButton(modifier = Modifier.size(48.dp), onClick = { onOpenCaptures(null) }) {
                 Icon(Icons.Default.History, contentDescription = "Historique", tint = Color(0xFF00E5FF))
             }
             Box(
@@ -1403,7 +1403,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 Text(if (capturing) "…" else "●", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.headlineSmall)
             }
             Box {
-                IconButton(onClick = { menuOpen = true }) {
+                IconButton(modifier = Modifier.size(48.dp), onClick = { menuOpen = true }) {
                     Icon(Icons.Default.Settings, contentDescription = "Options", tint = Color(0xFF00E5FF))
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -1768,7 +1768,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         singleLine = true,
                         label = { Text("Nom du groupe") },
                         placeholder = { Text("ex. Devis Dupont") },
-                    trailingIcon = { CopyIconButton(newGroupName) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), newGroupName) })
                     if (parentGroup != null) {
                         Spacer(Modifier.height(8.dp))
                         Row(

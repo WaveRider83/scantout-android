@@ -130,18 +130,18 @@ fun GroupEditScreen(
         var showTextPicker by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-                IconButton(onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
                 Text("Fiche groupe", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { showShare = true }) { Icon(Icons.Default.Share, contentDescription = "Partager le groupe") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { showShare = true }) { Icon(Icons.Default.Share, contentDescription = "Partager le groupe") }
                 onCreateDocument?.let { act ->
-                    IconButton(onClick = { act(groupId) }) { Icon(Icons.Default.Description, contentDescription = "Créer un document pour ce groupe") }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { act(groupId) }) { Icon(Icons.Default.Description, contentDescription = "Créer un document pour ce groupe") }
                 }
                 onOpenTemplates?.let { act ->
-                    IconButton(onClick = act) { Icon(Icons.Default.ViewAgenda, contentDescription = "Modèles de documents") }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = act) { Icon(Icons.Default.ViewAgenda, contentDescription = "Modèles de documents") }
                 }
                 onOpenBase?.let { act ->
-                    IconButton(onClick = act) { Icon(Icons.Default.Storage, contentDescription = "Base locale") }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = act) { Icon(Icons.Default.Storage, contentDescription = "Base locale") }
                 }
             }
             Column(
@@ -157,14 +157,14 @@ fun GroupEditScreen(
                     value = name, onValueChange = { name = it },
                     label = { Text("Nom du groupe") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    trailingIcon = { CopyIconButton(name) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
                                     SuggestionChips(allSuggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     value = notes, onValueChange = { notes = it },
                     label = { Text("Notes") },
                     placeholder = { Text("Ex. machine, client, consignes…") },
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Notes" }, minLines = 5, maxLines = 12,
-                    trailingIcon = { CopyIconButton(notes) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), notes) })
                 SuggestionChips(allSuggestions, modifier = Modifier.fillMaxWidth(), onPick = { tok ->
                     notes = if (notes.isBlank()) tok else if (notes.contains(tok)) notes else notes.trimEnd() + "\n" + tok
                 })
@@ -378,7 +378,7 @@ fun GroupEditScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(onClick = startOnlyNewBatch) { Text("Analyser") }
-                            IconButton(onClick = { bannerDismissed = true }) {
+                            IconButton(modifier = Modifier.size(48.dp), onClick = { bannerDismissed = true }) {
                                 Icon(Icons.Default.Close, contentDescription = "Ignorer", modifier = Modifier.size(18.dp))
                             }
                         }
@@ -441,7 +441,7 @@ fun GroupEditScreen(
                         AppToast.post("Groupe enregistré")
                         onClose()
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null)
                     Spacer(Modifier.width(8.dp))

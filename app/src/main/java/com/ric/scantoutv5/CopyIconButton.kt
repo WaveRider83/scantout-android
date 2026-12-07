@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.dp
 
 /** Bouton copier discret pour trailingIcon de champ texte : icône fine, copie la valeur dans le presse-papier. */
 @Composable
-fun CopyIconButton(text: String) {
+fun CopyIconButton(modifier: Modifier = Modifier, text: String) {
     val context = LocalContext.current
     IconButton(onClick = {
         if (text.isNotEmpty()) {
@@ -22,7 +22,7 @@ fun CopyIconButton(text: String) {
             cm.setPrimaryClip(ClipData.newPlainText("texte", text))
             AppToast.post("Copié")
         }
-    }, modifier = Modifier.size(36.dp)) {
+    }, modifier = modifier.size(48.dp)) {
         Icon(
             Icons.Default.ContentCopy,
             contentDescription = "Copier",
