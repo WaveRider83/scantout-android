@@ -3427,8 +3427,11 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                             }
                         }.isSuccess
                         if (ok) {
+                            val gid = GroupsStore.activeGroupId(context)
+                            if (gid != null) GroupsStore.addPage(context, gid, target.name)
+                            val gname = gid?.let { id -> GroupsStore.list(context).firstOrNull { it.id == id }?.name }
+                            AppToast.post(if (gname != null) "Nouvelle capture ajoutée à « $gname »" else "Nouvelle capture créée (aucun groupe actif)")
                             cropMode = false
-                            AppToast.post("Nouvelle capture créée (original conservé)")
                         } else {
                             runCatching { target.delete() }
                             AppToast.post("Échec de la création")
