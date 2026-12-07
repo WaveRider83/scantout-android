@@ -67,16 +67,29 @@ object OcrSelectionStore {
         }.getOrDefault(emptyMap())
     }
 
+    /**
+     * Recadrage (proportions) après une rotation HORAIRE de l'image de `degrees` degrés.
+     * Pur (sans Android) pour être testable en JVM. null si `degrees` n'est pas un multiple de 90.
+     */
+    fun rotateRect(rect: FloatArray, degrees: Int): FloatArray? {
+        if (rect.size != 4) return null
+        val (l, t, r, b) = rect
+        return when (((degrees % 360) + 360) % 360) {
+            0 -> floatArrayOf(l, t, r, b)
+            // Rotation horaire : (u,v) -> (u', v') = (1-v, u). Le rectangle [l,r]x[t,b]
+            // devient [1-b, 1-t] x [l, r].
+            90 -> floatArrayOf(1f - b, l, 1f - t, r)
+            180 -> floatArrayOf(1f - r, 1f - b, 1f - l, 1f - t)
+            // Rotation horaire de 270° = anti-horaire de 90° : (u,v) -> (v, 1-u).
+            270 -> floatArrayOf(t, 1f - r, b, 1f - l)
+            else -> return null
+        }
+    }
+
     /** Fait pivoter le recadrage mémorisé après une rotation de l'image. */
     fun rotateCrop(context: Context, fileName: String, degrees: Int) {
         val c = loadCrop(context, fileName) ?: return
-        val (l, t, r, b) = c
-        val rotated = when (((degrees % 360) + 360) % 360) {
-            90 -> floatArrayOf(t, 1f - r, b, 1f - l)
-            180 -> floatArrayOf(1f - r, 1f - b, 1f - l, 1f - t)
-            270 -> floatArrayOf(1f - b, l, 1f - t, r)
-            else -> return
-        }
+        val rotated = rotateRect(c, degrees) ?: return
         saveCrop(context, fileName, rotated)
     }
 
