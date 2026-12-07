@@ -51,6 +51,13 @@ class OverlayTracker {
     private var gainEma = TARGET_EMA_REST
     private var gainK = SPRING_K_REST
 
+    /** Attraction renforcée (tel droit + objet centré) : aimantation quasi instantanée. */
+    @Volatile var boost = false
+    private val BOOST_EMA = 0.90f
+    private val BOOST_K = 380f
+    private val BOOST_SNAP = 14f
+    private val SNAP = 8f
+
     /** Quadri interpolé vers la détection courante, null si rien n'a jamais été vu. */
     fun onFrame(quad: FloatArray?, nowNs: Long) {
         if (quad == null) {
@@ -84,8 +91,10 @@ class OverlayTracker {
         speed /= 8f
         if (!moving && speed > MOVE_ENTER) moving = true
         else if (moving && speed < MOVE_EXIT) moving = false
-        val kTarget = if (moving) TARGET_EMA_MOVE else TARGET_EMA_REST
-        val kSpring = if (moving) SPRING_K_MOVE else SPRING_K_REST
+        val baseEma = if (moving) TARGET_EMA_MOVE else TARGET_EMA_REST
+        val baseK = if (moving) SPRING_K_MOVE else SPRING_K_REST
+        val kTarget = if (boost) BOOST_EMA else baseEma
+        val kSpring = if (boost) BOOST_K else baseK
         gainEma += (kTarget - gainEma) * GAIN_SMOOTH
         gainK += (kSpring - gainK) * GAIN_SMOOTH
     }
@@ -106,9 +115,10 @@ class OverlayTracker {
             val c = 2f * sqrt(k)
             // Zone de verrouillage « aimant » : si tous les axes sont à moins de 8 px de la cible
             // et que le ressort bouge lentement, on colle exactement (plus de frémissement résiduel).
+            val snap = if (boost) BOOST_SNAP else SNAP
             var closeAll = true
             for (i in 0 until 8) {
-                if (kotlin.math.abs(px[i] - disp[i]) >= 8f || kotlin.math.abs(dispVel[i]) >= 30f) { closeAll = false; break }
+                if (kotlin.math.abs(px[i] - disp[i]) >= snap || kotlin.math.abs(dispVel[i]) >= 30f) { closeAll = false; break }
             }
             if (closeAll) {
                 px.copyInto(disp)
@@ -145,6 +155,7 @@ class OverlayTracker {
         moving = false
         gainEma = TARGET_EMA_REST
         gainK = SPRING_K_REST
+        boost = false
         target.fill(0f); vel.fill(0f); disp.fill(0f); dispVel.fill(0f)
     }
 }
