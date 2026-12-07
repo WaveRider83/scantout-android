@@ -3427,10 +3427,15 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                             }
                         }.isSuccess
                         if (ok) {
-                            val gid = GroupsStore.activeGroupId(context)
-                            if (gid != null) GroupsStore.addPage(context, gid, target.name)
-                            val gname = gid?.let { id -> GroupsStore.list(context).firstOrNull { it.id == id }?.name }
-                            AppToast.post(if (gname != null) "Nouvelle capture ajoutée à « $gname »" else "Nouvelle capture créée (aucun groupe actif)")
+                            // Une page n'appartient qu'à un seul groupe : on prend le groupe source, sinon le groupe actif.
+                            val all = GroupsStore.list(context)
+                            val srcGroup = all.firstOrNull { file.name in it.pages }
+                            val destGroup = srcGroup ?: all.firstOrNull { it.id == GroupsStore.activeGroupId(context) }
+                            if (destGroup != null) GroupsStore.addPage(context, destGroup.id, target.name)
+                            AppToast.post(
+                                if (destGroup != null) "Nouvelle capture ajoutée à « ${destGroup.name} »"
+                                else "Nouvelle capture créée (aucun groupe)"
+                            )
                             cropMode = false
                         } else {
                             runCatching { target.delete() }
