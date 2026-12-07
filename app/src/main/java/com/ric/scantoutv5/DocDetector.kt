@@ -287,7 +287,7 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
                 val (upright, dims) = if (quad != null) {
                     DocGeometry.rotateToUpright(quad, rotationDeg, srcW, srcH)
                 } else {
-                    DocGeometry.ellipseExtremePoints(ellipse!!) to uprightDims(rotationDeg, srcW, srcH)
+                    DocGeometry.rotateToUpright(DocGeometry.ellipseExtremePoints(ellipse!!), rotationDeg, srcW, srcH)
                 }
                 val isEllipse = ellipse != null
                 val tilt = if (isEllipse) Float.NaN else DocGeometry.quadTiltDeg(upright)
@@ -829,10 +829,6 @@ class DocAnalyzer(private val onFrame: (DocFrame?) -> Unit) : ImageAnalysis.Anal
         post(frame)
         return true
     }
-
-    /** Dimensions de l'image redressée pour une rotation CameraX donnée. */
-    private fun uprightDims(rot: Int, w: Int, h: Int): Pair<Int, Int> =
-        if (rot == 90 || rot == 270) (h to w) else (w to h)
 
     /** Clone la trame grise courante comme référence du suivi LK de la frame suivante. */
     private fun snapshotLk(src: Mat) {
