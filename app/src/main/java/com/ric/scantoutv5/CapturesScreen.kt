@@ -1163,7 +1163,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 exportLabel = if (phase == "Copie") "Sauvegarde OneDrive… $done/$total fichiers" else phase
             }
             val msg = when (res) {
-                is ExportOneDrive.Result.Ok -> "Sauvegarde OneDrive ✓ — ${res.filesCopied} fichier(s) (${res.validated} validée(s))" + if (res.originalsFallback > 0) " — ${res.originalsFallback} original(aux) sans dérivé envoyé(s)" else ""
+                is ExportOneDrive.Result.Ok -> "Sauvegarde OneDrive ✓ — ${res.filesCopied} copié(s), ${res.skipped} inchangé(s)" + (if (res.deleted > 0) ", ${res.deleted} supprimé(s)" else "") + if (res.originalsFallback > 0) " — ${res.originalsFallback} original(aux) sans dérivé" else ""
                 is ExportOneDrive.Result.Error -> "Échec sauvegarde : ${res.message}"
                 ExportOneDrive.Result.NeedFolder -> "Dossier OneDrive non configuré"
                 ExportOneDrive.Result.Cancelled -> "Sauvegarde OneDrive annulée"
@@ -1175,12 +1175,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 exportLabel = ""
                 toast(context, msg)
             }
-        }
-    }
-    // Sauvegarde OneDrive auto à l'ouverture si l'option est activée
-    LaunchedEffect(Unit) {
-        if (Settings.oneDriveAutoSync(context) && Settings.oneDriveTreeUri(context) != null && !OneDriveBackupState.inFlight.value) {
-            runOneDriveExport()
         }
     }
     val oneDrivePicker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -1930,12 +1924,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             text = { Text("Dossier OneDrive…") },
                             leadingIcon = { Icon(Icons.Default.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = null) },
                             onClick = { viewMenuOpen = false; oneDrivePicker.launch(null) }
-                        )
-                        var autoSync by remember { mutableStateOf(Settings.oneDriveAutoSync(context)) }
-                        DropdownMenuItem(
-                            text = { Text("Sync auto à l'ouverture") },
-                            leadingIcon = { Icon(if (autoSync) Icons.Default.Check else Icons.Default.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = null) },
-                            onClick = { autoSync = !autoSync; Settings.setOneDriveAutoSync(context, autoSync) }
                         )
                     }
                 }

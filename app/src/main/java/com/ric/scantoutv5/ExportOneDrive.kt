@@ -32,7 +32,7 @@ object ExportOneDrive {
         /** Aucun dossier configuré (ou permission perdue) : il faut (re)lancer le picker. */
         object NeedFolder : Result()
         object Cancelled : Result()
-        data class Ok(val filesCopied: Int, val groups: Int, val validated: Int, val originalsFallback: Int = 0) : Result()
+        data class Ok(val filesCopied: Int, val groups: Int, val validated: Int, val originalsFallback: Int = 0, val skipped: Int = 0, val deleted: Int = 0) : Result()
         data class Error(val message: String) : Result()
     }
 
@@ -69,14 +69,36 @@ object ExportOneDrive {
         //    - scans_opt/ : jamais copié tel quel (évite les doublons)
         val backupDir = ensureDir(root, listOf(BACKUP_DIR))
             ?: return Result.Error("Impossible de créer $BACKUP_DIR")
+        // Miroir incrémental : indexe le distant (nom+taille), saute l'identique, copie/écrase le reste,
+        // supprime le surnuméraire (vrai miroir). Annulable proprement entre deux fichiers.
+        fun indexDir(dir: DocumentFile, prefix: String): MutableMap<String, DocumentFile> {
+            val out = mutableMapOf<String, DocumentFile>()
+            for (f in dir.listFiles()) {
+                val p = if (prefix.isEmpty()) (f.name ?: "") else "$prefix/${f.name}"
+                if (f.isDirectory) out.putAll(indexDir(f, p)) else out[p] = f
+            }
+            return out
+        }
+        val remote = indexDir(backupDir, "")
+
         val base = context.filesDir
         val optDirPath = CapturesStore.optDir(context).absolutePath
         val scansDirPath = CapturesStore.scansDir(context).absolutePath
         var originalsFallback = 0
         OneDriveBackupState.cancelRequested.value = false
         val toCopy = base.walkTopDown().filter { it.isFile && !it.absolutePath.startsWith(optDirPath) }.toList()
+        val desired = HashSet<String>()
+        for (f in toCopy) {
+            val segs = f.relativeTo(base).path.split(File.separatorChar).map { sanitizeSegment(it) }
+            desired.add(segs.joinToString("/"))
+        }
+        // Suppression du surnuméraire distant (sauf si annulé ensuite : on n'arrive ici que si tout est copié)
+        val stale = remote.keys - desired
+        var deleted = 0
+
         val total = toCopy.size
         var done = 0
+        var skipped = 0
         onProgress?.invoke(0, total, "Copie")
         for (f in toCopy) {
             if (OneDriveBackupState.cancelRequested.value) return Result.Cancelled
@@ -86,11 +108,21 @@ object ExportOneDrive {
                 if (opt.exists()) src = opt else originalsFallback++
             }
             val rel = f.relativeTo(base).path.split(File.separatorChar)
+            val key = rel.joinToString("/") { sanitizeSegment(it) }
+            val remoteFile = remote[key]
+            if (remoteFile != null && remoteFile.length() == src.length()) {
+                skipped++
+                done++
+                onProgress?.invoke(done, total, "Copie")
+                continue
+            }
             val dir = ensureDir(backupDir, rel.dropLast(1)) ?: return Result.Error("Dossier illisible : ${rel.dropLast(1).joinToString("/")}")
             if (writeFile(context, dir, rel.last(), src)) copied++ else return Result.Error("Échec copie : ${f.name}")
             done++
             onProgress?.invoke(done, total, "Copie")
         }
+        if (OneDriveBackupState.cancelRequested.value) return Result.Cancelled
+        for (key in stale) { runCatching { remote[key]?.delete() }; deleted++ }
         if (OneDriveBackupState.cancelRequested.value) return Result.Cancelled
         onProgress?.invoke(total, total, "Fiche PDF…")
 
@@ -116,7 +148,9 @@ object ExportOneDrive {
             filesCopied = copied,
             groups = validatedByGroup.size,
             validated = validatedByGroup.sumOf { it.captures.size },
-            originalsFallback = originalsFallback
+            originalsFallback = originalsFallback,
+            skipped = skipped,
+            deleted = deleted
         )
     }
 
