@@ -1400,7 +1400,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         val importTarget = remember(ocrSyncTick) { prefs.getString("import_default_table_id", null) }
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { showSettings = false }) { Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { showSettings = false }) { Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour") }
                 Text("Réglages", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -1495,7 +1495,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             val sigPath = if (ep.signatureFile.isNotBlank()) File(WoProfiles.sigDir(context), ep.signatureFile).takeIf { it.exists() } else null
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { editingProfile = null; showProfiles = profiles.isEmpty().let { true } }) {
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { editingProfile = null; showProfiles = profiles.isEmpty().let { true } }) {
                         Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour")
                     }
                     Text("Profil", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -1559,7 +1559,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         BackHandler { showProfiles = false }
         Column(Modifier.fillMaxSize().padding(12.dp).verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { showProfiles = false }) {
+                IconButton(modifier = Modifier.size(48.dp), onClick = { showProfiles = false }) {
                     Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour")
                 }
                 Text("Profils technicien / ingénieur", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -1588,8 +1588,8 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                                 syncScantoutFromProfile(p)
                             }) { Text("Utiliser") }
                         }
-                        IconButton(onClick = { editingProfile = p }) { Icon(androidx.compose.material.icons.Icons.Default.Edit, contentDescription = "Modifier") }
-                        IconButton(onClick = { confirmDeleteProfile = p }) { Icon(androidx.compose.material.icons.Icons.Default.Delete, contentDescription = "Supprimer") }
+                        IconButton(modifier = Modifier.size(48.dp), onClick = { editingProfile = p }) { Icon(androidx.compose.material.icons.Icons.Default.Edit, contentDescription = "Modifier") }
+                        IconButton(modifier = Modifier.size(48.dp), onClick = { confirmDeleteProfile = p }) { Icon(androidx.compose.material.icons.Icons.Default.Delete, contentDescription = "Supprimer") }
                     }
                 }
             }
@@ -1610,11 +1610,11 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) {
+            IconButton(modifier = Modifier.size(48.dp), onClick = onBack) {
                 Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour")
             }
             Text("Nouveau WO", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Réglages") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = { showSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Réglages") }
         }
         // ---- Modèle & Profil : compact, repliable ----
         Card(
@@ -1631,7 +1631,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton(onClick = { modelProfileExpanded = !modelProfileExpanded }) {
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { modelProfileExpanded = !modelProfileExpanded }) {
                         Icon(
                             if (modelProfileExpanded) androidx.compose.material.icons.Icons.Default.KeyboardArrowUp else androidx.compose.material.icons.Icons.Default.KeyboardArrowDown,
                             contentDescription = if (modelProfileExpanded) "Réduire" else "Déployer",
@@ -1641,7 +1641,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 if (modelProfileExpanded) {
                     Spacer(Modifier.height(6.dp))
                     Box {
-                        OutlinedButton(onClick = { refreshTemplates(); templateMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { refreshTemplates(); templateMenuOpen = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                             Text(activeTemplate?.let { "Modèle : ${it.name}" } ?: "Modèle : aucun (formulaire complet)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
             DropdownMenu(expanded = templateMenuOpen, onDismissRequest = { templateMenuOpen = false }) {
@@ -1652,7 +1652,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         text = { Text((if (isDefault) "★ " else "") + t.name, maxLines = 1) },
                         onClick = { selectedTemplateId = t.id; templateMenuOpen = false },
                         trailingIcon = {
-                            IconButton(onClick = {
+                            IconButton(modifier = Modifier.size(48.dp), onClick = {
                                 defaultTemplateId = if (isDefault) null else t.id
                                 if (defaultTemplateId == null) prefs.edit().remove("default_template_id").apply()
                                 else prefs.edit().putString("default_template_id", t.id).apply()
@@ -1672,7 +1672,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        OutlinedButton(onClick = { showProfiles = true }) { Text("Profils…") }
+                        OutlinedButton(onClick = { showProfiles = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Profils…") }
                     }
                 }
             }
@@ -1813,7 +1813,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             label = { Text("Nom ou SIREN") },
                             singleLine = true,
                             trailingIcon = {
-                                IconButton(onClick = { runVatSearch(vatPickerQuery) }) {
+                                IconButton(modifier = Modifier.size(48.dp), onClick = { runVatSearch(vatPickerQuery) }) {
                                     Icon(Icons.Default.Search, contentDescription = "Rechercher")
                                 }
                             },
@@ -1879,13 +1879,13 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                             var formInfoOpen by remember { mutableStateOf(false) }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                         Box {
-                            IconButton(onClick = { draftInfoOpen = true }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { draftInfoOpen = true }, modifier = Modifier.size(48.dp)) {
                                 Text("ⓘ", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             androidx.compose.material3.DropdownMenu(expanded = draftInfoOpen, onDismissRequest = { draftInfoOpen = false }) {
                                 Text(draftInfoText, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).widthIn(max = 300.dp), style = MaterialTheme.typography.bodySmall)
                             }
-                            IconButton(onClick = { formInfoOpen = true }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { formInfoOpen = true }, modifier = Modifier.size(48.dp)) {
                                 Text("ⓘ", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             androidx.compose.material3.DropdownMenu(expanded = formInfoOpen, onDismissRequest = { formInfoOpen = false }) {
@@ -2040,7 +2040,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             if (anyShow(listOf("client_nom", "adresse", "telephone", "attention", "siren", "siret", "tva", "wty_start", "wty_end", "contrat", "garantie_ligne"))) SectionCard("Client") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Remplissage auto depuis la base via le SN (ou scan).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { pickFile.launch("*/*") }) {
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { pickFile.launch("*/*") }) {
                         Icon(androidx.compose.material.icons.Icons.Default.FileUpload, contentDescription = "Charger un fichier (tableur ou document) pour assister le remplissage")
                     }
                 }
@@ -2176,7 +2176,7 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         value = namePattern, onValueChange = { namePattern = it },
                         singleLine = true, placeholder = { Text("WO-{date}-{heure}") },
                         modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Nom du fichier" },
-                    trailingIcon = { CopyIconButton(namePattern) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), namePattern) })
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("client", "sn", "modele", "date", "heure", "wo", "matricule", "contrat").forEach { v ->
                             AssistChip(onClick = { namePattern += "{$v}" }, label = { Text("{$v}", fontSize = 11.sp) })

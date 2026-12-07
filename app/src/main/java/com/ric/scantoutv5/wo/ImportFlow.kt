@@ -193,7 +193,7 @@ fun ImportFlow(onClose: (importedCount: Int) -> Unit, initialUris: List<Uri>? = 
     if (sheets == null && rows == null) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                IconButton(onClick = { onClose(totalImported) }, modifier = Modifier.align(Alignment.Start)) {
+                IconButton(modifier = Modifier.size(48.dp).align(Alignment.Start), onClick = { onClose(totalImported) }) {
                     Icon(Icons.Default.Close, contentDescription = "Fermer")
                 }
                 Spacer(Modifier.weight(1f))
@@ -215,7 +215,7 @@ fun ImportFlow(onClose: (importedCount: Int) -> Unit, initialUris: List<Uri>? = 
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { onClose(totalImported) }) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { onClose(totalImported) }) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
                     Text("$currentName — ${sheets?.size ?: 0} feuilles", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 }
                 Text("Quelle feuille importer ?", style = MaterialTheme.typography.bodyMedium,
@@ -287,7 +287,7 @@ fun ImportFlow(onClose: (importedCount: Int) -> Unit, initialUris: List<Uri>? = 
                 Text("Import — $currentName", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (sheetName.isNotBlank()) Text("Feuille : $sheetName", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton(onClick = { onClose(totalImported) }) { Icon(Icons.Default.Close, contentDescription = "Annuler l'import") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = { onClose(totalImported) }) { Icon(Icons.Default.Close, contentDescription = "Annuler l'import") }
         }
 
         // --- Choix de la table cible ---
@@ -380,12 +380,12 @@ fun ImportFlow(onClose: (importedCount: Int) -> Unit, initialUris: List<Uri>? = 
                 Column {
                     OutlinedTextField(value = newFieldName, onValueChange = { newFieldName = it },
                         singleLine = true, label = { Text("Libellé du champ") }, modifier = Modifier.fillMaxWidth(),
-                    trailingIcon = { CopyIconButton(newFieldName) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), newFieldName) })
                     Spacer(Modifier.height(8.dp))
                     ExposedDropdownMenuBox(expanded = typeOpen, onExpandedChange = { typeOpen = it }) {
                         OutlinedTextField(value = newFieldType.label, onValueChange = {}, readOnly = true,
                             label = { Text("Type") }, modifier = Modifier.menuAnchor(),
-                    trailingIcon = { CopyIconButton(newFieldType.label) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), newFieldType.label) })
                         ExposedDropdownMenu(expanded = typeOpen, onDismissRequest = { typeOpen = false }) {
                             FieldType.entries.forEach { t ->
                                 DropdownMenuItem(text = { Text(t.label) }, onClick = { newFieldType = t; typeOpen = false })
@@ -421,7 +421,7 @@ fun ImportFlow(onClose: (importedCount: Int) -> Unit, initialUris: List<Uri>? = 
             text = {
                 OutlinedTextField(value = newTableName, onValueChange = { newTableName = it },
                     singleLine = true, label = { Text("Nom (ex. Machines, Contrats…)") },
-                    trailingIcon = { CopyIconButton(newTableName) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), newTableName) })
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -465,7 +465,7 @@ private fun ColumnFieldDropdown(table: TableDef?, currentKey: String, onPick: (S
                     value = filter, onValueChange = { filter = it }, singleLine = true,
                     placeholder = { Text("Rechercher un champ…") },
                     modifier = Modifier.width(260.dp).padding(horizontal = 8.dp, vertical = 4.dp),
-                        trailingIcon = { CopyIconButton(filter) })
+                        trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), filter) })
                 DropdownMenuItem(text = { Text("— Ignorer —") }, onClick = { onPick(IGNORE); expanded = false })
                 (table?.fields ?: emptyList()).filter { match(it.label) }.forEach { f ->
                     DropdownMenuItem(

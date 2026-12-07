@@ -98,7 +98,7 @@ fun BaseScreen(onClose: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
             Text("Base locale", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Text("${rows.size} ligne(s)", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -113,7 +113,7 @@ fun BaseScreen(onClose: () -> Unit) {
             value = query, onValueChange = { query = it },
             label = { Text("Rechercher dans la table…") },
             singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).semantics { contentDescription = "Rechercher dans la table" },
-                    trailingIcon = { CopyIconButton(query) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), query) })
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             items(filtered, key = { it.id }) { row ->
                 val cols = table?.fields ?: emptyList()
@@ -133,10 +133,10 @@ fun BaseScreen(onClose: () -> Unit) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (!isAuto || table?.manualRows == true) {
-                        IconButton(onClick = { editingRow = row }) { Icon(Icons.Default.Edit, contentDescription = "Modifier") }
+                        IconButton(modifier = Modifier.size(48.dp), onClick = { editingRow = row }) { Icon(Icons.Default.Edit, contentDescription = "Modifier") }
                     }
                     if (!isAuto) {
-                        IconButton(onClick = { deleteTarget = row }) { Icon(Icons.Default.Delete, contentDescription = "Supprimer", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)) }
+                        IconButton(modifier = Modifier.size(48.dp), onClick = { deleteTarget = row }) { Icon(Icons.Default.Delete, contentDescription = "Supprimer", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)) }
                     }
                 }
             }
@@ -177,7 +177,7 @@ fun BaseScreen(onClose: () -> Unit) {
                     Spacer(Modifier.size(8.dp))
                     Text("Modèle", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                 }
-                IconButton(onClick = {
+                IconButton(modifier = Modifier.size(48.dp), onClick = {
                     BackgroundWork.submit("ocr-sync") {
                         val n = OcrCapturesSync.sync(context)
                         Handler(Looper.getMainLooper()).post {
@@ -206,7 +206,7 @@ fun BaseScreen(onClose: () -> Unit) {
                     }
                 }
                 if (!isAuto) {
-                    IconButton(
+                    IconButton(modifier = Modifier.size(48.dp), 
                         onClick = { confirmClear = true },
                         enabled = table != null,
                     ) {
@@ -249,7 +249,7 @@ fun BaseScreen(onClose: () -> Unit) {
                                     onValueChange = {}, readOnly = true, singleLine = true,
                                     label = { Text(f.label) },
                                     modifier = Modifier.fillMaxWidth().clickable { refOpen = true },
-                                    trailingIcon = { IconButton(onClick = { refOpen = true }) { Icon(Icons.Default.ArrowDropDown, contentDescription = "Ouvrir la liste") } })
+                                    trailingIcon = { IconButton(modifier = Modifier.size(48.dp), onClick = { refOpen = true }) { Icon(Icons.Default.ArrowDropDown, contentDescription = "Ouvrir la liste") } })
                                 DropdownMenu(expanded = refOpen, onDismissRequest = { refOpen = false }) {
                                     DropdownMenuItem(text = { Text("— aucune —") }, onClick = { draft[f.id] = ""; tick++; refOpen = false })
                                     targetRows.forEach { r ->
@@ -267,7 +267,7 @@ fun BaseScreen(onClose: () -> Unit) {
                                 label = { Text(f.label + if (f.key) " (clé)" else "") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        trailingIcon = { CopyIconButton((draft[f.id] ?: "").replace('\n', ' ')) })
+                        trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), (draft[f.id] ?: "").replace('\n', ' ')) })
                         }
                     }
                 }

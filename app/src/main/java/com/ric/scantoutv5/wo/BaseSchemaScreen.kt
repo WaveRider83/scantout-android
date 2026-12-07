@@ -34,7 +34,7 @@ fun BaseSchemaScreen(onClose: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
             Text("Modèle de base", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             if (editing == null) {
                 TextButton(onClick = { showNewTable = true }) { Text("+ Table") }
@@ -85,7 +85,7 @@ fun BaseSchemaScreen(onClose: () -> Unit) {
             onDismissRequest = { showNewTable = false },
             title = { Text("Nouvelle table") },
             text = { OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true, label = { Text("Nom de la table") }, placeholder = { Text("ex. Machines") },
-                    trailingIcon = { CopyIconButton(label) }) },
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), label) }) },
             confirmButton = { TextButton(onClick = { BaseSchema.addTable(context, label); showNewTable = false; revision++ }, enabled = label.isNotBlank()) { Text("Créer") } },
             dismissButton = { TextButton(onClick = { showNewTable = false }) { Text("Annuler") } },
         )
@@ -111,12 +111,12 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
             OutlinedTextField(
                 value = name, onValueChange = { name = it; if (!locked) { BaseSchema.renameTable(context, table.id, it); onChanged() } },
                 modifier = Modifier.weight(1f), singleLine = true, label = { Text("Nom de la table") }, readOnly = locked,
-                    trailingIcon = { CopyIconButton(name) })
-            if (!locked && !table.system) IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
+            if (!locked && !table.system) IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
         }
         Text("Champs — clé de jointure conseillée : SN (même nom de champ clé dans les tables liées)",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -167,11 +167,11 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
             text = {
                 Column {
                     OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true, label = { Text("Libellé (ex. Puissance)") },
-                    trailingIcon = { CopyIconButton(label) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), label) })
                     Spacer(Modifier.height(8.dp))
                     ExposedDropdownMenuBox(expanded = typeOpen, onExpandedChange = { typeOpen = it }) {
                         OutlinedTextField(value = type.label, onValueChange = {}, readOnly = true, label = { Text("Type") }, modifier = Modifier.menuAnchor(),
-                    trailingIcon = { CopyIconButton(type.label) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), type.label) })
                         ExposedDropdownMenu(expanded = typeOpen, onDismissRequest = { typeOpen = false }) {
                             FieldType.entries.forEach { t ->
                                 DropdownMenuItem(text = { Text(t.label) }, onClick = { type = t; typeOpen = false })
@@ -271,7 +271,7 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                                     value = candidates.firstOrNull { it.id == lookupSrc }?.label ?: "Choisir le champ de recherche…",
                                     onValueChange = {}, readOnly = true, singleLine = true,
                                     label = { Text("Champ source") }, modifier = Modifier.menuAnchor(),
-                    trailingIcon = { CopyIconButton(candidates.firstOrNull { it.id == lookupSrc }?.label ?: "Choisir le champ de recherche…") })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), candidates.firstOrNull { it.id == lookupSrc }?.label ?: "Choisir le champ de recherche…") })
                                 ExposedDropdownMenu(expanded = lookupOpen, onDismissRequest = { lookupOpen = false }) {
                                     candidates.forEach { f ->
                                         DropdownMenuItem(text = { Text(f.label + if (f.type != FieldType.TEXT) " (${f.type.label})" else "") }, onClick = { lookupSrc = f.id; lookupOpen = false })
@@ -312,7 +312,7 @@ private fun FieldRow(table: TableDef, field: FieldDef, onChanged: () -> Unit) {
             value = field.label,
             onValueChange = { BaseSchema.updateField(context, table.id, field.id, label = it); onChanged() },
             modifier = Modifier.weight(1f), singleLine = true, label = { Text(if (field.key) "Champ clé" else "Champ") },
-                    trailingIcon = { CopyIconButton(field.label) })
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), field.label) })
         Spacer(Modifier.width(6.dp))
         Box {
             OutlinedButton(onClick = { typeOpen = true }) { Text(field.type.label) }
@@ -339,12 +339,12 @@ private fun FieldRow(table: TableDef, field: FieldDef, onChanged: () -> Unit) {
             }
         }
         if (field.type != FieldType.COMPUTED) {
-            IconButton(onClick = { BaseSchema.updateField(context, table.id, field.id, key = !field.key); onChanged() }) {
+            IconButton(modifier = Modifier.size(48.dp), onClick = { BaseSchema.updateField(context, table.id, field.id, key = !field.key); onChanged() }) {
                 Icon(Icons.Default.Key, contentDescription = "Clé de jointure",
                     tint = if (field.key) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
             }
         }
-        IconButton(onClick = { BaseSchema.deleteField(context, table.id, field.id); onChanged() }) {
+        IconButton(modifier = Modifier.size(48.dp), onClick = { BaseSchema.deleteField(context, table.id, field.id); onChanged() }) {
             Icon(Icons.Default.Delete, contentDescription = "Supprimer le champ", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
         }
     }

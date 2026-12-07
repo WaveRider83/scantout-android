@@ -148,7 +148,7 @@ fun GroupExplorerDialog(
                         }
                     }
                 }
-                IconButton(onClick = { onNewSubgroup(null) }) {
+                IconButton(modifier = Modifier.size(48.dp), onClick = { onNewSubgroup(null) }) {
                     Icon(Icons.Default.CreateNewFolder, contentDescription = "Nouveau dossier racine", tint = MaterialTheme.colorScheme.primary)
                 }
             }
@@ -163,7 +163,7 @@ fun GroupExplorerDialog(
                     textStyle = MaterialTheme.typography.bodySmall,
                     placeholder = { Text("Rechercher un groupe…", style = MaterialTheme.typography.bodySmall) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Effacer la recherche", modifier = Modifier.size(18.dp)) } }
+                    trailingIcon = { if (query.isNotEmpty()) IconButton(modifier = Modifier.size(48.dp), onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Effacer la recherche", modifier = Modifier.size(18.dp)) } }
                 )
                 if (pickTarget != null) {
                     Button(
@@ -234,7 +234,7 @@ fun GroupExplorerDialog(
                                             currentId = g.id
                                         }
                                     },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         if (searching || browseAll) {
@@ -282,17 +282,17 @@ fun GroupExplorerDialog(
                                 }
                             }
                             if (pickTarget != null) {
-                                IconButton(onClick = { pickTarget(g.id) }, modifier = Modifier.size(34.dp)) {
+                                IconButton(onClick = { pickTarget(g.id) }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Check, contentDescription = "Déplacer ici", tint = MaterialTheme.colorScheme.primary)
                                 }
                             } else {
-                                IconButton(onClick = { pendingId = g.id }, modifier = Modifier.size(28.dp)) {
+                                IconButton(onClick = { pendingId = g.id }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Check, contentDescription = "Choisir ce groupe", tint = if (pendingId == g.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(onClick = { onNewSubgroup(g.id) }, modifier = Modifier.size(28.dp)) {
+                                IconButton(onClick = { onNewSubgroup(g.id) }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.CreateNewFolder, contentDescription = "Nouveau sous-groupe", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                                 }
-                                IconButton(onClick = { onEdit(g.id) }, modifier = Modifier.size(28.dp)) {
+                                IconButton(onClick = { onEdit(g.id) }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Edit, contentDescription = "Fiche du groupe", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                                 }
                             }
