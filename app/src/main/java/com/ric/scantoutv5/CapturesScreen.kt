@@ -799,13 +799,16 @@ private fun groupCountText(group: CaptureGroup, subCount: Int, totalPages: Int =
 }
 
 @Composable
-private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, rounded: Boolean = true, showBadge: Boolean = true, subCount: Int = 0) {
+private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, rounded: Boolean = true, showBadge: Boolean = true, subCount: Int = 0,
+                       crops: Map<String, FloatArray> = emptyMap()) {
     val context = LocalContext.current
     val scansDir = remember { CapturesStore.scansDir(context) }
     val first = remember(group.pages, group.cover) { GroupsStore.effectiveCover(group, scansDir) }
         ?.let { File(scansDir, it).takeIf { f -> f.exists() } }
-    val bmp = remember(first?.absolutePath, group.pages) {
-        first?.let { f -> ThumbCache.load(context, f, 512) }?.asImageBitmap()
+    val crop = first?.let { crops[it.name] }
+    val cropKey = crop?.takeIf { it.size == 4 }?.joinToString(",") { "%.4f".format(it) } ?: ""
+    val bmp = remember(first?.absolutePath, group.pages, cropKey) {
+        first?.let { f -> ThumbCache.load(context, f, 512, crop = crop) }?.asImageBitmap()
     }
     Box(modifier
         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(if (rounded) 12.dp else 0.dp))
@@ -823,6 +826,12 @@ private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, round
             Icon(Icons.Default.Folder, contentDescription = "Groupe", tint = Color(0xFF00E5FF),
                 modifier = Modifier.align(Alignment.TopStart).padding(4.dp).size(18.dp)
                     .background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape).padding(2.dp))
+        }
+        if (showBadge && crop != null) {
+            CropBadge(
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+                    .background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape).padding(2.dp)
+            )
         }
         Text("${group.pages.size + subCount}", color = Color.White, style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
@@ -929,14 +938,15 @@ private fun GroupGridItem(group: CaptureGroup, selectionMode: Boolean, isChecked
                           onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
                           onNewSubgroup: () -> Unit, onEdit: () -> Unit,
                           onDragStart: (Rect?) -> Unit,
-                          dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1) {
+                          dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1,
+                          crops: Map<String, FloatArray> = emptyMap()) {
     Column(horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth().alpha(if (dragging) 0.35f else 1f)) {
         Box(Modifier.then(if (isActive || isChecked) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier)) {
             GroupThumb(group, Modifier.fillMaxWidth().aspectRatio(1f).tapOrLongPress(
             onTap = { if (selectionMode) onToggle() else onActivate() },
             onLongPress = onLongPress,
-            onDoubleTap = { if (!selectionMode) onEdit() }, clickLabel = "Ouvrir le groupe"), showBadge = !selectionMode, subCount = subCount)
+            onDoubleTap = { if (!selectionMode) onEdit() }, clickLabel = "Ouvrir le groupe"), showBadge = !selectionMode, subCount = subCount, crops = crops)
             if (selectionMode) {
                 Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.align(Alignment.TopStart).semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
             } else {
@@ -971,7 +981,8 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
                          onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
                          onNewSubgroup: () -> Unit, onEdit: () -> Unit,
                          onDragStart: (Rect?) -> Unit,
-                         dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1) {
+                         dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1,
+                         crops: Map<String, FloatArray> = emptyMap()) {
     Row(
         Modifier.fillMaxWidth().height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically
@@ -993,7 +1004,7 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
         if (selectionMode) {
             Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
         }
-        GroupThumb(group, Modifier.size(48.dp), showBadge = !selectionMode, subCount = subCount)
+        GroupThumb(group, Modifier.size(48.dp), showBadge = !selectionMode, subCount = subCount, crops = crops)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
@@ -1022,7 +1033,8 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                             onRename: () -> Unit, onCover: () -> Unit, onShare: () -> Unit, onUngroup: () -> Unit, onDelete: () -> Unit,
                             onNewSubgroup: () -> Unit, onEdit: () -> Unit,
                             onDragStart: (Rect?) -> Unit,
-                            dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1) {
+                            dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1,
+                            crops: Map<String, FloatArray> = emptyMap()) {
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
         TreeGuides(depth)
         Card(
@@ -1036,7 +1048,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
     ) {
         Column {
             Box {
-                GroupThumb(group, Modifier.fillMaxWidth().height(140.dp), showBadge = !selectionMode, subCount = subCount)
+                GroupThumb(group, Modifier.fillMaxWidth().height(140.dp), showBadge = !selectionMode, subCount = subCount, crops = crops)
                 if (selectionMode) {
                     Checkbox(checked = isChecked, onCheckedChange = { onToggle() },
                         modifier = Modifier.align(Alignment.TopStart).padding(4.dp).semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
@@ -1514,10 +1526,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             memo.getOrPut(g.id) { g.pages.size + byParent[g.id].orEmpty().sumOf { total(it) } }
         groups.associate { it.id to total(it) }
     }
+    // Génération des métadonnées OCR (#rot/#crop) : incrémentée au retour de la fiche pour
+    // invalider rotationMap/cropMap même quand la liste de captures est structurellement égale.
+    var ocrGen by remember { mutableStateOf(0) }
     // Rotations lues en une seule passe (évite de relire le JSON par item)
-    val rotationMap = remember(captures) { OcrSelectionStore.loadAllRotations(context) }
+    val rotationMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllRotations(context) }
     // Recadrages lus en une seule passe (clé = nom de fichier)
-    val cropMap = remember(captures) { OcrSelectionStore.loadAllCrops(context) }
+    val cropMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllCrops(context) }
     var selected by remember { mutableStateOf<File?>(null) }
     var viewMode by remember { mutableStateOf(runCatching { ViewMode.valueOf(Settings.viewMode(context)) }.getOrDefault(ViewMode.GRID)) }
     val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "GRID"))
@@ -1786,10 +1801,12 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         CaptureDetail(file = current, onBack = {
             selected = null
             captures = CapturesStore.list(context)
+            ocrGen++
         }, onRenamed = { newFile ->
             GroupsStore.renamePageEverywhere(context, current.name, newFile.name)
             selected = newFile
             captures = CapturesStore.list(context)
+            ocrGen++
             refreshGroups()
         })
         return
@@ -2224,7 +2241,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
                                 .dropHighlight(dragOverGroupId == entry.group.id, radius = 14f)) {
-                            GroupGridItem(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id },
+                            GroupGridItem(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id }, crops = cropMap,
                                 isActive = entry.group.id == activeGroupId, onActivate = { toggleActiveGroup(entry.group) },
                                 onToggle = { toggleGroup(entry.group) },
                                 onOpen = { toggleExpand(entry.group.id) },
@@ -2307,7 +2324,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
                                 .dropHighlight(dragOverGroupId == entry.group.id, radius = 12f)) {
-                            GroupListRow(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id },
+                            GroupListRow(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id }, crops = cropMap,
                                 isActive = entry.group.id == activeGroupId, onActivate = { toggleActiveGroup(entry.group) },
                                 onToggle = { toggleGroup(entry.group) },
                                 onOpen = { toggleExpand(entry.group.id) },
@@ -2396,7 +2413,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
                                 .dropHighlight(dragOverGroupId == entry.group.id, radius = 12f)) {
-                            GroupListRow(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id },
+                            GroupListRow(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id }, crops = cropMap,
                                 isActive = entry.group.id == activeGroupId, onActivate = { toggleActiveGroup(entry.group) },
                                 onToggle = { toggleGroup(entry.group) },
                                 onOpen = { toggleExpand(entry.group.id) },
@@ -2488,7 +2505,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             Box(Modifier
                                 .onGloballyPositioned { groupBounds[entry.group.id] = it.boundsInRoot() }
                                 .dropHighlight(dragOverGroupId == entry.group.id, radius = 14f)) {
-                            GroupDetailCard(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id },
+                            GroupDetailCard(entry.group, selectionMode, groupSelected(entry.group), expanded = entry.group.id in expandedGroups, subCount = groups.count { it.parentId == entry.group.id }, crops = cropMap,
                                 isActive = entry.group.id == activeGroupId, onActivate = { toggleActiveGroup(entry.group) },
                                 onToggle = { toggleGroup(entry.group) },
                                 onOpen = { toggleExpand(entry.group.id) },
