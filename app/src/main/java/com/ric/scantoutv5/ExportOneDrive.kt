@@ -8,12 +8,19 @@ import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.FileInputStream
 
+/** État partagé de la sauvegarde OneDrive (survit à la navigation ; process-death non couvert). */
+object OneDriveBackupState {
+    val inFlight = androidx.compose.runtime.mutableStateOf(false)
+    val progress = androidx.compose.runtime.mutableFloatStateOf(-1f)
+    val label = androidx.compose.runtime.mutableStateOf("")
+}
+
 /**
  * Sauvegarde OneDrive (SAF) : copie de filesDir vers <dossier choisi>/scantout_backup/
  * (écrasement à chaque envoi). Captures : la version optimisée (scans_opt/) est envoyée à la
  * place de l'original ; si aucun dérivé n'existe, l'original est envoyé et comptabilisé
  * (originalsFallback). scans_opt/ n'est jamais copié tel quel. Plus Fiche_captures.pdf à la racine
- * (captures validées uniquement). Déclenchement manuel uniquement.
+ * (captures validées uniquement). Déclenchement manuel ou auto à l'ouverture (réglage).
  */
 object ExportOneDrive {
 
