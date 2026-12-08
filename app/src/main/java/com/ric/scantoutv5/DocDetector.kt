@@ -1413,7 +1413,7 @@ class DocAnalyzer(
          * STRATEGY_KEEP_ONLY_LATEST de l'ImageAnalysis jette les images en retard (jamais de file).
          * Historique : 50 ms sur un flux 30 fps = une image sur deux jetée = 15 fps mesurés.
          */
-        private const val MIN_INTERVAL_MS = 30L
+        private const val MIN_INTERVAL_MS = 0L
         /** Mémoire courte du dernier quad valide (anti-clignotement sur frame ratée). */
         private const val HOLD_MS = 800L
         private const val LOG_INTERVAL_MS = 1_000L
