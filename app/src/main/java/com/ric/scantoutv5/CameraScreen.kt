@@ -229,7 +229,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var stabStep by remember { mutableStateOf<Int?>(null) }
     var stabilizing by remember { mutableStateOf(false) }
     var stabQuality by remember { mutableStateOf(0f) }
-    var showValidated by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var overlayResetTick by remember { mutableStateOf(0L) }
     var manualAnchored by remember { mutableStateOf(false) }
@@ -434,7 +433,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
         }
         lastCaptured = out
-        showValidated = true
     }
 
     // Prise de vue unique asynchrone (pour la rafale).
@@ -1113,7 +1111,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
                 // Quad approximé : jamais l'état vert « aligné » (ce n'est pas une cible fiable).
                 docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
-                docFrameNow.aligned -> Triple("ALIGNÉ ($docTag)", Color(0xFF05070F), Color(0xFF00E676))
                 else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
             Row(
@@ -1649,54 +1646,20 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
         }
 
-        // Capture validée (feedback bref)
-        LaunchedEffect(showValidated) { if (showValidated) { kotlinx.coroutines.delay(1200); showValidated = false } }
-        if (showValidated) {
+        // Indicateur stab / essai : compact, au-dessus du déclencheur (évite le chevauchement avec le toast et le pill doc)
+        if (stabilizing || stabStep != null) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 140.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = "Capture validée", tint = Color(0xFF00E676), modifier = Modifier.size(28.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("VALIDÉE", color = Color(0xFF00E676), style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        }
-
-        // Indicateur de stabilisation (maintien du 2e déclencheur)
-        if (stabilizing) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 82.dp else 56.dp)
-                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
-            ) {
-                Text("STABILISATION… ${(stabQuality * 100).toInt()}%", color = Color(0xFFFFD54A), style = MaterialTheme.typography.labelLarge)
-            }
-        }
-
-        // Indicateur de rafale (maintien du 2e déclencheur)
-        stabStep?.let { step ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 82.dp else 56.dp)
-                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 190.dp)
+                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
-                    if (stabTotal > 1) "ESSAI $step/$stabTotal" else "STAB",
-                    color = Color(0xFF00E5FF),
-                    style = MaterialTheme.typography.labelLarge
+                    if (stabilizing) "STABILISATION ${(stabQuality * 100).toInt()}%"
+                    else if (stabTotal > 1) "ESSAI $stabStep/$stabTotal" else "STAB",
+                    color = Color(0xFFFFD54A),
+                    style = MaterialTheme.typography.labelSmall
                 )
             }
         }
