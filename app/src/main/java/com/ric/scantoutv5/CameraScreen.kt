@@ -696,17 +696,19 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // Figer le groupe actif MAINTENANT (le déclenchement peut durer plusieurs secondes : attente stab + rafale).
         val gidAtTrigger = GroupsStore.activeGroupId(context)
         android.util.Log.d("ScantoutGroup", "trigger gid=$gidAtTrigger (${GroupsStore.list(context).firstOrNull { it.id == gidAtTrigger }?.name ?: "<racine/inconnu>"})")
-        // Contrôle de cadrage OCV pour la capture en appui maintien : exiger un quad détecté
+        // Politique de capture unifiée (S4) : le maintien ne s'annule PLUS — il capture toujours.
+        // Un quad approximé n'est jugé que s'il est FRAIS (< 150 ms) ; une frame périmée ne décide rien.
         if (requireFraming && docMode == Settings.DOC_DETECT_OPENCV) {
             val frame = docFrameState.value
-            // Un quad approximé ne vaut pas cadrage : pas de capture « maintien » dessus.
-            if (frame?.approx == true) {
+            val fresh = frame != null && frame.postNs != 0L &&
+                android.os.SystemClock.elapsedRealtimeNanos() - frame.postNs <= 150_000_000L
+            if (fresh && frame?.approx == true) {
                 CamHaptics.play(context, CamHaptics.REFUSE)
-                AppToast.post("Cadrage OCV incertain — capture annulée")
-                return
-            }
-            if (frame == null) {
+                AppToast.post("Cadrage incertain — capture quand même")
+            } else if (frame == null) {
                 AppToast.post("Aucun document détecté — capture centrée")
+            } else if (!fresh) {
+                AppToast.post("Analyse en retard — capture directe")
             }
         }
         // Flash forcé (ON) : un seul cliché (pas de rafale de flash). Flash auto / torche : la stab fonctionne normalement.
@@ -941,7 +943,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         LaunchedEffect(docLineState.value) {
             lineAnchored = docLineState.value.isNotEmpty()
         }
-        // Décrochage sur mouvement brusque : un à-coup (> 3 rad/s) fait perdre l'accroche OCV
+        // Décrochage sur mouvement brusque (S2) : un à-coup (> 4,5 rad/s ≈ 258 °/s) libère TOUT
+        // (verrou, contour ancré, traits) en silence — l'overlay qui part est le feedback.
+        // 3 rad/s (172 °/s) était atteint en ré-aimant normalement ; plus de toast « accroche perdue ».
         DisposableEffect(Unit) {
             val sm2 = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             val gyro = sm2?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
@@ -949,12 +953,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val l = object : SensorEventListener {
                 override fun onSensorChanged(e: SensorEvent) {
                     val mag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
-                    if (mag > 3.0f) {
+                    if (mag > 4.5f) {
                         val now = System.currentTimeMillis()
                         if (now - lastUnlock > 1500L) {
                             lastUnlock = now
                             docAnalyzer.requestUnlock()
-                            AppToast.post("Mouvement brusque — accroche perdue")
                         }
                     }
                 }
@@ -1691,31 +1694,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 if (!ch.pressed) {
                                     holdingShutter = false
                                     if (!isDrag && !longFired) {
+                                        // S5 — un seul chemin de capture : le 2e déclencheur passe par
+                                        // stabCapture() (AF + stabilisation + groupe figé au déclenchement).
                                         CamHaptics.play(context, CamHaptics.TICK)
-                                        if (!capturing) {
-                                            capturing = true
-                                            val gidTap = GroupsStore.activeGroupId(context)
-                                            (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
-                                                imageCapture.targetRotation = it
-                                            }
-                                            val out = CapturesStore.newCaptureFile(context)
-                                            imageCapture.takePicture(
-                                                ImageCapture.OutputFileOptions.Builder(out).build(),
-                                                executor,
-                                                object : ImageCapture.OnImageSavedCallback {
-                                                    override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                                                        processCaptured(out, gidTap)
-                                                        capturing = false
-                                                    }
-                                                    override fun onError(exc: ImageCaptureException) {
-                                                        capturing = false
-                                                        ContextCompat.getMainExecutor(context).execute {
-                                                            AppToast.post("Échec capture: ${exc.message}")
-                                                        }
-                                                    }
-                                                }
-                                            )
-                                        }
+                                        stabCapture()
                                     }
                                     if (isDrag) Settings.setSecondShutterPos(context, frac.first, frac.second)
                                     break
