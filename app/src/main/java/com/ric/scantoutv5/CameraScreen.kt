@@ -240,8 +240,26 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     var focusTick by remember { mutableStateOf(0) }
     var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
-    // À l'ouverture de la caméra : AF auto (aucun verrou manuel résiduel)
-    LaunchedEffect(Unit) { manualFocusAt.longValue = 0L; afState = 0 }
+    // À chaque (re)liaison caméra : AF auto continu, aucun verrou résiduel.
+    // Vider manualFocusAt/afState NE SUFFIT PAS : la caméra garde sinon un trigger de focus encore
+    // actif (distance figée) alors que le bouton affiche « auto ». On annule donc explicitement.
+    LaunchedEffect(camera) {
+        if (camera != null) {
+            manualFocusAt.longValue = 0L
+            afState = 0
+            lastAfAt.longValue = 0L
+            try { camera?.cameraControl?.cancelFocusAndMetering() } catch (_: Exception) {}
+            android.util.Log.d("ScantoutCam", "AF réarmé (liaison caméra) : retour AF continu CameraX")
+        }
+    }
+    // afState==2 = « le DERNIER trigger a réussi », pas un mode : on revient à l'état neutre
+    // (AF continu) après une courte confirmation, sinon le bouton reste vert indéfiniment.
+    LaunchedEffect(afState) {
+        if (afState == 2) {
+            kotlinx.coroutines.delay(AfPolicy.JUST_OK_HOLD_MS)
+            if (afState == 2) afState = 0
+        }
+    }
     var stabAutoOn by remember { mutableStateOf(Settings.stabAuto(context)) }
     var niveauOn by remember { mutableStateOf(Settings.niveauEnabled(context)) }
     var gridOn by remember { mutableStateOf(Settings.gridEnabled(context)) }
@@ -626,16 +644,29 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         val view = previewHolder.view ?: return
         if (manual) manualFocusAt.longValue = System.currentTimeMillis()
         val point = view.meteringPointFactory.createPoint(pos.x, pos.y)
-        // Verrouillage AF sans auto-annulation : la capture n'a pas à relancer l'AF si l'image est déjà nette.
-        // Un nouveau tap ailleurs pose un nouveau verrou.
+        // Deux intentions distinctes :
+        //  - manuel (tap) : verrou volontaire → AUCUNE auto-annulation, l'AF reste figé où l'utilisateur a visé ;
+        //  - auto (OCV / auxiliaire) : trigger ponctuel qui DOIT s'auto-annuler. Sans ça, CameraX garde le
+        //    trigger actif, la distance reste figée pour toute la session et l'AF ne ré-accommode plus jamais
+        //    au changement de scène — c'était la cause du « bouton AF vert mais AF auto inactif ».
+        val cancelMs = AfPolicy.autoCancelMs(manual)
         val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
-            .disableAutoCancel()
+            .apply {
+                if (cancelMs == null) disableAutoCancel()
+                else setAutoCancelDuration(cancelMs, TimeUnit.MILLISECONDS)
+            }
             .build()
         afState = 1
         try {
             val future = cam.cameraControl.startFocusAndMetering(action)
             future.addListener({
-                afState = try { if (future.get().isFocusSuccessful) 2 else 3 } catch (_: Exception) { 3 }
+                val ok = try { future.get().isFocusSuccessful } catch (_: Exception) { false }
+                afState = if (ok) 2 else 3
+                android.util.Log.d(
+                    "ScantoutCam",
+                    "AF ${if (manual) "manuel" else "auto"} ${if (ok) "OK" else "échec"} " +
+                        "(autoCancel=${cancelMs?.let { "${it}ms" } ?: "aucun (verrou)"})"
+                )
             }, ContextCompat.getMainExecutor(context))
         } catch (_: Exception) { afState = 3 }
         focusPoint = pos
@@ -1385,35 +1416,44 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     if (focusMode == "spot") {
                         val manualLock = manualFocusAt.longValue > 0L
                         IconButton(modifier = Modifier.size(48.dp), onClick = {
-                            if (manualFocusAt.longValue > 0L) {
-                                manualFocusAt.longValue = 0L
-                                try { camera?.cameraControl?.cancelFocusAndMetering() } catch (_: Exception) {}
-                                afState = 0
+                            val wasManual = manualFocusAt.longValue > 0L
+                            // Réarmement identique dans TOUS les cas : vider manualFocusAt ne suffit pas,
+                            // et un trigger AF encore actif laisse la caméra sur une distance figée alors
+                            // que le bouton est vert. On annule donc systématiquement le trigger.
+                            manualFocusAt.longValue = 0L
+                            try { camera?.cameraControl?.cancelFocusAndMetering() } catch (_: Exception) {}
+                            afState = 0
+                            lastAfAt.longValue = 0L
+                            if (wasManual) {
                                 AppToast.post("AF automatique réactivé")
                             } else {
+                                // Hors verrou manuel, le bouton sert aussi d'interrupteur tap-focus.
                                 tapFocusOn = !tapFocusOn
                                 Settings.setTapFocus(context, tapFocusOn)
-                                if (!tapFocusOn) afState = 0
+                                AppToast.post(if (tapFocusOn) "AF automatique réactivé" else "Mise au point tactile désactivée")
                             }
+                            android.util.Log.d("ScantoutCam", "AF bouton : trigger annulé, tapFocus=$tapFocusOn (AF continu)")
                         }) {
                             val afPulse by rememberInfiniteTransition(label = "af").animateFloat(
                                 initialValue = 0.35f, targetValue = 1f,
                                 animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse), label = "afPulse")
-                            val afTint = when {
-                                manualLock -> Color(0xFFFF5252)
-                                !tapFocusOn -> Color(0x55FFFFFF)
-                                afState == 1 -> Color(0xFFFFC107).copy(alpha = afPulse)
-                                afState == 2 -> Color(0xFF00E676)
-                                afState == 3 -> Color(0xFFFFA726)
-                                else -> Color(0xFF00E676)
+                            val afMode = AfPolicy.mode(manualLock, afState)
+                            val afTint = when (afMode) {
+                                AfMode.LOCKED_MANUAL -> Color(0xFFFF5252)
+                                AfMode.SEARCHING -> Color(0xFFFFC107).copy(alpha = afPulse)
+                                AfMode.FAILED -> Color(0xFFFFA726)
+                                AfMode.JUST_OK -> Color(0xFF00E676)
+                                // Vert = AF continu réellement armé ; gris = tap-focus coupé.
+                                AfMode.AUTO -> if (tapFocusOn) Color(0xFF00E676) else Color(0x55FFFFFF)
                             }
                             Icon(Icons.Default.CenterFocusStrong,
-                                contentDescription = when {
-                                    manualLock -> "Focus manuel verrouillé — tap : AF auto"
-                                    afState == 1 -> "AF : recherche…"
-                                    afState == 2 -> "AF : verrouillé"
-                                    afState == 3 -> "AF : échec"
-                                    else -> "Mise au point tactile"
+                                contentDescription = when (afMode) {
+                                    AfMode.LOCKED_MANUAL -> "Focus manuel verrouillé — tap : AF auto"
+                                    AfMode.SEARCHING -> "AF : recherche…"
+                                    AfMode.JUST_OK -> "AF : net (retour AF auto)"
+                                    AfMode.FAILED -> "AF : échec (nouvel essai au prochain tap)"
+                                    AfMode.AUTO -> if (tapFocusOn) "AF auto continu — tap : couper la mise au point tactile"
+                                        else "Mise au point tactile désactivée — tap : AF auto"
                                 },
                                 tint = afTint)
                         }
