@@ -1866,6 +1866,10 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
+    // Taille de la vue : le tracker travaille en px ÉCRAN (contrat de OverlayTracker) → on lui passe
+    // le quad déjà projeté (mapToView), et le dessin n'applique plus aucune projection.
+    val viewSize = remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    LaunchedEffect(viewSize.value) { if (viewSize.value.width > 0) tracker.reset() }
     // Mémorise les dernières métadonnées d'image connues (dimensions, couleur) pour le fondu de sortie
     val meta = remember { androidx.compose.runtime.mutableStateOf<DocFrame?>(null) }
     if (frame != null) meta.value = frame
@@ -1887,17 +1891,24 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                     DocLatency.add(DocLatency.K.DRAW, pub.postNs, android.os.SystemClock.elapsedRealtimeNanos())
                 }
                 // Détection → tracker, une fois par nouvelle publication (drain dans la boucle).
+                // Coordonnées converties en px ÉCRAN ici : les seuils du tracker (SNAP, MOVE_ENTER…)
+                // sont écrits en px écran, les nourrir en px image les multipliait par ~4,83.
                 val key = pub?.postNs ?: -1L
-                if (key != fedPostNs[0]) {
-                    fedPostNs[0] = key
-                    if (pub == null) tracker.onFrame(null, System.nanoTime())
-                    else tracker.onFrame(
-                        FloatArray(8) { i ->
-                            val pt = pub.quad[i / 2]
-                            if (i % 2 == 0) pt.x else pt.y
-                        },
-                        System.nanoTime()
-                    )
+                if (key != fedPostNs[0] && pub != null) {
+                    val vs = viewSize.value
+                    val p = if (vs.width > 0 && vs.height > 0)
+                        DocGeometry.mapToView(pub.quad, pub.width, pub.height, vs.width.toFloat(), vs.height.toFloat())
+                    else emptyList()
+                    if (p.size == 4) {
+                        fedPostNs[0] = key
+                        tracker.onFrame(
+                            FloatArray(8) { i ->
+                                val pt = p[i / 2]
+                                if (i % 2 == 0) pt.x else pt.y
+                            },
+                            System.nanoTime()
+                        )
+                    }
                 }
                 // Aimantation renforcée : tel droit + objet centré dans le viseur → accroche franche.
                 val f = meta.value
@@ -1912,7 +1923,11 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             }
         }
     }
-    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+    androidx.compose.foundation.Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { viewSize.value = it.size }
+    ) {
         if (meta.value == null) {
             // Recherche de contours : réticule central pointillé (ambre), cible = centre de l'objectif
             val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
@@ -1928,10 +1943,8 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         }
         val o = out ?: return@Canvas
         val m = meta.value ?: return@Canvas
-        val pts = List(4) { Pt(o.x[it * 2], o.x[it * 2 + 1]) }
-        val mapped = DocGeometry.mapToView(pts, m.width, m.height, size.width, size.height)
-            .map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
-        if (mapped.size != 4) return@Canvas
+        // Le tracker sort déjà des coordonnées ÉCRAN (quad projeté en amont) : aucune projection ici.
+        val mapped = List(4) { androidx.compose.ui.geometry.Offset(o.x[it * 2], o.x[it * 2 + 1]) }
         val alpha = o.alpha
         val col = when {
             m.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
