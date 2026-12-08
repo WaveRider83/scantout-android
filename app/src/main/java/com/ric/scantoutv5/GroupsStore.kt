@@ -71,7 +71,7 @@ object GroupsStore {
         }
     }
 
-    private fun persist(context: Context, groups: List<CaptureGroup>, activeId: String?) {
+    private fun persist(context: Context, groups: List<CaptureGroup>, activeId: String? = null, clearActive: Boolean = false) {
         val arr = JSONArray()
         groups.forEach { g ->
             arr.put(JSONObject().apply {
@@ -97,7 +97,16 @@ object GroupsStore {
             })
         }
         val root = JSONObject().put("groups", arr)
-        if (activeId != null) root.put(ACTIVE_KEY, activeId)
+        // ACTIVE_KEY : seule l'activation explicite (setActiveGroupId / suppressions) peut la modifier.
+        // Sinon on conserve la valeur SUR DISQUE au moment de l'écriture — jamais la valeur relue
+        // en mémoire, qui peut être périmée (race : addPage en vol écrase l'activation récente).
+        if (!clearActive) {
+            val keep = activeId ?: run {
+                val f = File(context.filesDir, FILE_NAME)
+                if (f.isFile) runCatching { JSONObject(f.readText()).optString(ACTIVE_KEY, "").ifBlank { null } }.getOrNull() else null
+            }
+            if (keep != null) root.put(ACTIVE_KEY, keep)
+        }
         val target = File(context.filesDir, FILE_NAME)
         // backup avant écrasement : le .bak permet de remonter un état précédent en cas de souci
         if (target.isFile) runCatching { target.copyTo(File(context.filesDir, "$FILE_NAME.bak"), overwrite = true) }
@@ -146,14 +155,14 @@ object GroupsStore {
     fun activeGroupId(context: Context): String? = loadRaw(context).second
 
     fun setActiveGroupId(context: Context, id: String?) {
-        persist(context, load(context), id)
+        persist(context, load(context), activeId = id, clearActive = id == null)
     }
 
     @Synchronized
     fun create(context: Context, name: String, parentId: String? = null): CaptureGroup {
         val g = CaptureGroup(UUID.randomUUID().toString(), name.trim().ifBlank { "Groupe" }, System.currentTimeMillis(), emptyList(), parentId = parentId)
         val (groups, active) = loadRaw(context)
-        persist(context, groups + g, active)
+        persist(context, groups + g)
         SuggestIndex.setGroup(context, g)
         return g
     }
@@ -162,7 +171,7 @@ object GroupsStore {
     fun setNotes(context: Context, id: String, notes: String) {
         val (groups, active) = loadRaw(context)
         val updated = groups.map { if (it.id == id) it.copy(notes = notes.trim()) else it }
-        persist(context, updated, active)
+        persist(context, updated)
         updated.firstOrNull { it.id == id }?.let { SuggestIndex.setGroup(context, it) }
     }
 
@@ -170,7 +179,7 @@ object GroupsStore {
     fun rename(context: Context, id: String, name: String) {
         val (groups, active) = loadRaw(context)
         val updated = groups.map { if (it.id == id) it.copy(name = name.trim().ifBlank { it.name }) else it }
-        persist(context, updated, active)
+        persist(context, updated)
         updated.firstOrNull { it.id == id }?.let { SuggestIndex.setGroup(context, it) }
     }
 
@@ -182,7 +191,7 @@ object GroupsStore {
         }
         // une page n'appartient qu'à un seul groupe : retirer des autres
         val cleaned = updated.map { g -> if (g.id != groupId) g.copy(pages = g.pages.filter { it != fileName }) else g }
-        persist(context, cleaned, active)
+        persist(context, cleaned)
     }
 
     @Synchronized
@@ -206,7 +215,7 @@ object GroupsStore {
             }
             if (groups.none { it.id == parentId }) return false
         }
-        persist(context, groups.map { g -> if (g.id == id) g.copy(parentId = parentId) else g }, active)
+        persist(context, groups.map { g -> if (g.id == id) g.copy(parentId = parentId) else g })
         return true
     }
 
@@ -227,7 +236,7 @@ object GroupsStore {
             }
         }
         next = next.filter { it.id != groupId }
-        persist(context, next, if (active == groupId) null else active)
+        persist(context, next, clearActive = active == groupId)
         SuggestIndex.removeGroup(context, groupId)
     }
 
@@ -238,7 +247,7 @@ object GroupsStore {
         persist(context, groups.map { g ->
             if (g.id != id) g
             else g.copy(cover = page)
-        }, active)
+        })
     }
 
     /** Définit la page dont le texte OCR sert de référence au groupe ; null = aucune. */
@@ -248,7 +257,7 @@ object GroupsStore {
         persist(context, groups.map { g ->
             if (g.id != id) g
             else if (page == null || page in g.pages) g.copy(textPage = page) else g
-        }, active)
+        })
     }
 
     /** Page de couverture effective : choix utilisateur s'il est encore valide, sinon la page la plus ancienne (date EXIF si dispo). dir = dossier scans pour lire les dates. */
@@ -271,13 +280,13 @@ object GroupsStore {
         val (groups, active) = loadRaw(context)
         persist(context, groups.map { g ->
             if (g.id == groupId) g.copy(pages = g.pages - fileName, cover = g.cover?.takeIf { it != fileName }, textPage = g.textPage?.takeIf { it != fileName }) else g
-        }, active)
+        })
     }
 
     @Synchronized
     fun removePageEverywhere(context: Context, fileName: String) {
         val (groups, active) = loadRaw(context)
-        persist(context, groups.map { g -> g.copy(pages = g.pages.filter { it != fileName }, cover = g.cover?.takeIf { it != fileName }, textPage = g.textPage?.takeIf { it != fileName }) }, active)
+        persist(context, groups.map { g -> g.copy(pages = g.pages.filter { it != fileName }, cover = g.cover?.takeIf { it != fileName }, textPage = g.textPage?.takeIf { it != fileName }) })
     }
 
     /** Réinsère fileName à l'index cible (parmi les pages du groupe). */
@@ -292,7 +301,7 @@ object GroupsStore {
             list.removeAt(idx)
             list.add(targetIndex.coerceIn(0, list.size), fileName)
             g.copy(pages = list)
-        }, active)
+        })
     }
 
     @Synchronized
@@ -307,7 +316,7 @@ object GroupsStore {
                 val tmp = pages[i]; pages[i] = pages[j]; pages[j] = tmp
                 g.copy(pages = pages)
             }
-        }, active)
+        })
     }
 
     /** Supprime le groupe ; si deletePages, supprime aussi les fichiers captures. */
@@ -322,7 +331,7 @@ object GroupsStore {
         // les sous-groupes remontent au niveau du groupe supprimé (jamais perdus, jamais supprimés en cascade)
         val promoted = groups.map { g -> if (g.parentId == groupId) g.copy(parentId = target.parentId) else g }
             .filter { it.id != groupId }
-        persist(context, promoted, if (active == groupId) null else active)
+        persist(context, promoted, clearActive = active == groupId)
         SuggestIndex.removeGroup(context, groupId)
     }
 
@@ -330,14 +339,14 @@ object GroupsStore {
     @Synchronized
     fun deleteAll(context: Context) {
         load(context).forEach { SuggestIndex.removeGroup(context, it.id) }
-        persist(context, emptyList(), null)
+        persist(context, emptyList(), clearActive = true)
     }
 
     /** Propage un renommage de fichier dans tous les groupes. */
     @Synchronized
     fun renamePageEverywhere(context: Context, oldName: String, newName: String) {
         val (groups, active) = loadRaw(context)
-        persist(context, groups.map { g -> g.copy(pages = g.pages.map { if (it == oldName) newName else it }) }, active)
+        persist(context, groups.map { g -> g.copy(pages = g.pages.map { if (it == oldName) newName else it }) })
     }
 
     /** Noms de fichiers appartenant à au moins un groupe. */
@@ -394,7 +403,7 @@ object GroupsStore {
             g.copy(drafts = others + draft.copy(updatedAt = System.currentTimeMillis()))
         }
         if (!found) return false
-        persist(context, updated, active)
+        persist(context, updated)
         return true
     }
 
@@ -402,7 +411,7 @@ object GroupsStore {
     fun deleteDraft(context: Context, groupId: String, draftId: String) {
         val (groups, active) = loadRaw(context)
         val updated = groups.map { g -> if (g.id == groupId) g.copy(drafts = g.drafts.filterNot { it.id == draftId }) else g }
-        persist(context, updated, active)
+        persist(context, updated)
     }
 
     fun draftsOf(context: Context, groupId: String?): List<DocDraft> =

@@ -241,7 +241,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var stabAutoOn by remember { mutableStateOf(Settings.stabAuto(context)) }
     var niveauOn by remember { mutableStateOf(Settings.niveauEnabled(context)) }
     var gridOn by remember { mutableStateOf(Settings.gridEnabled(context)) }
-    var stabShots by remember { mutableStateOf(Settings.stabShots(context)) }
+    var stabTotal by remember { mutableStateOf(1) }
     val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(holdingShutter) {
         if (holdingShutter) {
@@ -541,65 +541,39 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
     }
 
-    // Auto stab : N clichés (réglage 1-2, 1 par défaut), le meilleur par netteté, départage OCR des 2 meilleurs
-    suspend fun captureBestOfStable(gidAtTrigger: String? = null) {
+    // Stab : 1 clic = 1 image ; clic maintenu = jusqu'à 3 tentatives (focus -> attente stab -> contrôle netteté).
+    suspend fun captureStabShot(gidAtTrigger: String?, maxAttempts: Int) {
         if (capturing) return
         capturing = true
+        var bestFile: File? = null
+        var bestScore = -1.0
         try {
-            val shots = mutableListOf<File>()
-            val scores = mutableListOf<Double>()
-            val times = mutableListOf<Long>()
-            val total = Settings.stabShots(context)
-            repeat(total) { i ->
-                // Contrôle gyro avant CHAQUE prise (best effort, 1 s max, on tire quand même ensuite)
-                val tShot = System.currentTimeMillis()
-                awaitStableWindow(1000L, updateUi = false)
-                stabStep = i + 1
-                takePhotoOnce()?.let { f ->
-                    times.add(System.currentTimeMillis() - tShot)
-                    val sc = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                        CapturesStore.decodeBitmap(f, 512)?.let { b -> BlurDetector.varianceCentered(b) } ?: -1.0
-                    }
-                    shots.add(f); scores.add(sc)
-                    // Aperçu figé : la meilleure prise jusqu'ici remplace la vignette
-                    val bi = scores.indices.maxByOrNull { scores[it] } ?: 0
-                    lastCaptured = shots[bi]
+            for (attempt in 1..maxAttempts) {
+                stabStep = attempt
+                focusBeforeCapture()
+                val stable = awaitStableWindow(2000L, updateUi = attempt == 1)
+                stabilizing = false
+                stabQuality = 0f
+                if (stable && Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                val f = takePhotoOnce() ?: continue
+                val score = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    CapturesStore.decodeBitmap(f, 512)?.let { BlurDetector.varianceCentered(it) } ?: -1.0
                 }
-                if (i < total - 1) kotlinx.coroutines.delay(150)
+                android.util.Log.d("ScantoutCam", "stab tentative $attempt/$maxAttempts netteté=$score")
+                if (bestFile == null || score > bestScore) { bestFile?.delete(); bestFile = f; bestScore = score } else f.delete()
+                if (score >= AF_SHARP_SKIP) break
             }
-            stabStep = null
-            if (shots.isEmpty()) {
-                AppToast.post("Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""))
-                return
-            }
-            // Assigne TOUS les clichés au groupe actif FIGÉ AU DÉCLENCHEMENT (pas celui du moment du traitement) :
-            // sinon une rafale déclenchée dans le groupe A atterrit dans le groupe devenu actif pendant l'attente stab.
-            val burstGid = gidAtTrigger ?: GroupsStore.activeGroupId(context)
-            if (burstGid != null) shots.forEach { GroupsStore.addPage(context, burstGid, it.name) }
-            var scored = shots.zip(scores)
-            var best = scored.maxByOrNull { it.second }!!.first
-            val top2 = scored.sortedByDescending { it.second }.take(2).map { it.first }
-            if (top2.size == 2) {
-                suspend fun ocrScore(f: File): Int {
-                    return try {
-                        val bmp = loadRotatedBitmap(context, f, 1600) ?: return 0
-                        val zones = kotlinx.coroutines.withContext(Dispatchers.Main) { OcrEngine.recognize(bmp, withBarcodes = true) }
-                        zones.sumOf { it.text.length } + 200 * zones.count { it.isBarcode }
-                    } catch (e: Exception) { 0 }
-                }
-                val s1 = ocrScore(top2[0])
-                val s2 = ocrScore(top2[1])
-                if (s2 > s1) best = top2[1]
-            }
-            shots.filter { it != best }.forEach { f ->
-                f.delete()
-                if (burstGid != null) GroupsStore.removePage(context, burstGid, f.name)
-            }
-            processCaptured(best, burstGid)
         } finally {
             stabStep = null
             capturing = false
         }
+        val chosen = bestFile
+        if (chosen == null) {
+            AppToast.post("Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""))
+            return
+        }
+        if (maxAttempts > 1 && bestScore < AF_SHARP_SKIP) AppToast.post("Photos floues — meilleure conservée")
+        processCaptured(chosen, gidAtTrigger)
     }
 
     fun focusAtPoint(pos: Offset, manual: Boolean = true) {
@@ -708,15 +682,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
         stabilizing = true
         stabQuality = 0f
+        stabTotal = if (requireFraming) 3 else 1
         val job = autoScope.launch {
             try {
-                focusBeforeCapture()
-                // Fenêtre stable non trouvée en 2 s : on prend quand même les N clichés et on garde le meilleur
-                val stable = awaitStableWindow(2000L, updateUi = true)
-                stabilizing = false
-                stabQuality = 0f
-                if (stable && Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                captureBestOfStable(gidAtTrigger)
+                captureStabShot(gidAtTrigger, stabTotal)
             } finally {
                 stabilizing = false
                 stabQuality = 0f
@@ -1524,14 +1493,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         )
                     }
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.MotionPhotosOn, contentDescription = null) },
-                        text = { Text("Stab. auto : $stabShots photos") },
-                        onClick = {
-                            stabShots = if (stabShots >= 2) 1 else stabShots + 1
-                            Settings.setStabShots(context, stabShots)
-                        }
-                    )
-                    DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Brightness6, contentDescription = null) },
                         text = { Text(if (Settings.darkTheme(context)) "Thème : sombre" else "Thème : clair") },
                         onClick = {
@@ -1685,17 +1646,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     tint = if (holdingShutter) Color(0xFF00E5FF) else Color(0xCCFFFFFF),
                     modifier = Modifier.size(26.dp)
                 )
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 2.dp, y = (-2).dp)
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xCC05070F)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("${Settings.stabShots(context)}", color = Color(0xFF00E5FF), fontSize = 9.sp, style = MaterialTheme.typography.labelSmall)
-                }
             }
         }
 
@@ -1744,7 +1694,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .padding(horizontal = 18.dp, vertical = 10.dp)
             ) {
                 Text(
-                    "STAB $step/${Settings.stabShots(context)}",
+                    if (stabTotal > 1) "ESSAI $step/$stabTotal" else "STAB",
                     color = Color(0xFF00E5FF),
                     style = MaterialTheme.typography.labelLarge
                 )
