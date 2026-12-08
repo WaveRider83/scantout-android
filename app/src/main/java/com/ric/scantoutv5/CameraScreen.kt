@@ -170,6 +170,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var menuOpen by remember { mutableStateOf(false) }
     var activeGroupId by remember { mutableStateOf(GroupsStore.activeGroupId(context)) }
     var groups by remember { mutableStateOf(GroupsStore.list(context)) }
+    var groupPickerOpen by remember { mutableStateOf(false) }
     val activeGroup = groups.firstOrNull { it.id == activeGroupId }
     // Arborescence pour le sélecteur : ordre DFS + profondeur (inclut les groupes vides)
     val groupTree = remember(groups) {
@@ -1187,7 +1188,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         ) {
         Box {
             TextButton(
-                onClick = { onOpenCaptures(null) },
+                onClick = { groups = GroupsStore.list(context); groupPickerOpen = true },
                 colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF00E5FF)),
                 modifier = Modifier.background(Color(0x8805070F), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
             ) {
@@ -1713,6 +1714,22 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
     if (showAbout) {
         AboutDialog(onDismiss = { showAbout = false })
+    }
+
+    if (groupPickerOpen) {
+        GroupPickerSheet(
+            groups = groups,
+            activeGroupId = activeGroupId,
+            onPick = { id ->
+                activeGroupId = id
+                GroupsStore.setActiveGroupId(context, id)
+                val name = groups.firstOrNull { it.id == id }?.name
+                AppToast.post(if (name != null) "« $name » = groupe actif caméra" else "Capture sans groupe")
+                groupPickerOpen = false
+            },
+            onManage = { groupPickerOpen = false; onOpenCaptures(null) },
+            onDismiss = { groupPickerOpen = false }
+        )
     }
 
     if (confirmClear) {
