@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -57,7 +58,12 @@ fun GroupPickerSheet(
     onPick: (String?) -> Unit,
     onManage: () -> Unit,
     onDismiss: () -> Unit,
+    // Mode « déplacer » : tap sur un groupe = choisir comme destination (au lieu d'activer)
+    pickTarget: ((String?) -> Unit)? = null,
+    onPickNewFolder: ((String?) -> Unit)? = null,
+    selectionCount: Int = 0,
 ) {
+    val pickMode = pickTarget != null
     val byId = remember(groups) { groups.associateBy { it.id } }
     val byParent = remember(groups) { groups.groupBy { it.parentId } }
 
@@ -101,7 +107,7 @@ fun GroupPickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "Groupe actif",
+                    if (pickMode) "Déplacer $selectionCount élément(s) vers…" else "Groupe actif",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
@@ -114,21 +120,21 @@ fun GroupPickerSheet(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { onPick(null) }
+                    .clickable { if (pickTarget != null) pickTarget(null) else onPick(null) }
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Default.Inbox, contentDescription = null,
-                    tint = if (activeGroupId == null) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (!pickMode && activeGroupId == null) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(22.dp))
                 Spacer10()
                 Text(
-                    "Sans groupe",
+                    if (pickMode) "Racine (retirer du groupe)" else "Sans groupe",
                     modifier = Modifier.weight(1f),
-                    color = if (activeGroupId == null) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurface,
-                    fontWeight = if (activeGroupId == null) FontWeight.Bold else FontWeight.Normal,
+                    color = if (!pickMode && activeGroupId == null) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = if (!pickMode && activeGroupId == null) FontWeight.Bold else FontWeight.Normal,
                 )
-                if (activeGroupId == null) Icon(Icons.Default.Check, contentDescription = "Actif", tint = Color(0xFF00E5FF))
+                if (!pickMode && activeGroupId == null) Icon(Icons.Default.Check, contentDescription = "Actif", tint = Color(0xFF00E5FF))
             }
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
@@ -144,13 +150,13 @@ fun GroupPickerSheet(
                 LazyColumn(Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 460.dp)) {
                     items(rows, key = { it.g.id }) { row ->
                         val g = row.g
-                        val isActive = g.id == activeGroupId
+                        val isActive = !pickMode && g.id == activeGroupId
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(start = (8 + row.depth * 20).dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { onPick(g.id) }
+                                .clickable { if (pickTarget != null) pickTarget(g.id) else onPick(g.id) }
                                 .padding(vertical = 6.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -200,9 +206,16 @@ fun GroupPickerSheet(
             }
 
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            TextButton(onClick = onManage, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                Icon(Icons.Default.FolderSpecial, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
-                Text("Gérer les groupes dans l'historique…")
+            if (pickMode && onPickNewFolder != null) {
+                TextButton(onClick = { onPickNewFolder(null) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                    Text("Nouveau dossier à la racine → déplacer ici")
+                }
+            } else if (!pickMode) {
+                TextButton(onClick = onManage, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Icon(Icons.Default.FolderSpecial, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                    Text("Gérer les groupes dans l'historique…")
+                }
             }
         }
     }

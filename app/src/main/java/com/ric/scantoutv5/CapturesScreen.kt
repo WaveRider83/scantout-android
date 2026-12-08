@@ -2172,21 +2172,19 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         }
 
         if (movePicker) {
-            GroupExplorerDialog(
+            GroupPickerSheet(
                 groups = groups,
                 activeGroupId = null,
-                onSelectActive = {},
-                onEdit = {},
-                onDeleteRequest = {},
-                onNewSubgroup = { },
+                onPick = {},
+                onManage = {},
                 onDismiss = { movePicker = false },
                 selectionCount = checked.size + checkedGroups.size,
-                pickTarget = { targetId -> moveSelectionTo(targetId) },
+                pickTarget = { targetId -> movePicker = false; moveSelectionTo(targetId) },
                 onPickNewFolder = { parentId ->
                     movePicker = false
                     newGroupFromPicker = true
                     pickerParentId = parentId
-                    createAtRoot = false
+                    createAtRoot = (parentId == null)
                     showNewGroupFromSel = true
                 }
             )
