@@ -331,20 +331,27 @@ object GroupsStore {
         })
     }
 
-    /** Supprime le groupe ; si deletePages, supprime aussi les fichiers captures. */
+    /** Supprime le groupe ET ses sous-groupes (cascade) ; si deletePages, supprime aussi les fichiers captures. */
     @Synchronized
     fun delete(context: Context, groupId: String, deletePages: Boolean) {
         val (groups, active) = loadRaw(context)
         val target = groups.find { it.id == groupId } ?: return
+        // descendants (cascade)
+        val doomed = HashSet<String>()
+        fun collect(id: String) {
+            if (!doomed.add(id)) return
+            groups.filter { it.parentId == id }.forEach { collect(it.id) }
+        }
+        collect(groupId)
         if (deletePages) {
             val dir = CapturesStore.scansDir(context)
-            target.pages.forEach { name -> CapturesStore.deleteScan(context, File(dir, name)); SuggestIndex.removeCapture(context, name) }
+            groups.filter { it.id in doomed }.flatMap { it.pages }.distinct().forEach { name ->
+                CapturesStore.deleteScan(context, File(dir, name)); SuggestIndex.removeCapture(context, name)
+            }
         }
-        // les sous-groupes remontent au niveau du groupe supprimé (jamais perdus, jamais supprimés en cascade)
-        val promoted = groups.map { g -> if (g.parentId == groupId) g.copy(parentId = target.parentId) else g }
-            .filter { it.id != groupId }
-        persist(context, promoted, clearActive = active == groupId)
-        SuggestIndex.removeGroup(context, groupId)
+        val remaining = groups.filter { it.id !in doomed }
+        persist(context, remaining, clearActive = active != null && active in doomed)
+        doomed.forEach { SuggestIndex.removeGroup(context, it) }
     }
 
     /** Supprime tous les groupes (sans toucher aux fichiers). */

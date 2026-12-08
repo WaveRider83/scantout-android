@@ -231,6 +231,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var stabilizing by remember { mutableStateOf(false) }
     var stabQuality by remember { mutableStateOf(0f) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var afState by remember { mutableStateOf(0) } // 0=idle 1=recherche 2=verrouillé 3=échec
     var overlayResetTick by remember { mutableStateOf(0L) }
     var manualAnchored by remember { mutableStateOf(false) }
     var lineAnchored by remember { mutableStateOf(false) }
@@ -238,6 +239,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     var focusTick by remember { mutableStateOf(0) }
     var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
+    // À l'ouverture de la caméra : AF auto (aucun verrou manuel résiduel)
+    LaunchedEffect(Unit) { manualFocusAt.longValue = 0L; afState = 0 }
     var stabAutoOn by remember { mutableStateOf(Settings.stabAuto(context)) }
     var niveauOn by remember { mutableStateOf(Settings.niveauEnabled(context)) }
     var gridOn by remember { mutableStateOf(Settings.gridEnabled(context)) }
@@ -515,18 +518,43 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         )
     }
 
-    // Attente d'une fenêtre stable (gyro) — true si stable, false si timeout. true si pas de gyro.
+    // Attente d'une fenêtre stable — multi-capteurs (gyro + accél linéaire, repli accél. brut)
+    // croisée avec la netteté globale de l'image (analyse OCV en cours). true si stable, false si timeout.
     suspend fun awaitStableWindow(timeoutMs: Long, updateUi: Boolean): Boolean {
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) ?: return true
+        val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val linAcc = sm?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+        val acc = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (gyro == null && linAcc == null && acc == null) return true
         val stableAt = kotlinx.coroutines.CompletableDeferred<Unit>()
         var stableSince = 0L
         var lastTier = 0
+        var gyroMag = 0f
+        var linMag = -1f          // <0 = capteur absent
+        var accDev = -1f          // écart à la gravité, si pas d'accel linéaire
+        fun motionOk(): Boolean {
+            if (gyro != null && gyroMag >= 0.25f) return false
+            if (linAcc != null && linMag >= 0f && linMag >= 0.4f) return false
+            if (linAcc == null && acc != null && accDev >= 0f && accDev >= 0.35f) return false
+            return true
+        }
+        fun imageOk(): Boolean {
+            val sh = docFrameState.value?.sharpness ?: return true  // pas d'image analysée : ne bloque pas
+            return sh.isNaN() || sh >= AF_SHARP_SKIP * 0.6f
+        }
         val listener = object : SensorEventListener {
             override fun onSensorChanged(e: SensorEvent) {
-                val mag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                when (e.sensor.type) {
+                    Sensor.TYPE_GYROSCOPE -> gyroMag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                    Sensor.TYPE_LINEAR_ACCELERATION -> linMag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                    Sensor.TYPE_ACCELEROMETER -> {
+                        val m = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                        accDev = kotlin.math.abs(m - SensorManager.GRAVITY_EARTH)
+                    }
+                }
                 val now = System.currentTimeMillis()
-                val target = ((0.9f - mag) / 0.9f).coerceIn(0f, 1f)
+                val motionScore = if (gyro != null) ((0.9f - gyroMag) / 0.9f).coerceIn(0f, 1f) else 1f
+                val target = if (imageOk()) motionScore else motionScore * 0.5f
                 if (updateUi) {
                     if (kotlin.math.abs(target - stabQuality) > 0.05f) stabQuality = target
                     val tier = (target * 4f).toInt().coerceIn(0, 4)
@@ -535,14 +563,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         lastTier = tier
                     } else if (tier < lastTier) lastTier = tier
                 }
-                if (mag < 0.25f) {
+                if (motionOk() && imageOk()) {
                     if (stableSince == 0L) stableSince = now
-                    if (now - stableSince >= 250L) stableAt.complete(Unit)
+                    if (now - stableSince >= 350L) stableAt.complete(Unit)
                 } else stableSince = 0L
             }
             override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
         }
-        sm.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME)
+        gyro?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        linAcc?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        if (linAcc == null) acc?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
         return try {
             kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { stableAt.await() } != null
         } finally {
@@ -559,8 +589,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         try {
             for (attempt in 1..maxAttempts) {
                 stabStep = attempt
+                if (maxAttempts > 1) AppToast.post("Stabilisation… (tentative $attempt/$maxAttempts)")
                 focusBeforeCapture()
-                val stable = awaitStableWindow(2000L, updateUi = attempt == 1)
+                val stable = awaitStableWindow(3000L, updateUi = attempt == 1)
+                if (stable) AppToast.post("Stable — capture")
                 stabilizing = false
                 stabQuality = 0f
                 if (stable && Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -571,6 +603,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 android.util.Log.d("ScantoutCam", "stab tentative $attempt/$maxAttempts netteté=$score")
                 if (bestFile == null || score > bestScore) { bestFile?.delete(); bestFile = f; bestScore = score } else f.delete()
                 if (score >= AF_SHARP_SKIP) break
+                if (attempt < maxAttempts) AppToast.post("Image floue — nouvelle tentative")
             }
         } finally {
             stabStep = null
@@ -595,7 +628,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
             .disableAutoCancel()
             .build()
-        cam.cameraControl.startFocusAndMetering(action)
+        afState = 1
+        try {
+            val future = cam.cameraControl.startFocusAndMetering(action)
+            future.addListener({
+                afState = try { if (future.get().isFocusSuccessful) 2 else 3 } catch (_: Exception) { 3 }
+            }, ContextCompat.getMainExecutor(context))
+        } catch (_: Exception) { afState = 3 }
         focusPoint = pos
         focusTick++
         lastAfAt.longValue = System.currentTimeMillis()
@@ -658,10 +697,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         if (requireFraming && docMode == Settings.DOC_DETECT_OPENCV) {
             val frame = docFrameState.value
             // Un quad approximé ne vaut pas cadrage : pas de capture « maintien » dessus.
-            if (frame == null || frame.approx) {
+            if (frame?.approx == true) {
                 if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                AppToast.post("Cadrage OCV : document non détecté — capture annulée")
+                AppToast.post("Cadrage OCV incertain — capture annulée")
                 return
+            }
+            if (frame == null) {
+                AppToast.post("Aucun document détecté — capture centrée")
             }
         }
         // Flash forcé (ON) : un seul cliché (pas de rafale de flash). Flash auto / torche : la stab fonctionne normalement.
@@ -888,6 +930,28 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // Trait ancré : miroir de l'état de l'analyseur (perte/abandon → toast déjà émis).
         LaunchedEffect(docLineState.value) {
             lineAnchored = docLineState.value.isNotEmpty()
+        }
+        // Décrochage sur mouvement brusque : un à-coup (> 3 rad/s) fait perdre l'accroche OCV
+        DisposableEffect(Unit) {
+            val sm2 = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            val gyro = sm2?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            var lastUnlock = 0L
+            val l = object : SensorEventListener {
+                override fun onSensorChanged(e: SensorEvent) {
+                    val mag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                    if (mag > 3.0f) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastUnlock > 1500L) {
+                            lastUnlock = now
+                            docAnalyzer.requestUnlock()
+                            AppToast.post("Mouvement brusque — accroche perdue")
+                        }
+                    }
+                }
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+            }
+            gyro?.let { sm2.registerListener(l, it, SensorManager.SENSOR_DELAY_GAME) }
+            onDispose { sm2?.unregisterListener(l) }
         }
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
@@ -1253,15 +1317,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .padding(horizontal = 2.dp, vertical = 4.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (focusMode == "spot") {
-                        IconButton(modifier = Modifier.size(48.dp), onClick = {
-                            tapFocusOn = !tapFocusOn
-                            Settings.setTapFocus(context, tapFocusOn)
-                        }) {
-                            Icon(Icons.Default.CenterFocusStrong, contentDescription = "Mise au point tactile",
-                                tint = if (tapFocusOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-                        }
-                    }
                     IconButton(modifier = Modifier.size(48.dp), onClick = {
                         stabAutoOn = !stabAutoOn
                         Settings.setStabAuto(context, stabAutoOn)
@@ -1316,6 +1371,42 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             )
             }
                 }
+                    if (focusMode == "spot") {
+                        val manualLock = manualFocusAt.longValue > 0L
+                        IconButton(modifier = Modifier.size(48.dp), onClick = {
+                            if (manualFocusAt.longValue > 0L) {
+                                manualFocusAt.longValue = 0L
+                                try { camera?.cameraControl?.cancelFocusAndMetering() } catch (_: Exception) {}
+                                afState = 0
+                                AppToast.post("AF automatique réactivé")
+                            } else {
+                                tapFocusOn = !tapFocusOn
+                                Settings.setTapFocus(context, tapFocusOn)
+                                if (!tapFocusOn) afState = 0
+                            }
+                        }) {
+                            val afPulse by rememberInfiniteTransition(label = "af").animateFloat(
+                                initialValue = 0.35f, targetValue = 1f,
+                                animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse), label = "afPulse")
+                            val afTint = when {
+                                manualLock -> Color(0xFFFF5252)
+                                !tapFocusOn -> Color(0x55FFFFFF)
+                                afState == 1 -> Color(0xFFFFC107).copy(alpha = afPulse)
+                                afState == 2 -> Color(0xFF00E676)
+                                afState == 3 -> Color(0xFFFFA726)
+                                else -> Color(0xFF00E676)
+                            }
+                            Icon(Icons.Default.CenterFocusStrong,
+                                contentDescription = when {
+                                    manualLock -> "Focus manuel verrouillé — tap : AF auto"
+                                    afState == 1 -> "AF : recherche…"
+                                    afState == 2 -> "AF : verrouillé"
+                                    afState == 3 -> "AF : échec"
+                                    else -> "Mise au point tactile"
+                                },
+                                tint = afTint)
+                        }
+                    }
             }
         }
         }
@@ -1812,6 +1903,19 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         }
     }
     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+        if (meta.value == null) {
+            // Recherche de contours : réticule central pointillé (ambre), cible = centre de l'objectif
+            val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+            val r = 34.dp.toPx()
+            val amber = Color(0xFFFFC400).copy(alpha = 0.85f)
+            val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
+            drawCircle(amber, radius = r, center = c, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), pathEffect = dash))
+            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x - r - 14.dp.toPx(), c.y), androidx.compose.ui.geometry.Offset(c.x - r * 0.35f, c.y), strokeWidth = 2.dp.toPx())
+            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x + r * 0.35f, c.y), androidx.compose.ui.geometry.Offset(c.x + r + 14.dp.toPx(), c.y), strokeWidth = 2.dp.toPx())
+            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x, c.y - r - 14.dp.toPx()), androidx.compose.ui.geometry.Offset(c.x, c.y - r * 0.35f), strokeWidth = 2.dp.toPx())
+            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x, c.y + r * 0.35f), androidx.compose.ui.geometry.Offset(c.x, c.y + r + 14.dp.toPx()), strokeWidth = 2.dp.toPx())
+            return@Canvas
+        }
         val o = out ?: return@Canvas
         val m = meta.value ?: return@Canvas
         val pts = List(4) { Pt(o.x[it * 2], o.x[it * 2 + 1]) }
@@ -1821,6 +1925,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         val alpha = o.alpha
         val col = when {
             m.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
+            m.lockState == com.ric.scantoutv5.DocLockState.SEARCH -> Color(0xFFFFC400) // recherche : ambre
             m.aligned -> Color(0xFF00E676)
             else -> Color(0xFF00E5FF)
         }.copy(alpha = alpha)

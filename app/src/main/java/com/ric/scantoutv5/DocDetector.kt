@@ -563,7 +563,10 @@ class DocAnalyzer(
                     if (rectArea <= 0.0) continue
                     val perimeter = Imgproc.arcLength(curve, true)
                     var kept: Pair<List<Pt>, Double>? = null
-                    for (eps in doubleArrayOf(0.02, 0.035, 0.05)) {
+                    val contourPts = curve.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
+                val diag = kotlin.math.hypot(src.cols().toDouble(), src.rows().toDouble()).toFloat()
+                val maxSupportDist = SUPPORT_DIST_RATIO * diag
+                for (eps in doubleArrayOf(0.02, 0.035, 0.05)) {
                         val approx = MatOfPoint2f()
                         try {
                             Imgproc.approxPolyDP(curve, approx, eps * perimeter, true)
@@ -573,6 +576,7 @@ class DocAnalyzer(
                             if (!DocGeometry.isRectangleLike(pts, angleDevDeg)) continue
                             val rectangularity = (DocGeometry.polygonArea(pts) / rectArea.toFloat()).coerceIn(0f, 1f)
                             if (rectangularity < minRect) continue
+                            if (DocGeometry.contourSupport(contourPts, pts, maxSupportDist) < SUPPORT_MIN_RATIO) continue
                             kept = pts to (area * rectangularity)
                             break
                         } finally {
@@ -608,6 +612,7 @@ class DocAnalyzer(
                                 if (rect <= 0.0) continue
                                 val rectangularity = (DocGeometry.polygonArea(quadPts) / rect.toFloat()).coerceIn(0f, 1f)
                                 if (rectangularity < TOLERANT_MIN_RECTANGULARITY) continue
+                                if (DocGeometry.contourSupport(contourPts, quadPts, maxSupportDist) < SUPPORT_MIN_RATIO) continue
                                 kept = quadPts to (area * rectangularity * TOLERANT_SCORE_PENALTY)
                                 break
                             } finally {
@@ -1402,6 +1407,8 @@ class DocAnalyzer(
         private const val MAX_ANGLE_DEV_DEG = 38f
         private const val MIN_RECTANGULARITY = 0.62f
         // Quad approximé (contour ouvert) : tolérance angulaire et remplissage minimal du triangle.
+        private const val SUPPORT_MIN_RATIO = 0.75f
+        private const val SUPPORT_DIST_RATIO = 0.015f
         private const val APPROX_EPS = 0.03
         private const val APPROX_MAX_ANGLE_DEV = 42f
         private const val APPROX_TRI_FILL = 0.45f
