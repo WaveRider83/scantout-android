@@ -67,7 +67,9 @@ data class LineAnchorFrame(
  */
 class DocAnalyzer(
     private val onFrame: (DocFrame?) -> Unit,
-    private val onLine: (List<LineAnchorFrame>) -> Unit = {}
+    private val onLine: (List<LineAnchorFrame>) -> Unit = {},
+    /** Si vrai, un trait ancré dont l'angle dévie de plus de [LINE_ANGLE_KILL_DEG]° est retiré (lié à l'option Niveau). */
+    private val autoClearTraits: () -> Boolean = { true }
 ) : ImageAnalysis.Analyzer, AutoCloseable {
 
     @Volatile
@@ -151,11 +153,33 @@ class DocAnalyzer(
     // --- Trait ancré (double tap sur un long bord, HoughLinesP) : UN SEUL trait, suivi LK ---
     @Volatile private var pendingLineClear = false
     /** Trait ancré actif. Repère CAPTEUR : 2 points INTÉRIEURS (25 % et 75 % du segment ancré). */
+    /** Angle non orienté d'un segment, normalisé [0, 180) — un trait n'a pas de sens. */
+    private fun lineAngle(a: Pt, b: Pt): Float {
+        var deg = Math.toDegrees(kotlin.math.atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())).toFloat()
+        deg = ((deg % 180f) + 180f) % 180f
+        return deg
+    }
+
+    /** Écart angulaire minimal entre 2 angles de droite, [0, 90]. */
+    private fun angleDiffDeg(a: Float, b: Float): Float {
+        var d = kotlin.math.abs(a - b) % 180f
+        if (d > 90f) d = 180f - d
+        return d
+    }
+
+    /** Angle du trait dans le repère REDRESSÉ (invariant à la rotation du téléphone). */
+    private fun angleInUpright(a: Pt, b: Pt, rotationDeg: Int, srcW: Int, srcH: Int): Float {
+        val up = DocGeometry.rotateToUpright(listOf(a, b), rotationDeg, srcW, srcH).first
+        return lineAngle(up[0], up[1])
+    }
+
     /** Trait ancré (multi-trait) : chaque ancre suit ses 2 points intérieurs (25/75 %). */
     private class LineAnchor(var a: Pt, var b: Pt) {
         var prev: Mat? = null
         var lost = 0
         var reanchorTick = 0L
+        /** Angle du trait (repère redressé) à l'ancrage — référence pour la détection de dérive. NaN = non initialisé. */
+        var baseAngle: Float = Float.NaN
     }
     private val lineAnchors = ArrayList<LineAnchor>()
     private val MAX_LINE_ANCHORS = 4
@@ -226,6 +250,16 @@ class DocAnalyzer(
                 lineAnchors.removeAll(dead.toSet())
                 AppToast.post(if (lineAnchors.isEmpty()) "Trait perdu — retour à la détection auto" else "Un trait perdu — ${lineAnchors.size} restant(s)")
             }
+            // Angle dévié (> LINE_ANGLE_KILL_DEG par rapport à l'ancrage) = trait mal suivi → on le retire.
+            // Actif seulement si l'option Niveau est activée (gestion du trait pilotée par Niveau).
+            if (autoClearTraits() && lineAnchors.isNotEmpty()) {
+                val drifted = lineAnchors.filter { !it.baseAngle.isNaN() && angleDiffDeg(angleInUpright(it.a, it.b, rotationDeg, srcW, srcH), it.baseAngle) > LINE_ANGLE_KILL_DEG }
+                if (drifted.isNotEmpty()) {
+                    drifted.forEach { it.prev?.release() }
+                    lineAnchors.removeAll(drifted.toSet())
+                    AppToast.post(if (lineAnchors.isEmpty()) "Trait retiré (angle modifié)" else "Trait retiré (angle modifié) — ${lineAnchors.size} restant(s)")
+                }
+            }
             // Suivi LK en VERROUILLÉ : on saute la détection complète (CLAHE + bilateral + Canny +
             // seuillages) 2 frames sur 3 et on suit les 4 coins au flux optique ; une frame sur
             // [LK_REDETECT_EVERY] relance la détection pour recaler. Un tap/double tap en attente
@@ -285,10 +319,12 @@ class DocAnalyzer(
                                 manualPts.clear(); manualLost = IntArray(4); manualLockedAt = 0L
                                 manualPrev?.release(); manualPrev = null
                                 val a = lineFirst[0]; val b = lineFirst[1]
-                                lineAnchors.add(LineAnchor(
+                                val anchor = LineAnchor(
                                     Pt(a.x + (b.x - a.x) * 0.25f, a.y + (b.y - a.y) * 0.25f),
                                     Pt(a.x + (b.x - a.x) * 0.75f, a.y + (b.y - a.y) * 0.75f)
-                                ))
+                                )
+                                anchor.baseAngle = angleInUpright(anchor.a, anchor.b, rotationDeg, srcW, srcH)
+                                lineAnchors.add(anchor)
                                 bandStep = 0
                                 AppToast.post("Trait ancré (${lineAnchors.size}/$MAX_LINE_ANCHORS)")
                             }
@@ -1408,6 +1444,8 @@ class DocAnalyzer(
         private const val LINE_LOST_FRAMES = 45
         private const val LINE_REANCHOR_EVERY = 12L
         private const val LINE_REANCHOR_MAX_ANGLE_DEG = 12f
+        /** Déviation angulaire (degrés) au-delà de laquelle un trait ancré est considéré perdu et retiré (si option Niveau). */
+        private const val LINE_ANGLE_KILL_DEG = 15f
         private const val LINE_REANCHOR_MAX_DIST_RATIO = 0.35f
         /** Redressement : écart d'angle max arête/trait, décalage max de l'arête (fraction diagonale). */
         private const val LINE_SNAP_MAX_ANGLE_DEG = 12f
