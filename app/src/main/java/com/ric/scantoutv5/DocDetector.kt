@@ -67,9 +67,7 @@ data class LineAnchorFrame(
  */
 class DocAnalyzer(
     private val onFrame: (DocFrame?) -> Unit,
-    private val onLine: (List<LineAnchorFrame>) -> Unit = {},
-    /** Si vrai, un trait ancré dont l'angle dévie de plus de [LINE_ANGLE_KILL_DEG]° est retiré (lié à l'option Niveau). */
-    private val autoClearTraits: () -> Boolean = { true }
+    private val onLine: (List<LineAnchorFrame>) -> Unit = {}
 ) : ImageAnalysis.Analyzer, AutoCloseable {
 
     @Volatile
@@ -251,8 +249,7 @@ class DocAnalyzer(
                 AppToast.post(if (lineAnchors.isEmpty()) "Trait perdu — retour à la détection auto" else "Un trait perdu — ${lineAnchors.size} restant(s)")
             }
             // Angle dévié (> LINE_ANGLE_KILL_DEG par rapport à l'ancrage) = trait mal suivi → on le retire.
-            // Actif seulement si l'option Niveau est activée (gestion du trait pilotée par Niveau).
-            if (autoClearTraits() && lineAnchors.isNotEmpty()) {
+            if (lineAnchors.isNotEmpty()) {
                 val drifted = lineAnchors.filter { !it.baseAngle.isNaN() && angleDiffDeg(angleInUpright(it.a, it.b, rotationDeg, srcW, srcH), it.baseAngle) > LINE_ANGLE_KILL_DEG }
                 if (drifted.isNotEmpty()) {
                     drifted.forEach { it.prev?.release() }
