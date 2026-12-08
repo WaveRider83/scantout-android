@@ -239,6 +239,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var heldQuad by remember { mutableStateOf<List<Pt>?>(null) }
     val uiDensity = androidx.compose.ui.platform.LocalDensity.current.density
     val drawnQuad = remember { mutableStateOf<List<Pt>?>(null) }
+    var pendingManualCommit by remember { mutableStateOf(false) }
     var frameToastShown by remember { mutableStateOf(false) }
     var lineAnchored by remember { mutableStateOf(false) }
     var lastTapAt by remember { mutableStateOf(0L) }
@@ -372,6 +373,20 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         return if (mapped.size == 4) mapped else null
     }
 
+    // Relâche le cadre « tenu » quand le premier frame MANUEL arrive (évite le saut à l'écran)
+    LaunchedEffect(pendingManualCommit, docFrameState.value?.manual) {
+        if (pendingManualCommit && docFrameState.value?.manual == true) {
+            heldQuad = null
+            pendingManualCommit = false
+        }
+    }
+    LaunchedEffect(pendingManualCommit) {
+        if (pendingManualCommit) {
+            kotlinx.coroutines.delay(900)
+            heldQuad = null
+            pendingManualCommit = false
+        }
+    }
     LaunchedEffect(docNeedsFrames) {
         // no-op tant que la caméra n'est pas liée (le bind initial lit déjà docNeedsFrames)
         if (!groupPickerOpen) sessionRebind.bind?.invoke(docNeedsFrames)
@@ -858,7 +873,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         if (q != null) {
                             docAnalyzer.requestSetManualQuad(q, rootSize.width.toFloat(), rootSize.height.toFloat())
                             manualAnchored = true
-                            heldQuad = null
+                            pendingManualCommit = true   // heldQuad libéré quand le 1er frame manuel arrive
                         }
                     }
                     while (true) {
