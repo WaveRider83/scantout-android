@@ -1674,7 +1674,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         return false
     }
     fun clearSelection() { checked = emptySet(); checkedGroups = emptySet() }
-    var selActionsOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var importPending by remember { mutableStateOf<File?>(null) }
     var importNewGroup by remember { mutableStateOf(false) }
@@ -1985,7 +1984,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 }
             } else {
                 val smallBtn = Modifier.size(48.dp)
-                IconButton(modifier = smallBtn, onClick = { selActionsOpen = true }) {
+                IconButton(modifier = smallBtn, onClick = { movePicker = true }) {
                     Icon(Icons.Default.Folder, modifier = Modifier.size(20.dp), contentDescription = "Actions sur la sélection",
                         tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -2142,7 +2141,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     pickerParentId = parentId
                     createAtRoot = (parentId == null)
                     showNewGroupFromSel = true
-                }
+                },
+                onNewParent = { movePicker = false; showNewParentFromSel = true },
             )
         }
 
@@ -2168,31 +2168,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             )
         }
 
-        if (selActionsOpen) {
-            val hasSel = checked.isNotEmpty() || checkedGroups.isNotEmpty()
-            val hasPages = checked.isNotEmpty()
-            val topGroup = topSelectedGroups().firstOrNull()
-            SelectionActionsDialog(
-                selectionCount = checked.size + checkedGroups.size,
-                hasSel = hasSel,
-                hasPages = hasPages,
-                hasGroups = checkedGroups.isNotEmpty(),
-                topGroupName = topGroup?.name,
-                onShare = { shareFiles(selectedFiles(), checkedGroups.toList()) },
-                onCreateDocument = {
-                    woSourceGroup = topGroup?.id
-                    woDraftId = null
-                    woSource = if (topGroup != null) null else captures.filter { it.absolutePath in selectedPaths() }
-                        .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
-                    docPickerOpen = true
-                },
-                onMove = { movePicker = true },
-                onNewFolder = { newGroupFromPicker = false; pickerParentId = null; createAtRoot = false; showNewGroupFromSel = true },
-                onNewParent = { showNewParentFromSel = true },
-                onDelete = { confirmDelete = true },
-                onDismiss = { selActionsOpen = false },
-            )
-        }
 
         if (entries.isEmpty()) {
             EmptyCapturesState()
@@ -3771,57 +3746,6 @@ private fun EmptyCapturesState() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
         }
     }
-}
-
-@Composable
-private fun SelectionActionsDialog(
-    selectionCount: Int,
-    hasSel: Boolean,
-    hasPages: Boolean,
-    hasGroups: Boolean,
-    topGroupName: String?,
-    onShare: () -> Unit,
-    onCreateDocument: () -> Unit,
-    onMove: () -> Unit,
-    onNewFolder: () -> Unit,
-    onNewParent: () -> Unit,
-    onDelete: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    @Composable fun actionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean = hasSel, danger: Boolean = false, action: () -> Unit) {
-        TextButton(
-            onClick = { onDismiss(); action() },
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Icon(icon, contentDescription = null,
-                    tint = if (!enabled) MaterialTheme.colorScheme.onSurfaceVariant
-                        else if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(12.dp))
-                Text(label, color = if (!enabled) MaterialTheme.colorScheme.onSurfaceVariant
-                    else if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f))
-            }
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Actions — $selectionCount élément(s)") },
-        text = {
-            Column {
-                actionRow(Icons.Default.Share, "Partager la sélection") { onShare() }
-                actionRow(Icons.Default.Description,
-                    if (topGroupName != null) "Créer un document depuis « $topGroupName »…" else "Créer un document (cliché le plus ancien)…",
-                    enabled = hasPages || hasGroups) { onCreateDocument() }
-                actionRow(Icons.Default.Folder, "Déplacer vers un groupe…") { onMove() }
-                actionRow(Icons.Default.CreateNewFolder, "Nouveau dossier avec la sélection…") { onNewFolder() }
-                actionRow(Icons.Default.CreateNewFolder, "Créer un groupe parent…") { onNewParent() }
-                actionRow(Icons.Default.Delete, "Supprimer la sélection", danger = true) { onDelete() }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } }
-    )
 }
 
 @Composable

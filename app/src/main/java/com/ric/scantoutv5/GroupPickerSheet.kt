@@ -68,6 +68,7 @@ fun GroupPickerSheet(
     selectionCount: Int = 0,
     onGroupsChanged: (() -> Unit)? = null,
     showManage: Boolean = true,
+    onNewParent: (() -> Unit)? = null,
 ) {
     val pickMode = pickTarget != null
     val ctx = LocalContext.current
@@ -222,10 +223,25 @@ fun GroupPickerSheet(
             }
 
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-            if (pickMode && onPickNewFolder != null) {
-                TextButton(onClick = { onPickNewFolder(null) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
-                    Text("Nouveau dossier à la racine → déplacer ici")
+            if (pickMode) {
+                if (onPickNewFolder != null) {
+                    if (activeGroupId != null) {
+                        val activeName = byId[activeGroupId]?.name
+                        TextButton(onClick = { onPickNewFolder(activeGroupId) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                            Text("Nouveau groupe dans « $activeName » → déplacer ici")
+                        }
+                    }
+                    TextButton(onClick = { onPickNewFolder(null) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                        Text("Nouveau dossier à la racine → déplacer ici")
+                    }
+                }
+                if (onNewParent != null) {
+                    TextButton(onClick = onNewParent, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                        Text("Créer un groupe parent pour la sélection…")
+                    }
                 }
             } else if (!pickMode) {
                 val activeName = activeGroupId?.let { id -> byId[id]?.name }
