@@ -324,3 +324,30 @@ class DocDetectGeometryTest {
         assertEquals(0f, DocGeometry.circularity(10_000f, 0f), 0.001f)
     }
 }
+
+class ContourSupportTest {
+
+    @Test
+    fun contourSupport_pageReelle_passeLeGardeFou() {
+        // Rect 300x200 : contour exactement sur le quad → support = 1.0
+        val rect = listOf(Pt(0f, 0f), Pt(300f, 0f), Pt(300f, 200f), Pt(0f, 200f))
+        val contour = buildList {
+            for (x in 0..300 step 10) { add(Pt(x.toFloat(), 0f)); add(Pt(x.toFloat(), 200f)) }
+            for (y in 0..200 step 10) { add(Pt(0f, y.toFloat())); add(Pt(300f, y.toFloat())) }
+        }
+        assertTrue(DocGeometry.contourSupport(contour, rect, 0.015f * 360f) >= 0.75f)
+    }
+
+    @Test
+    fun contourSupport_cercleInscrit_echoueLeGardeFou() {
+        // Cercle inscrit dans le quad : points du contour loin des arêtes → support faible
+        val quad = listOf(Pt(0f, 0f), Pt(300f, 0f), Pt(300f, 200f), Pt(0f, 200f))
+        val cx = 150f; val cy = 100f; val rx = 140f; val ry = 90f
+        val contour = (0 until 72).map {
+            val a = Math.toRadians(it * 5.0)
+            Pt(cx + rx * cos(a).toFloat(), cy + ry * sin(a).toFloat())
+        }
+        val s = DocGeometry.contourSupport(contour, quad, 0.015f * 360f)
+        assertTrue("support=$s devrait être < 0.75", s < 0.75f)
+    }
+}

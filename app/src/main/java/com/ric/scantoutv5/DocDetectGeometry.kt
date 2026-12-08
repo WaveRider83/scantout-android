@@ -339,6 +339,25 @@ object DocGeometry {
     }
 
     /**
+     * Fraction des points du contour situés à ≤ [maxDist] d'une arête du quad.
+     * Une vraie page ≈ 1.0 ; un objet rond ou un L donne une fraction faible (mesuré 0.12–0.37).
+     * Garde-fou anti « quad inventé » (Michel, revue 2026-12-08).
+     */
+    fun contourSupport(contour: List<Pt>, quad: List<Pt>, maxDist: Float): Float {
+        if (contour.isEmpty() || quad.size != 4) return 0f
+        var ok = 0
+        for (p in contour) {
+            var minD = Float.MAX_VALUE
+            for (i in 0 until 4) {
+                val d = distanceToSegment(p, quad[i], quad[(i + 1) % 4])
+                if (d < minD) minD = d
+            }
+            if (minD <= maxDist) ok++
+        }
+        return ok.toFloat() / contour.size
+    }
+
+    /**
      * Inclinaison du trait repliée comme [foldToHorizontal] : un trait HORIZONTAL comme un trait
      * VERTICAL donnent ~0° (même axe de référence), un diagonal donne ~±45°.
      */
