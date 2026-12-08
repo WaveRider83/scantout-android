@@ -27,6 +27,8 @@ object Settings {
     private const val KEY_OPT_BUILT_QUALITY = "opt_built_quality"
     private const val KEY_SECOND_SHUTTER_X = "second_shutter_x"
     private const val KEY_SECOND_SHUTTER_Y = "second_shutter_y"
+    private const val KEY_OPTS_PANEL_X = "options_panel_x"
+    private const val KEY_OPTS_PANEL_Y = "options_panel_y"
     private const val KEY_TAP_FOCUS = "tap_focus"
     private const val KEY_STAB_AUTO = "stab_auto"
     private const val KEY_STAB_SHOTS = "stab_shots"
@@ -214,6 +216,18 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putFloat(KEY_SECOND_SHUTTER_X, x.coerceIn(0f, 1f))
             .putFloat(KEY_SECOND_SHUTTER_Y, y.coerceIn(0f, 1f))
+            .apply()
+
+    /** Position du panneau d'options caméra (fractions 0..1, 1 = bord droit/bas). Défaut : haut à droite. */
+    fun optionsPanelPos(context: Context): Pair<Float, Float> {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return p.getFloat(KEY_OPTS_PANEL_X, 1f) to p.getFloat(KEY_OPTS_PANEL_Y, 0.04f)
+    }
+
+    fun setOptionsPanelPos(context: Context, x: Float, y: Float) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat(KEY_OPTS_PANEL_X, x.coerceIn(0f, 1f))
+            .putFloat(KEY_OPTS_PANEL_Y, y.coerceIn(0f, 1f))
             .apply()
 
     fun setOptQuality(context: Context, value: Int) =
