@@ -1984,14 +1984,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 }
             } else {
                 val smallBtn = Modifier.size(48.dp)
-                IconButton(modifier = smallBtn, onClick = { movePicker = true }) {
-                    Icon(Icons.Default.Folder, modifier = Modifier.size(20.dp), contentDescription = "Actions sur la sélection",
-                        tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(modifier = smallBtn, onClick = { confirmDelete = true }) {
-                    Icon(Icons.Default.Delete, modifier = Modifier.size(20.dp), contentDescription = "Supprimer la sélection",
-                        tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
                 IconButton(modifier = smallBtn, onClick = { selectionMode = false; clearSelection() }) {
                     Icon(Icons.Default.Close, modifier = Modifier.size(20.dp), contentDescription = "Quitter la sélection")
                 }
