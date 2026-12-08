@@ -235,6 +235,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var afState by remember { mutableStateOf(0) } // 0=idle 1=recherche 2=verrouillé 3=échec
     var overlayResetTick by remember { mutableStateOf(0L) }
     var manualAnchored by remember { mutableStateOf(false) }
+    // Quad tenu au doigt (repère vue, 4 pts) : non null pendant un glisser/redimensionnement.
+    var heldQuad by remember { mutableStateOf<List<Pt>?>(null) }
+    var frameToastShown by remember { mutableStateOf(false) }
     var lineAnchored by remember { mutableStateOf(false) }
     var lastTapAt by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
@@ -359,6 +362,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             else -> imageAnalysis.clearAnalyzer()
         }
     }
+    // Quad actuellement affiché, projeté en px vue (null si aucun cadre). Sert au hit-test de saisie.
+    fun currentViewQuad(): List<Pt>? {
+        if (docMode != Settings.DOC_DETECT_OPENCV || rootSize.width <= 0 || rootSize.height <= 0) return null
+        val f = docFrameState.value ?: return null
+        val mapped = DocGeometry.mapToView(f.quad, f.width, f.height, rootSize.width.toFloat(), rootSize.height.toFloat())
+        return if (mapped.size == 4) mapped else null
+    }
+
     LaunchedEffect(docNeedsFrames) {
         // no-op tant que la caméra n'est pas liée (le bind initial lit déjà docNeedsFrames)
         if (!groupPickerOpen) sessionRebind.bind?.invoke(docNeedsFrames)
@@ -824,11 +835,36 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     var last = down.position
                     var prevSpread = 0f
                     var pinching = false
+                    // Saisie tactile du cadre OCV : poignée de coin (redim. homothétique, coin opposé
+                    // ancré) ou glisser à 1 doigt dans le cadre (translation). Pinch reste = zoom caméra.
+                    val grabQuad = currentViewQuad()
+                    val handleR = 44f
+                    var grabMode = 0 // 0 aucun, 1 translation, 2 poignée de coin
+                    var grabCorner = -1
+                    if (grabQuad != null) {
+                        for (i in 0 until 4) {
+                            if ((down.position - Offset(grabQuad[i].x, grabQuad[i].y)).getDistance() <= handleR) {
+                                grabMode = 2; grabCorner = i; break
+                            }
+                        }
+                        if (grabMode == 0 &&
+                            DocGeometry.pointInPolygon(Pt(down.position.x, down.position.y), grabQuad)
+                        ) grabMode = 1
+                    }
+                    val commitHold = {
+                        val q = heldQuad
+                        if (q != null) {
+                            docAnalyzer.requestSetManualQuad(q, rootSize.width.toFloat(), rootSize.height.toFloat())
+                            manualAnchored = true
+                            heldQuad = null
+                        }
+                    }
                     while (true) {
                         val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
                         if (ev.changes.all { it.isConsumed }) break  // un enfant (boutons/vignette…) gère
                         val pressed = ev.changes.filter { it.pressed }
                         if (pressed.isEmpty()) {
+                            commitHold()
                             if (!pinching && totalPan.getDistance() < viewConfiguration.touchSlop &&
                                 System.currentTimeMillis() - downTime < 300) {
                                 val nowTap = System.currentTimeMillis()
@@ -872,6 +908,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             break
                         }
                         if (pressed.size >= 2) {
+                            commitHold() // 2 doigts = zoom caméra : on fige le cadre tenu avant de pincer
                             pinching = true
                             val d = (pressed[0].position - pressed[1].position).getDistance()
                             if (prevSpread > 0f && d > 0f) {
@@ -889,6 +926,26 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             val ch = pressed[0]
                             totalPan += ch.position - last
                             last = ch.position
+                            if (grabMode != 0 && grabQuad != null && totalPan.getDistance() > viewConfiguration.touchSlop) {
+                                if (!frameToastShown) {
+                                    AppToast.post("Cadre ancré — glissez pour repositionner")
+                                    frameToastShown = true
+                                }
+                                heldQuad = if (grabMode == 1) {
+                                    val d = ch.position - down.position
+                                    grabQuad.map { Pt(it.x + d.x, it.y + d.y) }
+                                } else {
+                                    // Poignée : homothétie centrée sur le coin opposé (ancré).
+                                    val opp = grabQuad[(grabCorner + 2) % 4]
+                                    val diag = Offset(grabQuad[grabCorner].x - opp.x, grabQuad[grabCorner].y - opp.y)
+                                    val len2 = diag.getDistanceSquared()
+                                    val s = if (len2 > 1f) {
+                                        (((ch.position.x - opp.x) * diag.x + (ch.position.y - opp.y) * diag.y) / len2)
+                                            .coerceIn(0.15f, 6f)
+                                    } else 1f
+                                    grabQuad.map { Pt(opp.x + (it.x - opp.x) * s, opp.y + (it.y - opp.y) * s) }
+                                }
+                            }
                         }
                     }
                 }
@@ -1007,7 +1064,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
-        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true)
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, heldQuad)
         // Trait ancré : surlignage au-dessus du cadre OCV (ambre), visible même sans quad.
         LineAnchorOverlay(docLineState, niveauLevel)
         DisposableEffect(Unit) {
@@ -1892,7 +1949,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
  * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
  */
 @Composable
-private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false) {
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, heldQuad: List<Pt>? = null) {
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
@@ -1958,7 +2015,8 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             .fillMaxSize()
             .onGloballyPositioned { viewSize.value = it.size }
     ) {
-        if (meta.value == null) {
+        val held = heldQuad
+        if (held == null && meta.value == null) {
             // Recherche de contours : réticule central pointillé (ambre), cible = centre de l'objectif
             val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
             val r = 34.dp.toPx()
@@ -1971,13 +2029,17 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             drawLine(amber, androidx.compose.ui.geometry.Offset(c.x, c.y + r * 0.35f), androidx.compose.ui.geometry.Offset(c.x, c.y + r + 14.dp.toPx()), strokeWidth = 2.dp.toPx())
             return@Canvas
         }
-        val o = out ?: return@Canvas
-        val m = meta.value ?: return@Canvas
+        val o = out
+        val m = meta.value
+        if (held == null && (o == null || m == null)) return@Canvas
         // Le tracker sort déjà des coordonnées ÉCRAN (quad projeté en amont) : aucune projection ici.
-        val mapped = List(4) { androidx.compose.ui.geometry.Offset(o.x[it * 2], o.x[it * 2 + 1]) }
-        val alpha = o.alpha
+        val mapped = held?.map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
+            ?: List(4) { androidx.compose.ui.geometry.Offset(o!!.x[it * 2], o!!.x[it * 2 + 1]) }
+        val alpha = if (held != null) 1f else o!!.alpha
+        val approx = m?.approx ?: false
         val col = when {
-            m.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
+            held != null -> Color(0xFF00E5FF)
+            m!!.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
             m.lockState == com.ric.scantoutv5.DocLockState.SEARCH -> Color(0xFFFFC400) // recherche : ambre
             m.aligned -> Color(0xFF00E676)
             else -> Color(0xFF00E5FF)
@@ -1987,8 +2049,8 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             for (i in 1 until 4) lineTo(mapped[i].x, mapped[i].y)
             close()
         }
-        drawPath(path, color = col.copy(alpha = col.alpha * (if (m.approx) 0.9f else 0.28f)),
-            style = if (m.approx) {
+        drawPath(path, color = col.copy(alpha = col.alpha * (if (approx) 0.9f else 0.28f)),
+            style = if (approx) {
                 androidx.compose.ui.graphics.drawscope.Stroke(
                     width = 2.5.dp.toPx(),
                     pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
@@ -1996,8 +2058,13 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             } else {
                 androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
             })
-        if (m.approx) {
+        if (approx) {
             for (p in mapped) drawCircle(col, radius = 3.dp.toPx(), center = p)
+            for (p in mapped) {
+                drawCircle(Color.White.copy(alpha = 0.92f), radius = 11.dp.toPx(), center = p)
+                drawCircle(Color(0xFF00E5FF), radius = 11.dp.toPx(), center = p,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
+            }
             return@Canvas
         }
         // équerres de cadrage aux 4 coins (halo + trait net)
@@ -2021,6 +2088,13 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                 drawLine(c, p, b, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
             }
             drawCircle(col, radius = 3.5.dp.toPx(), center = p)
+        }
+        // Poignées de manipulation (zone de grab des coins) : pastilles blanches cerclées cyan
+        val handleR = 11.dp.toPx()
+        for (p in mapped) {
+            drawCircle(Color.White.copy(alpha = 0.92f), radius = handleR, center = p)
+            drawCircle(Color(0xFF00E5FF), radius = handleR, center = p,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
         }
     }
 }
