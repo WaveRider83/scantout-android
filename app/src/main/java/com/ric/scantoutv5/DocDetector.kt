@@ -1566,6 +1566,6 @@ class DocAnalyzer(
         /** Bande de recherche autour du trait (fraction de la diagonale), paliers d'élargissement. */
         private val BAND_RATIOS = floatArrayOf(0.05f, 0.10f, 0.20f, 0.40f)
         /** Rayons de la recherche centrée initiale (fraction de la diagonale), paliers successifs. */
-        private val CENTER_RATIOS = floatArrayOf(0.25f, 0.60f)
+        private val CENTER_RATIOS = floatArrayOf(0.18f, 0.35f, 0.60f)  // R5bis : 3 paliers, plus sélectif au départ
     }
 }

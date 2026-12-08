@@ -2072,8 +2072,8 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             return@Canvas
         }
         // équerres de cadrage aux 4 coins (halo + trait net)
-        val arm = 30.dp.toPx()
-        val stroke = 4.5.dp.toPx()
+        val arm = 38.dp.toPx()
+        val stroke = 5.5.dp.toPx()
         val halo = 9.dp.toPx()
         for (i in 0 until 4) {
             val p = mapped[i]
@@ -2092,13 +2092,6 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                 drawLine(c, p, b, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
             }
             drawCircle(col, radius = 3.5.dp.toPx(), center = p)
-        }
-        // Poignées de manipulation (zone de grab des coins) : pastilles blanches cerclées cyan
-        val handleR = 13.dp.toPx()
-        for (p in mapped) {
-            drawCircle(Color.White.copy(alpha = 0.95f), radius = handleR, center = p)
-            drawCircle(Color(0xFF00E5FF), radius = handleR, center = p,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx()))
         }
     }
 }
