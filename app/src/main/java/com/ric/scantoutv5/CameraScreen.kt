@@ -398,6 +398,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // ces étapes ne doivent pas pouvoir faire perdre le classement de la capture.
         run {
             val gid = gidAtTrigger ?: GroupsStore.activeGroupId(context)
+            android.util.Log.d("ScantoutGroup", "capture ${out.name}: gidAtTrigger=$gidAtTrigger store=${GroupsStore.activeGroupId(context)} resolved=$gid (${GroupsStore.list(context).firstOrNull { it.id == gid }?.name ?: "<racine/inconnu>"})")
             if (gid != activeGroupId) activeGroupId = gid
             if (gid == null) {
                 android.util.Log.w("ScantoutCam", "capture ${out.name} : aucun groupe actif -> non classee")
@@ -676,6 +677,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         if (capturing || stabJobRef.get() != null) return
         // Figer le groupe actif MAINTENANT (le déclenchement peut durer plusieurs secondes : attente stab + rafale).
         val gidAtTrigger = GroupsStore.activeGroupId(context)
+        android.util.Log.d("ScantoutGroup", "trigger gid=$gidAtTrigger (${GroupsStore.list(context).firstOrNull { it.id == gidAtTrigger }?.name ?: "<racine/inconnu>"})")
         // Contrôle de cadrage OCV pour la capture en appui maintien : exiger un quad détecté
         if (requireFraming && docMode == Settings.DOC_DETECT_OPENCV) {
             val frame = docFrameState.value
@@ -1243,6 +1245,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     onSelectActive = { id ->
                         activeGroupId = id
                         GroupsStore.setActiveGroupId(context, id)
+                        android.util.Log.d("ScantoutGroup", "select gid=$id name=${GroupsStore.list(context).firstOrNull { it.id == id }?.name ?: "<racine>"} persisted=${GroupsStore.activeGroupId(context)}")
                     },
                     onEdit = { id -> groupMenuOpen = false; editGroupId = id; TorchController.off() },
                     onDeleteRequest = { id -> groupMenuOpen = false; deleteGroupId = id },
