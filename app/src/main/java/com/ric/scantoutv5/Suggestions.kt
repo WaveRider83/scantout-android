@@ -134,4 +134,56 @@ object Suggestions {
         val seen = HashSet<String>()
         return out.filter { seen.add(it.uppercase()) }
     }
+
+    /** Tokens classés par date : pages déjà triées de la plus récente à la plus ancienne ; le token vu dans la page la plus récente passe d'abord. */
+    private fun tokensByDate(context: Context, pageNamesNewestFirst: List<String>): List<String> {
+        val freq = HashMap<String, Int>()
+        val firstSeen = HashMap<String, Int>()
+        pageNamesNewestFirst.forEachIndexed { idx, name ->
+            val text = OcrSelectionStore.loadText(context, name)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+            val seenInPage = HashSet<String>()
+            for (m in snToken.findAll(text)) {
+                val t = m.value.trim('-', '_', '.', '/')
+                if (t.length in 5..20 && t.any { it.isLetter() } && t.any { it.isDigit() }) {
+                    if (seenInPage.add(t)) freq[t] = (freq[t] ?: 0) + 1
+                    if (t !in firstSeen) firstSeen[t] = idx
+                }
+            }
+        }
+        return freq.keys.sortedWith(
+            compareBy<String> { firstSeen[it] ?: Int.MAX_VALUE }   // page la plus récente d'abord
+                .thenByDescending { freq[it] ?: 0 }                  // puis fréquence décroissante
+                .thenBy { it.length }
+        )
+    }
+
+    /**
+     * Suggestions limitées à la BRANCHE du groupe actif : le groupe actif + ses sous-groupes.
+     * Aucune prise en compte de la racine, des groupes frères/parents, ni de l'index global.
+     * Classement par date (pages les plus récentes d'abord), à fréquence égale.
+     */
+    fun rankedForActiveGroup(context: Context, groupId: String): List<String> {
+        val groups = GroupsStore.list(context)
+        val byId = groups.associateBy { it.id }
+        val root = byId[groupId] ?: return emptyList()
+        val branch = listOf(root) + subtreeOf(groups, root.id)
+
+        val out = LinkedHashSet<String>()
+        fun addAll(list: List<String>) { list.forEach { t -> val k = t.trim(); if (k.isNotEmpty()) out.add(k) } }
+
+        // 1. Noms et notes de la branche (groupe actif d'abord, puis descendants)
+        for (g in branch) addAll(groupDirectTokens(g))
+        // 2. OCR des pages de la branche, de la plus récente à la plus ancienne (mtime du fichier)
+        for (g in branch) {
+            val files = g.pages
+                .map { File(CapturesStore.scansDir(context), it) }
+                .filter { it.exists() }
+                .sortedByDescending { it.lastModified() }
+                .map { it.name }
+            addAll(tokensByDate(context, files))
+        }
+
+        val seen = HashSet<String>()
+        return out.filter { seen.add(it.uppercase()) }
+    }
 }

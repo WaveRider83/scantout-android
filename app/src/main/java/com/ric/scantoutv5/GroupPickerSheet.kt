@@ -246,12 +246,7 @@ fun GroupPickerSheet(
     if (showNewSub) {
         val parentName = activeGroupId?.let { byId[it]?.name }
         val suggestions = remember(showNewSub) {
-            val files = activeGroupId?.let { id ->
-                byId[id]?.pages
-                    ?.map { File(CapturesStore.scansDir(ctx), it) }
-                    ?.filter { it.exists() }
-            } ?: emptyList()
-            Suggestions.ranked(ctx, anchor = null, files = files, groupIds = listOfNotNull(activeGroupId))
+            activeGroupId?.let { Suggestions.rankedForActiveGroup(ctx, it) } ?: emptyList()
         }
         SuggestNameDialog(
             title = "Nouveau groupe",
