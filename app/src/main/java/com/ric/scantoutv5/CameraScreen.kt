@@ -274,7 +274,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         DocAnalyzer(
             onFrame = { f -> docFrameState.value = f },
             onLine = { l -> docLineState.value = l },
-            autoClearTraits = { Settings.niveauEnabled(context) }
         )
     }
     val mlKitAnalyzer = remember {
@@ -1040,32 +1039,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 else androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (q - 0.5f) / 0.5f)
             } else if (stabStep != null) Color(0xFF00E676)
             else if (niveauLevel == true) Color(0xFF00E676) else Color(0xCCFFFFFF)
-            // Type « Horizon » : grande ligne d'horizon pivotant autour du centre.
-            // La bande centrale consomme le tap : tap = éteindre le niveau ; tap-focus et pincement épargnés.
+            // Type « Horizon » : grande ligne d'horizon pivotant autour du centre (pas de geste : le niveau ne se désactive plus au doigt, uniquement via le bouton).
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .fillMaxWidth()
                     .height(NIVEAU_TOUCH_H)
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            var tapped = true
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                if (ev.changes.count { it.pressed } > 1) { tapped = false; break }
-                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!ch.pressed) break
-                                if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) { tapped = false; break }
-                            }
-                            if (tapped) {
-                                currentEvent.changes.forEach { it.consume() }
-                                niveauOn = false
-                                Settings.setNiveauEnabled(context, false)
-                                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                        }
-                    }
             ) {
                 androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
@@ -1103,25 +1082,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(NIVEAU_FLAT_BOX)
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            var tapped = true
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                if (ev.changes.count { it.pressed } > 1) { tapped = false; break }
-                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!ch.pressed) break
-                                if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) { tapped = false; break }
-                            }
-                            if (tapped) {
-                                currentEvent.changes.forEach { it.consume() }
-                                niveauOn = false
-                                Settings.setNiveauEnabled(context, false)
-                                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                        }
-                    }
             ) {
                 val locked = niveauLevel == true
                 val bubbleColor = if (locked) Color(0xFF00E676) else Color(0xCCFFFFFF)
@@ -1298,9 +1258,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         Spacer(Modifier.size(8.dp))
         BackgroundWorkBadge()
         Spacer(Modifier.weight(1f))
-        // Toggles haut-droite
-        Row(
-            verticalAlignment = Alignment.CenterVertically
+        // Toggles haut-droite (colonne verticale)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (focusMode == "spot") {
                 IconButton(modifier = Modifier.size(48.dp), onClick = {
