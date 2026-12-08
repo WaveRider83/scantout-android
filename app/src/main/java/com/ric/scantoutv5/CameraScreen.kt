@@ -31,8 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -254,7 +252,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             holdProgress.snapTo(0f)
         }
     }
-    val haptics = LocalHapticFeedback.current
     val executor = remember { Executors.newSingleThreadExecutor() }
     val previewHolder = remember { object { var view: PreviewView? = null } }
 
@@ -559,7 +556,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     if (kotlin.math.abs(target - stabQuality) > 0.05f) stabQuality = target
                     val tier = (target * 4f).toInt().coerceIn(0, 4)
                     if (tier > lastTier && tier >= 2) {
-                        if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        CamHaptics.play(context, CamHaptics.TICK)
                         lastTier = tier
                     } else if (tier < lastTier) lastTier = tier
                 }
@@ -595,7 +592,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 if (stable) AppToast.post("Stable — capture")
                 stabilizing = false
                 stabQuality = 0f
-                if (stable && Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (stable && Settings.hapticsEnabled(context)) CamHaptics.play(context, CamHaptics.LOCK)
                 val f = takePhotoOnce() ?: continue
                 val score = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     CapturesStore.decodeBitmap(f, 512)?.let { BlurDetector.varianceCentered(it) } ?: -1.0
@@ -698,7 +695,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val frame = docFrameState.value
             // Un quad approximé ne vaut pas cadrage : pas de capture « maintien » dessus.
             if (frame?.approx == true) {
-                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                CamHaptics.play(context, CamHaptics.REFUSE)
                 AppToast.post("Cadrage OCV incertain — capture annulée")
                 return
             }
@@ -813,9 +810,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                         // Double tap sur l'objet : encadrement auto (quad LK ancré) ;
                                         // à défaut de contour, l'analyseur tente un ancrage sur trait.
                                         docAnalyzer.requestAutoSelect(down.position.x, down.position.y, rootSize.width.toFloat(), rootSize.height.toFloat())
-                                        if (Settings.hapticsEnabled(context)) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
+                                        CamHaptics.play(context, CamHaptics.TICK)
                                     }
                                     lastTapAt = 0L
                                 } else {
@@ -1011,7 +1006,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         // haptique à l'entrée dans le verrouillage à plat
                         if (ang < FLAT_LOCK_DEG && !flatWasLevel) {
                             flatWasLevel = true
-                            if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            CamHaptics.play(context, CamHaptics.ALIGNED)
                         } else if (ang > FLAT_RELEASE_DEG) {
                             flatWasLevel = false
                         }
@@ -1066,7 +1061,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val crossed = cur == true && prevNiveauLevel == false
             prevNiveauLevel = cur
             if (crossed && niveauOn && Settings.hapticsEnabled(context)) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                CamHaptics.play(context, CamHaptics.ALIGNED)
             }
         }
         if (niveauOn && !horizonTilt.isNaN()) {
@@ -1216,9 +1211,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var prevDocAligned by remember { mutableStateOf(false) }
         LaunchedEffect(docAligned) {
             if (docAligned && !prevDocAligned) {
-                if (Settings.hapticsEnabled(context)) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
+                CamHaptics.play(context, CamHaptics.ALIGNED)
             }
             prevDocAligned = docAligned
         }
@@ -1464,7 +1457,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 if (revt == null) {
                                     fired = true
                                     holdingShutter = true
-                                    if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    CamHaptics.play(context, CamHaptics.LOCK)
                                     stabCapture(requireFraming = true)
                                     holdingShutter = false
                                     continue
@@ -1473,7 +1466,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 val ch = revt.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!ch.pressed) {
                                     if (!fired) {
-                                        if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        CamHaptics.play(context, CamHaptics.TICK)
                                         // Appui simple (sans maintien) : même pipeline que le maintien (stab auto si activée)
                                         stabCapture()
                                     } else {
@@ -1675,7 +1668,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 if (event == null) {
                                     longFired = true
                                     holdingShutter = false
-                                    if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    CamHaptics.play(context, CamHaptics.LOCK)
                                     stabCapture(requireFraming = true)
                                     continue
                                 }
@@ -1683,7 +1676,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 if (!ch.pressed) {
                                     holdingShutter = false
                                     if (!isDrag && !longFired) {
-                                        if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        CamHaptics.play(context, CamHaptics.TICK)
                                         if (!capturing) {
                                             capturing = true
                                             val gidTap = GroupsStore.activeGroupId(context)
