@@ -237,6 +237,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var manualAnchored by remember { mutableStateOf(false) }
     // Quad tenu au doigt (repère vue, 4 pts) : non null pendant un glisser/redimensionnement.
     var heldQuad by remember { mutableStateOf<List<Pt>?>(null) }
+    val uiDensity = androidx.compose.ui.platform.LocalDensity.current.density
+    val drawnQuad = remember { mutableStateOf<List<Pt>?>(null) }
     var frameToastShown by remember { mutableStateOf(false) }
     var lineAnchored by remember { mutableStateOf(false) }
     var lastTapAt by remember { mutableStateOf(0L) }
@@ -837,8 +839,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     var pinching = false
                     // Saisie tactile du cadre OCV : poignée de coin (redim. homothétique, coin opposé
                     // ancré) ou glisser à 1 doigt dans le cadre (translation). Pinch reste = zoom caméra.
-                    val grabQuad = currentViewQuad()
-                    val handleR = 44f
+                    val grabQuad = drawnQuad.value ?: currentViewQuad()
+                    val handleR = 26f * uiDensity
                     var grabMode = 0 // 0 aucun, 1 translation, 2 poignée de coin
                     var grabCorner = -1
                     if (grabQuad != null) {
@@ -1064,7 +1066,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
-        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, heldQuad)
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad)
         // Trait ancré : surlignage au-dessus du cadre OCV (ambre), visible même sans quad.
         LineAnchorOverlay(docLineState, niveauLevel)
         DisposableEffect(Unit) {
@@ -1949,7 +1951,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
  * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
  */
 @Composable
-private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, heldQuad: List<Pt>? = null) {
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null) {
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
@@ -2015,8 +2017,9 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             .fillMaxSize()
             .onGloballyPositioned { viewSize.value = it.size }
     ) {
-        val held = heldQuad
+        val held = heldQuadState?.value
         if (held == null && meta.value == null) {
+            drawnQuad?.value = null
             // Recherche de contours : réticule central pointillé (ambre), cible = centre de l'objectif
             val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
             val r = 34.dp.toPx()
@@ -2031,10 +2034,11 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         }
         val o = out
         val m = meta.value
-        if (held == null && (o == null || m == null)) return@Canvas
+        if (held == null && (o == null || m == null)) { drawnQuad?.value = null; return@Canvas }
         // Le tracker sort déjà des coordonnées ÉCRAN (quad projeté en amont) : aucune projection ici.
         val mapped = held?.map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
             ?: List(4) { androidx.compose.ui.geometry.Offset(o!!.x[it * 2], o!!.x[it * 2 + 1]) }
+        drawnQuad?.value = List(4) { Pt(mapped[it].x, mapped[it].y) }
         val alpha = if (held != null) 1f else o!!.alpha
         val approx = m?.approx ?: false
         val col = when {
@@ -2090,11 +2094,11 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             drawCircle(col, radius = 3.5.dp.toPx(), center = p)
         }
         // Poignées de manipulation (zone de grab des coins) : pastilles blanches cerclées cyan
-        val handleR = 11.dp.toPx()
+        val handleR = 13.dp.toPx()
         for (p in mapped) {
-            drawCircle(Color.White.copy(alpha = 0.92f), radius = handleR, center = p)
+            drawCircle(Color.White.copy(alpha = 0.95f), radius = handleR, center = p)
             drawCircle(Color(0xFF00E5FF), radius = handleR, center = p,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx()))
         }
     }
 }
