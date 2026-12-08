@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Liste plate et défilante de TOUS les groupes (parcours profondeur d'abord, indentée par niveau).
- * - Mode normal (pickTarget == null) : tap = activer le groupe pour la caméra (pas de désélection possible).
+ * - Mode normal (pickTarget == null) : tap = activer le groupe pour la caméra IMMÉDIATEMENT et fermer (pas d'étape « Valider », sinon la sélection est perdue si on ferme le dialogue).
  * - Mode destination (pickTarget != null) : tap = choisir cette destination ; la racine est une destination valide.
  */
 @Composable
@@ -252,7 +252,7 @@ fun GroupExplorerDialog(
                                     .weight(1f)
                                     .clickable {
                                         if (pickTarget != null) pickTarget(g.id)
-                                        else pendingId = g.id
+                                        else { pendingId = g.id; onSelectActive(g.id); onDismiss() }
                                     }
                                     .padding(start = (depth * 12).dp + 2.dp, top = 0.dp, bottom = 0.dp, end = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -286,7 +286,7 @@ fun GroupExplorerDialog(
                                     Icon(Icons.Default.Check, contentDescription = "Déplacer ici", tint = MaterialTheme.colorScheme.primary)
                                 }
                             } else {
-                                IconButton(onClick = { pendingId = g.id }, modifier = Modifier.size(48.dp)) {
+                                IconButton(onClick = { pendingId = g.id; onSelectActive(g.id); onDismiss() }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Check, contentDescription = "Choisir ce groupe", tint = if (pendingId == g.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(onClick = { onNewSubgroup(g.id) }, modifier = Modifier.size(48.dp)) {
@@ -305,10 +305,7 @@ fun GroupExplorerDialog(
             if (pickTarget != null) {
                 TextButton(onClick = onDismiss) { Text("Fermer") }
             } else {
-                Row {
-                    TextButton(onClick = onDismiss) { Text("Annuler") }
-                    TextButton(onClick = { onSelectActive(pendingId); onDismiss() }) { Text("Valider", fontWeight = FontWeight.Bold) }
-                }
+                TextButton(onClick = onDismiss) { Text("Fermer") }
             }
         }
     )
