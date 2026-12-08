@@ -65,7 +65,7 @@ data class LineAnchorFrame(
  *
  * Chemin OFF : [enabled] = false ⇒ la frame est fermée immédiatement, aucun Mat alloué, aucun
  * appel OpenCV (coût = un booléen par frame). Les Mats sont réutilisés d'une frame à l'autre.
- * Le résultat est publié sur le thread principal (5 fps max).
+ * Le résultat est publié sur le thread principal (cadence mesurée par [DocLatency]).
  */
 class DocAnalyzer(
     private val onFrame: (DocFrame?) -> Unit,
@@ -1407,8 +1407,13 @@ class DocAnalyzer(
 
     companion object {
         private const val TAG = "ScantoutDoc"
-        /** ~20 fps : retour quasi immédiat ; fallback seuillage adaptatif pour documents peu contrastés. */
-        private const val MIN_INTERVAL_MS = 50L
+        /**
+         * Intervalle minimal entre deux analyses. 30 ms laisse passer ~30 fps (flux CameraX) tout
+         * en gardant une marge si le thread d'analyse est occupé : le backpressure
+         * STRATEGY_KEEP_ONLY_LATEST de l'ImageAnalysis jette les images en retard (jamais de file).
+         * Historique : 50 ms sur un flux 30 fps = une image sur deux jetée = 15 fps mesurés.
+         */
+        private const val MIN_INTERVAL_MS = 30L
         /** Mémoire courte du dernier quad valide (anti-clignotement sur frame ratée). */
         private const val HOLD_MS = 800L
         private const val LOG_INTERVAL_MS = 1_000L
