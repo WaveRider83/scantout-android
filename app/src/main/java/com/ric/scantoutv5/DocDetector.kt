@@ -117,6 +117,10 @@ class DocAnalyzer(
     private var framedAt = 0L
     private var lockedAt = 0L
     private var lockFailures = 0
+    /** Horodatage de la 1re frame valide de la série courante (mesure d'acquisition du verrou). */
+    private var seenSinceAt = 0L
+    /** Nombre de paliers de recherche consommés par la dernière acquisition initiale (mesure R5). */
+    private var acquireSteps = 0
     /** Candidats de la dernière frame, en repère capteur ET en repère écran (hit-test du tap). */
     private var lastCands: List<Pair<List<Pt>, List<Pt>>> = emptyList()
     /** Quad approximé de la dernière frame (contour ouvert), null quand un quad fermé est trouvé. */
@@ -701,9 +705,11 @@ class DocAnalyzer(
                 centerStep++
                 return null
             }
+            acquireSteps = centerStep + 1
             centerStep = 0
             return near.maxByOrNull { it.second }!!.first
         }
+        acquireSteps = CENTER_RATIOS.size + 1
         return cands.maxByOrNull { it.second }!!.first
     }
 
@@ -943,6 +949,9 @@ class DocAnalyzer(
      */
     private fun stepLock(valid: Boolean, now: Long) {
         if (valid) {
+            // Début d'une acquisition : 1re frame valide depuis RECHERCHE (les trous de détection
+            // en cours de séquence ne remettent pas le chrono à zéro).
+            if (lockState == DocLockState.SEARCH && seenStreak == 0) seenSinceAt = now
             seenStreak++
             lockFailures = 0
             when (lockState) {
@@ -953,6 +962,15 @@ class DocAnalyzer(
                 DocLockState.FRAMED -> if (now - framedAt >= LOCK_MS) {
                     lockState = DocLockState.LOCKED
                     lockedAt = now
+                    // Mesure R4/R5 : délai réel d'acquisition, du 1er quad vu au verrou.
+                    Log.d(
+                        TAG,
+                        String.format(
+                            Locale.US,
+                            "lock acquisition=%d ms (frame=%d, framed=%d) paliers=%d",
+                            now - seenSinceAt, seenStreak, now - framedAt, acquireSteps
+                        )
+                    )
                 }
                 DocLockState.LOCKED -> Unit
             }
@@ -972,6 +990,7 @@ class DocAnalyzer(
         lockFailures = 0
         framedAt = 0L
         lockedAt = 0L
+        seenSinceAt = 0L
         lastQuad = null
         lastQuadAt = 0L
         centerStep = 0
