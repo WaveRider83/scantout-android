@@ -146,6 +146,7 @@ class DocAnalyzer(
     // --- Coins manuels (double tap) : l'utilisateur pose 4 coins, suivi Lucas-Kanade ---
     @Volatile private var pendingAutoSelect: FloatArray? = null  // viewX, viewY, viewW, viewH
     @Volatile private var pendingManualClear = false
+    @Volatile private var pendingSetManualQuad: FloatArray? = null  // 8 coords vue + viewW, viewH
     private var manualReanchorTick = 0L
     private val MANUAL_REANCHOR_EVERY = 20L
     private val MANUAL_REANCHOR_BLEND = 0.6f
@@ -215,6 +216,15 @@ class DocAnalyzer(
     /** Efface les coins manuels et repasse en détection automatique. */
     fun requestManualClear() {
         pendingManualClear = true
+    }
+
+    /** Pose directe d'un quad manuel (repère vue) : glisser/redimensionner tactile du cadre. */
+    fun requestSetManualQuad(viewQuad: List<Pt>, viewW: Float, viewH: Float) {
+        if (viewQuad.size != 4) return
+        pendingSetManualQuad = floatArrayOf(
+            viewQuad[0].x, viewQuad[0].y, viewQuad[1].x, viewQuad[1].y,
+            viewQuad[2].x, viewQuad[2].y, viewQuad[3].x, viewQuad[3].y, viewW, viewH
+        )
     }
 
     /** Détache le trait ancré (double tap sur le trait) : retour à la détection auto. */
@@ -1226,6 +1236,28 @@ class DocAnalyzer(
             manualPrev?.release(); manualPrev = null
             lastEmitted = null
             post(null)
+        }
+        // Quad posé au doigt (glisser / poignées de coin) : vue → redressé → capteur brut.
+        pendingSetManualQuad?.let { req ->
+            pendingSetManualQuad = null
+            val uprightW = if (rot == 90 || rot == 270) srcH else srcW
+            val uprightH = if (rot == 90 || rot == 270) srcW else srcH
+            val vw = req[8]; val vh = req[9]
+            val raw = ArrayList<Pt>(4)
+            var ok = true
+            for (i in 0 until 4) {
+                val up = DocGeometry.unmapFromView(Pt(req[i * 2], req[i * 2 + 1]), uprightW, uprightH, vw, vh)
+                if (up == null) { ok = false; break }
+                raw.add(DocGeometry.unrotateToRaw(up, rot, srcW, srcH))
+            }
+            if (ok) {
+                manualPts.clear()
+                manualPts.addAll(raw)
+                manualLost = IntArray(4); manualLockedAt = SystemClock.elapsedRealtime()
+                manualPrev?.release(); manualPrev = null
+                clearLineAnchors()
+                lastEmitted = null
+            }
         }
         if (manualPts.isEmpty()) return false
 
