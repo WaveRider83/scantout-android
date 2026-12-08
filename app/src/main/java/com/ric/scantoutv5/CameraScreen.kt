@@ -114,6 +114,8 @@ private val NIVEAU_FLAT_BOX = 210.dp
 private const val NIVEAU_HORIZON_OVERSCAN = 60f
 private const val FLAT_LOCK_DEG = 2.0f
 private const val FLAT_RELEASE_DEG = 3.5f
+/** Netteté (variance Laplacienne OCV) au-delà de laquelle on ne relance pas d'AF — à calibrer sur device si besoin. */
+private const val AF_SHARP_SKIP = 100f
 
 @Composable
 fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
@@ -161,6 +163,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var camera by remember { mutableStateOf<Camera?>(null) }
     var zoomRatio by remember { mutableStateOf(1f) }
     val lastAfAt = remember { mutableLongStateOf(0L) }
+    /** Timestamp du dernier focus MANUEL (tap). Un focus manuel verrouille la distance : pas d'AF auto ensuite. */
+    val manualFocusAt = remember { mutableLongStateOf(0L) }
 
     var flashStep by remember { mutableStateOf(Settings.flashStep(context)) } // 0=off 1=on 2=auto 3=torche
     var menuOpen by remember { mutableStateOf(false) }
@@ -386,11 +390,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
 
     // Post-traitement commun (capture simple et rafale) : recadrage, compression, analyse, groupe, historique.
-    fun processCaptured(out: File) {
+    // [gidAtTrigger] = groupe actif au moment du déclenchement (figé par l'appelant) ; null = relecture fraîche.
+    fun processCaptured(out: File, gidAtTrigger: String? = null) {
         // Assignation au groupe actif AVANT tout traitement lourd (recadrage, compression, OCR) :
         // ces étapes ne doivent pas pouvoir faire perdre le classement de la capture.
         run {
-            val gid = GroupsStore.activeGroupId(context)
+            val gid = gidAtTrigger ?: GroupsStore.activeGroupId(context)
             if (gid != activeGroupId) activeGroupId = gid
             if (gid == null) {
                 android.util.Log.w("ScantoutCam", "capture ${out.name} : aucun groupe actif -> non classee")
@@ -438,9 +443,21 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
     // Prise de vue unique asynchrone (pour la rafale).
     var lastCaptureError: String? = null
-    /** AF avant déclenchement : verrouille sur le centre du quad OCV (ou le centre du viseur) et ATTEND le résultat. */
+    /**
+     * AF avant déclenchement : verrouille sur le centre du quad OCV (ou le centre du viseur) et ATTEND le résultat.
+     * Saute l'AF si l'image est déjà nette (variance Laplacienne OCV ≥ [AF_SHARP_SKIP]) ou si un focus manuel a été fait.
+     */
     suspend fun focusBeforeCapture() {
         if (System.currentTimeMillis() - lastAfAt.longValue < 2000L) return // AF déjà frais (< 2 s)
+        if (manualFocusAt.longValue > 0L) {
+            android.util.Log.d("ScantoutCam", "focusBeforeCapture: AF sauté (focus manuel actif)")
+            return
+        }
+        val sharpNow = docFrameState.value?.sharpness ?: Float.NaN
+        if (!sharpNow.isNaN() && sharpNow >= AF_SHARP_SKIP) {
+            android.util.Log.d("ScantoutCam", "focusBeforeCapture: AF sauté (image nette, sharpness=$sharpNow)")
+            return
+        }
         val cam = camera ?: return
         val view = previewHolder.view ?: return
         val w = view.width.coerceAtLeast(1)
@@ -529,7 +546,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
 
     // Auto stab : N clichés (réglage 1-2, 1 par défaut), le meilleur par netteté, départage OCR des 2 meilleurs
-    suspend fun captureBestOfStable() {
+    suspend fun captureBestOfStable(gidAtTrigger: String? = null) {
         if (capturing) return
         capturing = true
         try {
@@ -559,9 +576,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 AppToast.post("Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""))
                 return
             }
-            // Assigne TOUS les clichés au groupe actif dès leur prise (retrait des perdants plus bas) :
-            // sinon les rafales restent "à la racine" pendant l'analyse OCR (jusqu'à ~1 min).
-            val burstGid = GroupsStore.activeGroupId(context)
+            // Assigne TOUS les clichés au groupe actif FIGÉ AU DÉCLENCHEMENT (pas celui du moment du traitement) :
+            // sinon une rafale déclenchée dans le groupe A atterrit dans le groupe devenu actif pendant l'attente stab.
+            val burstGid = gidAtTrigger ?: GroupsStore.activeGroupId(context)
             if (burstGid != null) shots.forEach { GroupsStore.addPage(context, burstGid, it.name) }
             var scored = shots.zip(scores)
             var best = scored.maxByOrNull { it.second }!!.first
@@ -582,16 +599,17 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 f.delete()
                 if (burstGid != null) GroupsStore.removePage(context, burstGid, f.name)
             }
-            processCaptured(best)
+            processCaptured(best, burstGid)
         } finally {
             stabStep = null
             capturing = false
         }
     }
 
-    fun focusAtPoint(pos: Offset) {
+    fun focusAtPoint(pos: Offset, manual: Boolean = true) {
         val cam = camera ?: return
         val view = previewHolder.view ?: return
+        if (manual) manualFocusAt.longValue = System.currentTimeMillis()
         val point = view.meteringPointFactory.createPoint(pos.x, pos.y)
         // Verrouillage AF sans auto-annulation : la capture n'a pas à relancer l'AF si l'image est déjà nette.
         // Un nouveau tap ailleurs pose un nouveau verrou.
@@ -625,6 +643,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     fun triggerMainCapture() {
         if (capturing) return
         capturing = true
+        val gidAtTrigger = GroupsStore.activeGroupId(context)
         autoScope.launch {
             focusBeforeCapture()
         (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
@@ -636,7 +655,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             executor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    processCaptured(out)
+                    processCaptured(out, gidAtTrigger)
                     capturing = false
                 }
                 override fun onError(exc: ImageCaptureException) {
@@ -653,6 +672,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Auto stab : attente fenêtre stable (gyro), puis N clichés, meilleur gardé
     fun stabCapture(requireFraming: Boolean = false) {
         if (capturing || stabJobRef.get() != null) return
+        // Figer le groupe actif MAINTENANT (le déclenchement peut durer plusieurs secondes : attente stab + rafale).
+        val gidAtTrigger = GroupsStore.activeGroupId(context)
         // Contrôle de cadrage OCV pour la capture en appui maintien : exiger un quad détecté
         if (requireFraming && docMode == Settings.DOC_DETECT_OPENCV) {
             val frame = docFrameState.value
@@ -670,7 +691,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 try {
                     focusBeforeCapture()
                     val f = takePhotoOnce()
-                    if (f != null) processCaptured(f) else AppToast.post("Échec capture")
+                    if (f != null) processCaptured(f, gidAtTrigger) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
             }
             stabJobRef.set(job)
@@ -682,7 +703,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 try {
                     focusBeforeCapture()
                     val shot = takePhotoOnce()
-                    if (shot != null) processCaptured(shot) else AppToast.post("Échec capture")
+                    if (shot != null) processCaptured(shot, gidAtTrigger) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
             }
             stabJobRef.set(job)
@@ -698,7 +719,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 stabilizing = false
                 stabQuality = 0f
                 if (stable && Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                captureBestOfStable()
+                captureBestOfStable(gidAtTrigger)
             } finally {
                 stabilizing = false
                 stabQuality = 0f
@@ -1214,11 +1235,18 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 if (frame != null && rootSize.width > 0 && rootSize.height > 0) {
                     val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, rootSize.width.toFloat(), rootSize.height.toFloat())
                     if (mapped.size == 4) {
-                        val cx = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
-                        val cy = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
-                        android.util.Log.d("ScantoutDoc", "auto-af (approx=${frame.approx}, sharpness=${frame.sharpness})")
-                        focusAtPoint(Offset(cx, cy))
-                        AppToast.post("Mise au point sur le document…")
+                        val sharp = frame.sharpness
+                        if (manualFocusAt.longValue > 0L) {
+                            android.util.Log.d("ScantoutDoc", "auto-af sauté : focus manuel actif")
+                        } else if (!sharp.isNaN() && sharp >= AF_SHARP_SKIP) {
+                            android.util.Log.d("ScantoutDoc", "auto-af sauté : image nette (sharpness=$sharp)")
+                        } else {
+                            val cx = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
+                            val cy = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
+                            android.util.Log.d("ScantoutDoc", "auto-af (approx=${frame.approx}, sharpness=${frame.sharpness})")
+                            focusAtPoint(Offset(cx, cy), manual = false)
+                            AppToast.post("Mise au point sur le document…")
+                        }
                     }
                 }
             }
@@ -1629,6 +1657,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                         if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         if (!capturing) {
                                             capturing = true
+                                            val gidTap = GroupsStore.activeGroupId(context)
                                             (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
                                                 imageCapture.targetRotation = it
                                             }
@@ -1638,7 +1667,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                                 executor,
                                                 object : ImageCapture.OnImageSavedCallback {
                                                     override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                                                        processCaptured(out)
+                                                        processCaptured(out, gidTap)
                                                         capturing = false
                                                     }
                                                     override fun onError(exc: ImageCaptureException) {
