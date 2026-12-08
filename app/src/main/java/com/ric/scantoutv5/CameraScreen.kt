@@ -256,6 +256,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
     }
     val executor = remember { Executors.newSingleThreadExecutor() }
+    // S1 : actions du tap simple différées hors fenêtre double tap (annulées par un 2e tap).
+    val tapScope = rememberCoroutineScope()
+    val pendingTap = remember { object { var job: kotlinx.coroutines.Job? = null } }
     val previewHolder = remember { object { var view: PreviewView? = null } }
 
     // --- Détection document : 0 = OFF, 1 = OpenCV, 2 = ML Kit (comparatif).
@@ -799,6 +802,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 val isDoubleTap = nowTap - lastTapAt < DOUBLE_TAP_MS &&
                                     (down.position - lastTapPos).getDistance() < DOUBLE_TAP_SLOP_PX
                                 if (isDoubleTap) {
+                                    // 2e tap : le tap simple du 1er tap ne doit pas partir.
+                                    pendingTap.job?.cancel()
                                     // Double tap : poser un coin (4 taps = contour ancré) ; 5e tap = effacer
                                     if (docMode != Settings.DOC_DETECT_OPENCV) {
                                         docMode = Settings.DOC_DETECT_OPENCV
@@ -817,11 +822,18 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     }
                                     lastTapAt = 0L
                                 } else {
-                                    if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
-                                    // Verrou de cible OCV : indépendant du réglage AF (le tap garde les deux rôles).
-                                    if (!manualAnchored && docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
+                                    // S1 — un geste = une intention : le tap simple (AF + verrou OCV) ne
+                                    // part qu'à l'expiration de la fenêtre double tap. Avant, chaque
+                                    // double tap déclenchait AF + verrou/déverrou avant l'ancrage.
                                     lastTapAt = nowTap
                                     lastTapPos = down.position
+                                    pendingTap.job?.cancel()
+                                    pendingTap.job = tapScope.launch {
+                                        kotlinx.coroutines.delay(DOUBLE_TAP_MS)
+                                        if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
+                                        // Verrou de cible OCV : indépendant du réglage AF (le tap garde les deux rôles).
+                                        if (!manualAnchored && docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
+                                    }
                                 }
                             }
                             break
