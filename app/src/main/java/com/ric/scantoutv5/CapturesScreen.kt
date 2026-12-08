@@ -1177,6 +1177,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var groups by remember { mutableStateOf(GroupsStore.list(context)) }
     var activeGroupId by remember { mutableStateOf(GroupsStore.activeGroupId(context)) }
     fun markGroupActive(id: String) {
+        android.util.Log.d("ScantoutGroup", "history markGroupActive id=$id (name=${groups.firstOrNull { it.id == id }?.name ?: "?"})")
         GroupsStore.setActiveGroupId(context, id)
         activeGroupId = id
         GroupsStore.list(context).firstOrNull { it.id == id }?.let { toast(context, "« ${it.name} » = groupe actif caméra") }
