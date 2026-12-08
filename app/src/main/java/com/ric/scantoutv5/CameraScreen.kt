@@ -285,6 +285,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
     val docExecutor = remember { Executors.newSingleThreadExecutor { r -> Thread(r, "doc-detect") } }
     val sessionRebind = remember { object { var bind: ((Boolean) -> Unit)? = null } }
+    val cameraProviderHolder = remember { object { var provider: ProcessCameraProvider? = null } }
     val imageAnalysis = remember {
         ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -336,7 +337,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
     LaunchedEffect(docNeedsFrames) {
         // no-op tant que la caméra n'est pas liée (le bind initial lit déjà docNeedsFrames)
-        sessionRebind.bind?.invoke(docNeedsFrames)
+        if (!groupPickerOpen) sessionRebind.bind?.invoke(docNeedsFrames)
+    }
+
+    // Feuille groupe ouverte → caméra coupée (unbind) ; fermée → re-bind
+    LaunchedEffect(groupPickerOpen) {
+        if (groupPickerOpen) {
+            try { cameraProviderHolder.provider?.unbindAll() } catch (_: Exception) {}
+        } else if (cameraProviderHolder.provider != null) {
+            sessionRebind.bind?.invoke(docNeedsFrames)
+        }
     }
     // Réglage « formes rondes » : appliqué à chaud, sans re-binder le flux.
     // Sensibilité contours : appliquée à chaud.
@@ -810,6 +820,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 val future = ProcessCameraProvider.getInstance(ctx)
                 future.addListener({
                     val provider = future.get()
+                    cameraProviderHolder.provider = provider
                     val previewBuilder = Preview.Builder()
                         .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
                     val preview = previewBuilder.build().also {
@@ -1728,7 +1739,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 groupPickerOpen = false
             },
             onManage = { groupPickerOpen = false; onOpenCaptures(null) },
-            onDismiss = { groupPickerOpen = false }
+            onDismiss = { groupPickerOpen = false },
+            onGroupsChanged = { groups = GroupsStore.list(context) }
         )
     }
 
