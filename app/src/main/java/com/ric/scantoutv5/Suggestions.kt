@@ -158,30 +158,38 @@ object Suggestions {
     }
 
     /**
-     * Suggestions limitées à la BRANCHE du groupe actif : le groupe actif + ses sous-groupes.
-     * Aucune prise en compte de la racine, des groupes frères/parents, ni de l'index global.
-     * Classement par date (pages les plus récentes d'abord), à fréquence égale.
+     * Suggestions limitées à la CHAÎNE du groupe actif : ses ancêtres jusqu'au parent en position
+     * racine incluse, le groupe actif lui-même, et ses sous-groupes. Aucune prise en compte des
+     * captures hors groupe, des groupes hors branche, ni de l'index global.
+     * Classement par date (pages les plus récentes d'abord), fréquence à date égale.
      */
     fun rankedForActiveGroup(context: Context, groupId: String): List<String> {
         val groups = GroupsStore.list(context)
         val byId = groups.associateBy { it.id }
-        val root = byId[groupId] ?: return emptyList()
-        val branch = listOf(root) + subtreeOf(groups, root.id)
+        val active = byId[groupId] ?: return emptyList()
+
+        // Chaîne d'ancêtres : du parent en position racine jusqu'au parent direct de l'actif
+        val chain = ArrayDeque<CaptureGroup>()
+        var cur: CaptureGroup? = active.parentId?.let { byId[it] }
+        var guard = 0
+        while (cur != null && guard++ < 64) {
+            chain.addFirst(cur)
+            cur = cur.parentId?.let { byId[it] }
+        }
+        val branch = chain.toList() + listOf(active) + subtreeOf(groups, active.id)
 
         val out = LinkedHashSet<String>()
         fun addAll(list: List<String>) { list.forEach { t -> val k = t.trim(); if (k.isNotEmpty()) out.add(k) } }
 
-        // 1. Noms et notes de la branche (groupe actif d'abord, puis descendants)
-        for (g in branch) addAll(groupDirectTokens(g))
-        // 2. OCR des pages de la branche, de la plus récente à la plus ancienne (mtime du fichier)
-        for (g in branch) {
-            val files = g.pages
-                .map { File(CapturesStore.scansDir(context), it) }
-                .filter { it.exists() }
-                .sortedByDescending { it.lastModified() }
-                .map { it.name }
-            addAll(tokensByDate(context, files))
-        }
+        // 1. Noms et notes de la branche : l'actif d'abord, puis ses sous-groupes, puis les ancêtres (du plus proche au plus haut)
+        addAll(groupDirectTokens(active))
+        for (g in subtreeOf(groups, active.id)) addAll(groupDirectTokens(g))
+        for (g in chain.toList().asReversed()) addAll(groupDirectTokens(g))
+        // 2. OCR des pages de toute la chaîne + branche, de la plus récente à la plus ancienne (mtime du fichier)
+        val allPages = branch.flatMap { g ->
+            g.pages.map { File(CapturesStore.scansDir(context), it) }
+        }.filter { it.exists() }
+        addAll(tokensByDate(context, allPages.sortedByDescending { it.lastModified() }.map { it.name }))
 
         val seen = HashSet<String>()
         return out.filter { seen.add(it.uppercase()) }
