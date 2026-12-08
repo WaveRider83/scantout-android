@@ -1869,26 +1869,36 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     // Mémorise les dernières métadonnées d'image connues (dimensions, couleur) pour le fondu de sortie
     val meta = remember { androidx.compose.runtime.mutableStateOf<DocFrame?>(null) }
     if (frame != null) meta.value = frame
-    // Détection -> tracker (coordonnées image, indépendantes de la taille de la vue)
-    LaunchedEffect(frame) {
-        val f = frame
-        if (f == null) {
-            tracker.onFrame(null, System.nanoTime())
-        } else {
-            val arr = FloatArray(8) { i ->
-                val pt = f.quad[i / 2]
-                if (i % 2 == 0) pt.x else pt.y
-            }
-            tracker.onFrame(arr, System.nanoTime())
-        }
-    }
+    // Détection -> tracker, drainée dans la boucle de rendu ci-dessous (plus de LaunchedEffect
+    // par frame : une coroutine de moins par image, et un seul point d'entrée main thread).
+    val fedPostNs = remember { longArrayOf(-1L) }
     // Double tap → reset du lissage (recâblage immédiat sur la détection fraîche)
     LaunchedEffect(resetTick) { if (resetTick != 0L) tracker.reset() }
     // Boucle de rendu : interpolation temporelle à chaque vsync (60/120 Hz)
     var out by remember { mutableStateOf<OverlayTracker.Out?>(null) }
+    val lastDrawnPostNs = remember { longArrayOf(0L) }
     LaunchedEffect(Unit) {
         while (true) {
             androidx.compose.runtime.withFrameNanos {
+                // Latence publication → premier dessin (M1/M6) : une mesure par nouvelle frame.
+                val pub = meta.value
+                if (pub != null && pub.postNs != 0L && pub.postNs != lastDrawnPostNs[0]) {
+                    lastDrawnPostNs[0] = pub.postNs
+                    DocLatency.add(DocLatency.K.DRAW, pub.postNs, android.os.SystemClock.elapsedRealtimeNanos())
+                }
+                // Détection → tracker, une fois par nouvelle publication (drain dans la boucle).
+                val key = pub?.postNs ?: -1L
+                if (key != fedPostNs[0]) {
+                    fedPostNs[0] = key
+                    if (pub == null) tracker.onFrame(null, System.nanoTime())
+                    else tracker.onFrame(
+                        FloatArray(8) { i ->
+                            val pt = pub.quad[i / 2]
+                            if (i % 2 == 0) pt.x else pt.y
+                        },
+                        System.nanoTime()
+                    )
+                }
                 // Aimantation renforcée : tel droit + objet centré dans le viseur → accroche franche.
                 val f = meta.value
                 tracker.boost = levelLocked && f != null && run {

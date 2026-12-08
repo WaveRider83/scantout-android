@@ -40,6 +40,8 @@ data class DocFrame(
     val approx: Boolean = false,
     /** true si ce quad est issu d'un ancrage manuel (double tap), pas de la détection auto. */
     val manual: Boolean = false,
+    /** Horodatage `elapsedRealtimeNanos` de la publication vers l'UI (mesure latence main→draw). */
+    val postNs: Long = 0L,
 )
 
 /** Machine d'état du verrou de cible : recherche libre, puis cadre, puis cible tenue. */
@@ -217,6 +219,7 @@ class DocAnalyzer(
     }
 
     override fun analyze(image: ImageProxy) {
+        var t0 = 0L
         try {
             if (!enabled || closed) return
             val now = SystemClock.elapsedRealtime()
@@ -224,7 +227,8 @@ class DocAnalyzer(
             lastAttemptAt = now
             if (!ensureOpenCv()) return
 
-            val t0 = SystemClock.elapsedRealtimeNanos()
+            t0 = SystemClock.elapsedRealtimeNanos()
+            DocLatency.add(DocLatency.K.IMG, image.imageInfo.timestamp, t0)
             val src = toGray(image) ?: return
             val rotationDeg = image.imageInfo.rotationDegrees
             val srcW = src.cols()
@@ -494,6 +498,11 @@ class DocAnalyzer(
             Log.w(TAG, "analyse document interrompue : ${t.message}", t)
         } finally {
             image.close()
+            if (t0 != 0L) {
+                DocLatency.add(DocLatency.K.COST, t0, SystemClock.elapsedRealtimeNanos())
+                DocLatency.frameAnalyzed()
+                DocLatency.maybeLog()
+            }
         }
     }
 
@@ -1359,8 +1368,27 @@ class DocAnalyzer(
         return openCvState == 1
     }
 
+    private val pendingFrame = java.util.concurrent.atomic.AtomicReference<DocFrame?>(null)
+    private val publishQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val publishRunnable = Runnable {
+        publishQueued.set(false)
+        val f = pendingFrame.getAndSet(null)
+        val at = SystemClock.elapsedRealtimeNanos()
+        if (!closed) {
+            if (f != null && f.postNs != 0L) DocLatency.add(DocLatency.K.MAIN, f.postNs, at)
+            onFrame(f)
+        }
+    }
+
+    /**
+     * Publication coalescée : si le thread principal n'a pas encore drainé la frame précédente,
+     * on remplace la valeur en attente au lieu d'empiler un Runnable (le dernier arrivé gagne,
+     * aucune frame périmée n'est dessinée).
+     */
     private fun post(frame: DocFrame?) {
-        main.post { if (!closed) onFrame(frame) }
+        val at = SystemClock.elapsedRealtimeNanos()
+        pendingFrame.set(frame?.copy(postNs = at))
+        if (publishQueued.compareAndSet(false, true)) main.post(publishRunnable)
     }
 
     override fun close() {
