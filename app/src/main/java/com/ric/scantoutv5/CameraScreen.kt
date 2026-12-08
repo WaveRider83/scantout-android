@@ -273,7 +273,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val docAnalyzer = remember {
         DocAnalyzer(
             onFrame = { f -> docFrameState.value = f },
-            onLine = { l -> docLineState.value = l }
+            onLine = { l -> docLineState.value = l },
+            autoClearTraits = { Settings.niveauEnabled(context) }
         )
     }
     val mlKitAnalyzer = remember {
