@@ -13,16 +13,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material.icons.filled.Check
@@ -35,6 +34,7 @@ import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,9 +46,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalContext
+import java.io.File
 
 /**
  * Sélecteur de groupe (feuille basse) : arbre dépliable, replié par défaut,
@@ -67,11 +67,12 @@ fun GroupPickerSheet(
     onPickNewFolder: ((String?) -> Unit)? = null,
     selectionCount: Int = 0,
     onGroupsChanged: (() -> Unit)? = null,
+    showManage: Boolean = true,
 ) {
     val pickMode = pickTarget != null
     val ctx = LocalContext.current
     var showNewSub by remember { mutableStateOf(false) }
-    var newSubName by remember { mutableStateOf("") }
+    var createAtRoot by remember { mutableStateOf(false) }
     val byId = remember(groups) { groups.associateBy { it.id } }
     val byParent = remember(groups) { groups.groupBy { it.parentId } }
 
@@ -100,6 +101,13 @@ fun GroupPickerSheet(
             }
             walk(null, 0)
         }
+    }
+
+    // Défiler sur le groupe actif à l'ouverture
+    val listState = rememberLazyListState()
+    LaunchedEffect(Unit) {
+        val idx = rows.indexOfFirst { it.g.id == activeGroupId }
+        if (idx >= 0) listState.scrollToItem(idx)
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -155,7 +163,7 @@ fun GroupPickerSheet(
                     )
                 }
             } else {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 460.dp)) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 460.dp)) {
                     items(rows, key = { it.g.id }) { row ->
                         val g = row.g
                         val isActive = !pickMode && g.id == activeGroupId
@@ -221,43 +229,46 @@ fun GroupPickerSheet(
                 }
             } else if (!pickMode) {
                 val activeName = activeGroupId?.let { id -> byId[id]?.name }
-                TextButton(onClick = { newSubName = ""; showNewSub = true }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                TextButton(onClick = { createAtRoot = false; showNewSub = true }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
                     Text(if (activeName != null) "Nouveau groupe dans « $activeName »…" else "Nouveau groupe…")
                 }
-                TextButton(onClick = onManage, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    Icon(Icons.Default.FolderSpecial, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
-                    Text("Gérer les groupes dans l'historique…")
+                if (showManage) {
+                    TextButton(onClick = onManage, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        Icon(Icons.Default.FolderSpecial, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                        Text("Gérer les groupes dans l'historique…")
+                    }
                 }
             }
         }
     }
-    // Création d'un groupe (sous-groupe du groupe actif, ou racine si aucun)
+    // Création d'un groupe (sous-groupe du groupe actif, ou racine si demandé) — avec suggestions intelligentes
     if (showNewSub) {
         val parentName = activeGroupId?.let { byId[it]?.name }
-        AlertDialog(
-            onDismissRequest = { showNewSub = false },
-            title = { Text(if (parentName != null) "Nouveau groupe dans « $parentName »" else "Nouveau groupe à la racine") },
-            text = {
-                OutlinedTextField(
-                    value = newSubName,
-                    onValueChange = { newSubName = it },
-                    singleLine = true,
-                    label = { Text("Nom du groupe") },
-                )
+        val suggestions = remember(showNewSub) {
+            val files = activeGroupId?.let { id ->
+                byId[id]?.pages
+                    ?.map { File(CapturesStore.scansDir(ctx), it) }
+                    ?.filter { it.exists() }
+            } ?: emptyList()
+            Suggestions.ranked(ctx, anchor = null, files = files, groupIds = listOfNotNull(activeGroupId))
+        }
+        SuggestNameDialog(
+            title = "Nouveau groupe",
+            initial = "",
+            suggestions = suggestions,
+            confirmLabel = "Créer",
+            onDismiss = { showNewSub = false },
+            parentName = parentName,
+            atRoot = createAtRoot,
+            onAtRootChange = { createAtRoot = it },
+            onConfirm = { name ->
+                val parent = if (createAtRoot) null else activeGroupId
+                val created = GroupsStore.create(ctx, name, parent)
+                onGroupsChanged?.invoke()
+                showNewSub = false
+                onPick(created.id)
             },
-            confirmButton = {
-                TextButton(
-                    enabled = newSubName.isNotBlank(),
-                    onClick = {
-                        val created = GroupsStore.create(ctx, newSubName.trim(), activeGroupId)
-                        onGroupsChanged?.invoke()
-                        showNewSub = false
-                        onPick(created.id)
-                    }
-                ) { Text("Créer") }
-            },
-            dismissButton = { TextButton(onClick = { showNewSub = false }) { Text("Annuler") } }
         )
     }
 }
