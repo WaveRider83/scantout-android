@@ -183,8 +183,8 @@ private fun sanitizeFileName(raw: String): String {
 private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 
 /** Suggestions hiérarchisées : capture ancre/pages proches → élément choisi → sous-groupes → index global. */
-private fun shareSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList(), anchor: File? = null): List<String> =
-    Suggestions.ranked(context, anchor = anchor, files = files, groupIds = groupIds)
+private fun shareSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList(), anchor: File? = null, includeGlobal: Boolean = true): List<String> =
+    Suggestions.ranked(context, anchor = anchor, files = files, groupIds = groupIds, includeGlobal = includeGlobal)
 
 private data class ShareSection(val title: String?, val notes: String?, val files: List<File>)
 
@@ -2765,7 +2765,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     }
     if (showNewGroupFromSel) {
         val selFiles = captures.filter { it.absolutePath in selectedPaths() }
-        val suggestions = remember(checked) { shareSuggestions(context, selFiles) }
+        val suggestions = remember(checked) { shareSuggestions(context, selFiles, includeGlobal = false) }
         val createParentName = if (newGroupFromPicker)
             pickerParentId?.let { pid -> groups.firstOrNull { it.id == pid }?.name }
         else activeGroupForCreate?.name
@@ -2800,7 +2800,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
 
     renameGroup?.let { g ->
         val pages = groupPages(g)
-        val suggestions = remember(g.id, pages.size) { shareSuggestions(context, pages, groupIds = listOf(g.id)) }
+        val suggestions = remember(g.id, pages.size) { shareSuggestions(context, pages, groupIds = listOf(g.id), includeGlobal = false) }
         SuggestNameDialog(
             title = "Renommer le groupe",
             initial = g.name,

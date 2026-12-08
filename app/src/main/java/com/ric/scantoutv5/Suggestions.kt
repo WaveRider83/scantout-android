@@ -81,6 +81,7 @@ object Suggestions {
         anchor: File? = null,
         files: List<File> = emptyList(),
         groupIds: List<String> = emptyList(),
+        includeGlobal: Boolean = true,
     ): List<String> {
         val out = LinkedHashSet<String>()
         fun addAll(list: List<String>) { list.forEach { t -> val k = t.trim(); if (k.isNotEmpty()) out.add(k) } }
@@ -128,7 +129,7 @@ object Suggestions {
         }
 
         // 4. Index global en dernier recours, plafonné : au-delà de ~40 entrées c'est du bruit
-        addAll(SuggestIndex.suggest(context, limit = 40))
+        if (includeGlobal) addAll(SuggestIndex.suggest(context, limit = 40))
 
         // dédup insensible à la casse, premier rang gagnant
         val seen = HashSet<String>()
