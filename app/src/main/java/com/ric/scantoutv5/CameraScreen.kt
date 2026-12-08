@@ -230,6 +230,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val stabJobRef = remember { java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Job?>(null) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     var secondShutterPos by remember { mutableStateOf(Settings.secondShutterPos(context)) }
+    var optsPanelPos by remember { mutableStateOf(Settings.optionsPanelPos(context)) }
+    var optsPanelSize by remember { mutableStateOf(IntSize.Zero) }
     var holdingShutter by remember { mutableStateOf(false) }
     var stabStep by remember { mutableStateOf<Int?>(null) }
     var stabilizing by remember { mutableStateOf(false) }
@@ -1258,50 +1260,77 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         Spacer(Modifier.size(8.dp))
         BackgroundWorkBadge()
         Spacer(Modifier.weight(1f))
-        // Toggles haut-droite (colonne verticale)
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            if (focusMode == "spot") {
-                IconButton(modifier = Modifier.size(48.dp), onClick = {
-                    tapFocusOn = !tapFocusOn
-                    Settings.setTapFocus(context, tapFocusOn)
-                }) {
-                    Icon(Icons.Default.CenterFocusStrong, contentDescription = "Mise au point tactile",
-                        tint = if (tapFocusOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-                }
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = {
-                stabAutoOn = !stabAutoOn
-                Settings.setStabAuto(context, stabAutoOn)
-            }) {
-                Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
-                    tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = {
-                niveauOn = !niveauOn
-                Settings.setNiveauEnabled(context, niveauOn)
-            }) {
-                Icon(Icons.Default.LinearScale, contentDescription = "Niveau (ligne d'horizon et angle)",
-                    tint = if (niveauOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = {
-                gridOn = !gridOn
-                Settings.setGridEnabled(context, gridOn)
-            }) {
-                Icon(Icons.Default.GridOn, contentDescription = "Grille de cadrage",
-                    tint = if (gridOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-            }
-        }
         }
 
-        // Détection doc + Flash / torche (haut droite, sous les toggles)
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 56.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        // Panneau options caméra + détection doc + flash : déplaçable (glisser pour repositionner), position persistée
+        if (rootSize.width > 0 && rootSize.height > 0) {
+            val maxX = (rootSize.width - optsPanelSize.width).coerceAtLeast(1).toFloat()
+            val maxY = (rootSize.height - optsPanelSize.height).coerceAtLeast(1).toFloat()
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset((optsPanelPos.first * maxX).roundToInt(), (optsPanelPos.second * maxY).roundToInt()) }
+                    .onGloballyPositioned { optsPanelSize = it.size }
+                    .pointerInput(rootSize, optsPanelSize) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var dragging = false
+                            var total = androidx.compose.ui.geometry.Offset.Zero
+                            var last = down.position
+                            var cur = optsPanelPos
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) break
+                                val delta = ch.position - last
+                                last = ch.position
+                                total += delta
+                                if (!dragging && total.getDistance() > viewConfiguration.touchSlop) dragging = true
+                                if (dragging) {
+                                    ch.consume()
+                                    val nx = ((cur.first * maxX + delta.x) / maxX).coerceIn(0f, 1f)
+                                    val ny = ((cur.second * maxY + delta.y) / maxY).coerceIn(0f, 1f)
+                                    cur = nx to ny
+                                    optsPanelPos = cur
+                                }
+                            }
+                            if (dragging) Settings.setOptionsPanelPos(context, cur.first, cur.second)
+                        }
+                    }
+                    .background(Color(0x6605070F), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                    .padding(horizontal = 2.dp, vertical = 4.dp)
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (focusMode == "spot") {
+                        IconButton(modifier = Modifier.size(48.dp), onClick = {
+                            tapFocusOn = !tapFocusOn
+                            Settings.setTapFocus(context, tapFocusOn)
+                        }) {
+                            Icon(Icons.Default.CenterFocusStrong, contentDescription = "Mise au point tactile",
+                                tint = if (tapFocusOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+                        }
+                    }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = {
+                        stabAutoOn = !stabAutoOn
+                        Settings.setStabAuto(context, stabAutoOn)
+                    }) {
+                        Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
+                            tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+                    }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = {
+                        niveauOn = !niveauOn
+                        Settings.setNiveauEnabled(context, niveauOn)
+                    }) {
+                        Icon(Icons.Default.LinearScale, contentDescription = "Niveau (ligne d'horizon et angle)",
+                            tint = if (niveauOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+                    }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = {
+                        gridOn = !gridOn
+                        Settings.setGridEnabled(context, gridOn)
+                    }) {
+                        Icon(Icons.Default.GridOn, contentDescription = "Grille de cadrage",
+                            tint = if (gridOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(modifier = Modifier.size(48.dp), onClick = { cycleDocMode() }) {
                 Icon(
                     Icons.Default.DocumentScanner,
@@ -1332,6 +1361,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 contentDescription = "Flash",
                 tint = Color(0xFFFFEB3B)
             )
+            }
+                }
+            }
         }
         }
 
