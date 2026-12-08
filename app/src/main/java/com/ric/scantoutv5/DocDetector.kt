@@ -245,6 +245,13 @@ class DocAnalyzer(
                     AppToast.post("Traits détachés")
                 }
             }
+            // S2 — décrochage unifié : secousse, tap hors cible… libèrent TOUT (verrou, coins
+            // manuels, traits) en silence ; l'overlay qui disparaît est le seul feedback.
+            // Consommé AVANT [handleManual], sinon un contour ancré survivait à la secousse.
+            if (pendingUnlock) {
+                pendingUnlock = false
+                releaseAll()
+            }
             // Mode coins manuels prioritaire : suivi LK, court-circuite la détection auto.
             if (handleManual(now, rotationDeg, srcW, srcH, src)) return
             // Trait ancré : suivi LK des 2 points intérieurs (25 % / 75 % du segment).
@@ -382,11 +389,7 @@ class DocAnalyzer(
             // Requêtes du tap (thread principal) consommées ici : ce thread est le seul à écrire
             // l'état de suivi.
             val tapAt = pendingLockAt.also { if (it != null) pendingLockAt = null }
-            val unlock = pendingUnlock.also { if (it) pendingUnlock = false }
-            when {
-                tapAt != null -> lockOrReleaseAt(tapAt, rotationDeg, now)
-                unlock -> resetLock()
-            }
+            if (tapAt != null) lockOrReleaseAt(tapAt, rotationDeg, now)
 
             val diag = kotlin.math.hypot(srcW.toDouble(), srcH.toDouble()).toFloat()
             // Trait ancré : la recherche se resserre sur une bande autour du trait, élargie
@@ -980,6 +983,26 @@ class DocAnalyzer(
                 lockFailures++
                 if (lockFailures >= LOCK_LOST_FRAMES) resetLock()
             }
+        }
+    }
+
+    /**
+     * Décrochage unifié et silencieux (S2) : libère TOUT — verrou, coins manuels, traits —
+     * sans toast. Utilisé par la secousse et par un tap qui ne tombe sur aucune cible.
+     */
+    private fun releaseAll() {
+        resetLock()
+        if (manualPts.isNotEmpty()) {
+            manualPts.clear()
+            manualLost = IntArray(4)
+            manualLockedAt = 0L
+            manualPrev?.release()
+            manualPrev = null
+        }
+        clearLineAnchors()
+        if (lastEmitted != null) {
+            lastEmitted = null
+            post(null)
         }
     }
 
