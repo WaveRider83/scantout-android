@@ -1859,7 +1859,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 /**
  * Overlay « détection document » : projette le quad analysé dans la vue (cadrage FILL_CENTER,
  * identique à la preview) et le trace en cyan, ou en vert quand le document est aligné.
- * Composant séparé pour que seules ces frames (≤ 5 fps) recomposent cet overlay, jamais l'écran.
+ * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
  */
 @Composable
 private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false) {
