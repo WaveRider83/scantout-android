@@ -39,6 +39,7 @@ object GroupsStore {
     private const val FILE_NAME = "groups.json"
     const val ACTIVE_KEY = "active_group_id"
 
+    @Synchronized
     private fun file(context: Context) = File(context.filesDir, FILE_NAME)
 
     @Synchronized
@@ -71,6 +72,7 @@ object GroupsStore {
         }
     }
 
+    @Synchronized
     private fun persist(context: Context, groups: List<CaptureGroup>, activeId: String? = null, clearActive: Boolean = false) {
         val arr = JSONArray()
         groups.forEach { g ->
@@ -119,6 +121,7 @@ object GroupsStore {
         }
     }
 
+    @Synchronized
     private fun loadRaw(context: Context): Pair<List<CaptureGroup>, String?> {
         val f = file(context)
         if (!f.isFile) return emptyList<CaptureGroup>() to null
@@ -131,9 +134,11 @@ object GroupsStore {
         }
     }
 
+    @Synchronized
     fun list(context: Context): List<CaptureGroup> = load(context)
 
     /** Descendants d'un groupe : liste de (chemin "A › B", groupe), ordre stable (DFS). */
+    @Synchronized
     fun subtree(context: Context, id: String): List<Pair<String, CaptureGroup>> {
         val all = load(context)
         val byParent = all.groupBy { it.parentId }
@@ -149,12 +154,17 @@ object GroupsStore {
         return out
     }
 
+    @Synchronized
     fun byId(context: Context, id: String?): CaptureGroup? =
         if (id == null) null else load(context).firstOrNull { it.id == id }
 
+    @Synchronized
     fun activeGroupId(context: Context): String? = loadRaw(context).second
 
+    @Synchronized
     fun setActiveGroupId(context: Context, id: String?) {
+        val name = id?.let { x -> load(context).firstOrNull { it.id == x }?.name }
+        android.util.Log.d("ScantoutGroup", "setActiveGroupId -> $id ($name)")
         persist(context, load(context), activeId = id, clearActive = id == null)
     }
 
@@ -191,6 +201,7 @@ object GroupsStore {
         }
         // une page n'appartient qu'à un seul groupe : retirer des autres
         val cleaned = updated.map { g -> if (g.id != groupId) g.copy(pages = g.pages.filter { it != fileName }) else g }
+        android.util.Log.d("ScantoutGroup", "addPage $fileName -> $groupId (${cleaned.firstOrNull { it.id == groupId }?.pages?.size ?: -1} pages)")
         persist(context, cleaned)
     }
 
@@ -261,6 +272,7 @@ object GroupsStore {
     }
 
     /** Page de couverture effective : choix utilisateur s'il est encore valide, sinon la page la plus ancienne (date EXIF si dispo). dir = dossier scans pour lire les dates. */
+    @Synchronized
     fun effectiveCover(g: CaptureGroup, dir: java.io.File? = null): String? {
         g.cover?.let { c ->
             if (dir == null) return c
@@ -350,13 +362,16 @@ object GroupsStore {
     }
 
     /** Noms de fichiers appartenant à au moins un groupe. */
+    @Synchronized
     fun groupedFileNames(context: Context): Set<String> =
         load(context).flatMap { it.pages }.toSet()
 
     /** Groupes auxquels appartient un fichier. */
+    @Synchronized
     fun groupsOf(context: Context, fileName: String): List<CaptureGroup> =
         load(context).filter { fileName in it.pages }
 
+    @Synchronized
     private fun parseDrafts(arr: JSONArray?): List<DocDraft> {
         if (arr == null) return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
@@ -379,13 +394,16 @@ object GroupsStore {
         }
     }
 
+    @Synchronized
     private fun sanitizeNamePart(x: String): String = x.replace(Regex("[^A-Za-z0-9_-]+"), "_").trim('_').ifBlank { "doc" }
 
     /** Nom de brouillon : <groupe>_<template>_<NN>. */
+    @Synchronized
     fun draftNameFor(groupName: String, templateName: String, index: Int): String =
         "%s_%02d".format(sanitizeNamePart(groupName) + "_" + sanitizeNamePart(templateName), index.coerceAtLeast(1))
 
     /** Nom proposé pour un nouveau brouillon : index = 1 + nb de brouillons existants pour ce modèle. */
+    @Synchronized
     fun nextDraftName(context: Context, groupId: String, groupName: String, templateId: String, templateName: String): String {
         val g = byId(context, groupId)
         val idx = (g?.drafts?.count { it.templateId == templateId } ?: 0) + 1
@@ -414,9 +432,11 @@ object GroupsStore {
         persist(context, updated)
     }
 
+    @Synchronized
     fun draftsOf(context: Context, groupId: String?): List<DocDraft> =
         if (groupId == null) emptyList() else byId(context, groupId)?.drafts.orEmpty()
 
+    @Synchronized
     fun draft(context: Context, groupId: String?, draftId: String?): DocDraft? =
         if (groupId == null || draftId == null) null else byId(context, groupId)?.drafts?.firstOrNull { it.id == draftId }
 }
