@@ -1075,51 +1075,6 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SuggestNameDialog(
-    title: String,
-    initial: String,
-    suggestions: List<String>,
-    confirmLabel: String,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
-    parentName: String? = null,
-    atRoot: Boolean = false,
-    onAtRootChange: (Boolean) -> Unit = {}
-) {
-    var name by remember(initial) { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (parentName != null && !atRoot) "Sous-groupe de « $parentName »" else title) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    label = { Text("Nom du groupe") },
-                    placeholder = { Text("ex. Devis Dupont") },
-                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
-                if (parentName != null) {
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onAtRootChange(!atRoot) }.padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(checked = atRoot, onCheckedChange = onAtRootChange)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Créer à la racine (sinon dans « $parentName »)", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                                    SuggestionChips(suggestions.distinct(), onPick = { name = it }, modifier = Modifier.fillMaxWidth())
-            }
-        },
-        confirmButton = { TextButton(onClick = { onConfirm(name.trim().ifBlank { initial }) }) { Text(confirmLabel) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
-    )
-}
-
 private sealed class HistEntry { abstract val key: String; abstract val time: Long; abstract val depth: Int }
 private class CaptureEntry(val file: File, override val depth: Int = 0) : HistEntry() {
     override val key get() = "f:" + file.name
@@ -1198,6 +1153,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var coverGroup by remember { mutableStateOf<CaptureGroup?>(null) }
     var deleteGroup by remember { mutableStateOf<CaptureGroup?>(null) }
     var movePicker by remember { mutableStateOf(false) }
+    var historyGroupPickerOpen by remember { mutableStateOf(false) }
     var showNewGroupFromSel by remember { mutableStateOf(false) }
     var showNewParentFromSel by remember { mutableStateOf(false) }
     var newSubGroupOf by remember { mutableStateOf<CaptureGroup?>(null) }
@@ -1928,7 +1884,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     Icon(Icons.Default.AddPhotoAlternate, modifier = Modifier.size(20.dp), contentDescription = "Importer une image",
                         tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(modifier = Modifier.size(48.dp), onClick = { createAtRoot = false; showNewGroupFromSel = true }) {
+                IconButton(modifier = Modifier.size(48.dp), onClick = { historyGroupPickerOpen = true }) {
                     Icon(Icons.Default.CreateNewFolder, modifier = Modifier.size(20.dp), contentDescription = "Nouveau groupe",
                         tint = MaterialTheme.colorScheme.primary)
                 }
@@ -2187,6 +2143,28 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     createAtRoot = (parentId == null)
                     showNewGroupFromSel = true
                 }
+            )
+        }
+
+        if (historyGroupPickerOpen) {
+            GroupPickerSheet(
+                groups = groups,
+                activeGroupId = activeGroupId,
+                onPick = { id ->
+                    if (id != null) {
+                        markGroupActive(id)
+                    } else {
+                        GroupsStore.setActiveGroupId(context, null)
+                        activeGroupId = null
+                        refreshGroups()
+                        toast(context, "Capture sans groupe")
+                    }
+                    historyGroupPickerOpen = false
+                },
+                onManage = { historyGroupPickerOpen = false },
+                onDismiss = { historyGroupPickerOpen = false },
+                onGroupsChanged = { refreshGroups() },
+                showManage = false,
             )
         }
 
