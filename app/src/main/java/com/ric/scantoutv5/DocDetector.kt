@@ -1439,10 +1439,12 @@ class DocAnalyzer(
         /** Nombre de frames journalisées à chaque analyse au démarrage (médiane mesurable sur 20 frames). */
         private const val BURST_FRAMES = 20
         private const val MIN_AREA_RATIO = 0.05
-        // Verrou de cible : CADÉ après 4 frames, VERROUILLÉ après 500 ms de CADÉ, HOLD 1500 ms
+        // Verrou de cible : CADÉ dès la 1re frame, VERROUILLÉ après 80 ms de CADÉ, HOLD 1500 ms
         // verrouillé, rayon d'acceptation 0.35 × diagonale, perte après 3 frames sans cible.
-        private const val LOCK_FRAMES = 2
-        private const val LOCK_MS = 150L
+        // R4 : 2 frames + 150 ms coûtaient ~200-280 ms mesurés (cf. logs `lock acquisition=`) ;
+        // un faux verrou est rattrapé par LOCK_LOST_FRAMES et le HOLD court en RECHERCHE.
+        private const val LOCK_FRAMES = 1
+        private const val LOCK_MS = 80L
         private const val LOCK_HOLD_MS = 1500L
         private const val LOCK_RADIUS_RATIO = 0.5f
         private const val LOCK_LOST_FRAMES = 30
@@ -1509,6 +1511,6 @@ class DocAnalyzer(
         /** Bande de recherche autour du trait (fraction de la diagonale), paliers d'élargissement. */
         private val BAND_RATIOS = floatArrayOf(0.05f, 0.10f, 0.20f, 0.40f)
         /** Rayons de la recherche centrée initiale (fraction de la diagonale), paliers successifs. */
-        private val CENTER_RATIOS = floatArrayOf(0.18f, 0.35f, 0.60f)
+        private val CENTER_RATIOS = floatArrayOf(0.25f, 0.60f)
     }
 }
