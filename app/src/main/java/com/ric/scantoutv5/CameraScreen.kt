@@ -97,6 +97,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 
 private const val HOLD_MS = 650L
+/** Fenêtre du double tap : au-delà, le tap simple agit (S1) ; rayon élargi 96 → 120 px (S6). */
+private const val DOUBLE_TAP_MS = 350L
+private const val DOUBLE_TAP_SLOP_PX = 120f
 /** Seuil du niveau : en dessous, la bulle et l'angle passent au vert + haptique. */
 private const val NIVEAU_THRESHOLD_DEG = 1.5f
 /** Haptique : un coup court quand on repasse sur 0 (à ±0,5°, bruit capteur). */
@@ -793,8 +796,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             if (!pinching && totalPan.getDistance() < viewConfiguration.touchSlop &&
                                 System.currentTimeMillis() - downTime < 300) {
                                 val nowTap = System.currentTimeMillis()
-                                val isDoubleTap = nowTap - lastTapAt < 350 &&
-                                    (down.position - lastTapPos).getDistance() < 96f
+                                val isDoubleTap = nowTap - lastTapAt < DOUBLE_TAP_MS &&
+                                    (down.position - lastTapPos).getDistance() < DOUBLE_TAP_SLOP_PX
                                 if (isDoubleTap) {
                                     // Double tap : poser un coin (4 taps = contour ancré) ; 5e tap = effacer
                                     if (docMode != Settings.DOC_DETECT_OPENCV) {
