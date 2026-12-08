@@ -169,13 +169,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var flashStep by remember { mutableStateOf(Settings.flashStep(context)) } // 0=off 1=on 2=auto 3=torche
     var menuOpen by remember { mutableStateOf(false) }
     var activeGroupId by remember { mutableStateOf(GroupsStore.activeGroupId(context)) }
-    var groupMenuOpen by remember { mutableStateOf(false) }
-    var editGroupId by remember { mutableStateOf<String?>(null) }
-    var newGroupDialog by remember { mutableStateOf(false) }
-    var newGroupName by remember { mutableStateOf("") }
-    var newGroupAtRoot by remember { mutableStateOf(false) }
-    var newGroupParent by remember { mutableStateOf<String?>(null) }
-    var deleteGroupId by remember { mutableStateOf<String?>(null) }
     var groups by remember { mutableStateOf(GroupsStore.list(context)) }
     val activeGroup = groups.firstOrNull { it.id == activeGroupId }
     // Arborescence pour le sélecteur : ordre DFS + profondeur (inclut les groupes vides)
@@ -1228,7 +1221,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         ) {
         Box {
             TextButton(
-                onClick = { groups = GroupsStore.list(context); groupMenuOpen = true },
+                onClick = { onOpenCaptures(null) },
                 colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF00E5FF)),
                 modifier = Modifier.background(Color(0x8805070F), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
             ) {
@@ -1237,27 +1230,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 Text(activeGroup?.name ?: "SANS GROUPE", maxLines = 1,
                     color = if (activeGroup == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     fontWeight = if (activeGroup == null) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal)
-            }
-            if (groupMenuOpen) {
-                GroupExplorerDialog(
-                    groups = groups,
-                    activeGroupId = activeGroupId,
-                    onSelectActive = { id ->
-                        activeGroupId = id
-                        GroupsStore.setActiveGroupId(context, id)
-                        android.util.Log.d("ScantoutGroup", "select gid=$id name=${GroupsStore.list(context).firstOrNull { it.id == id }?.name ?: "<racine>"} persisted=${GroupsStore.activeGroupId(context)}")
-                    },
-                    onEdit = { id -> groupMenuOpen = false; editGroupId = id; TorchController.off() },
-                    onDeleteRequest = { id -> groupMenuOpen = false; deleteGroupId = id },
-                    onNewSubgroup = { parentId ->
-                        groupMenuOpen = false
-                        newGroupParent = parentId
-                        newGroupAtRoot = false
-                        newGroupName = ""
-                        newGroupDialog = true
-                    },
-                    onDismiss = { groupMenuOpen = false }
-                )
             }
         }
         Spacer(Modifier.size(8.dp))
@@ -1828,83 +1800,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
     if (showAbout) {
         AboutDialog(onDismiss = { showAbout = false })
-    }
-
-    if (newGroupDialog) {
-        val parentGroup = groups.firstOrNull { it.id == newGroupParent }
-        AlertDialog(
-            onDismissRequest = { newGroupDialog = false },
-            title = { Text(if (parentGroup != null && !newGroupAtRoot) "Sous-groupe de « ${parentGroup.name} »" else "Nouveau groupe") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = newGroupName,
-                        onValueChange = { newGroupName = it },
-                        singleLine = true,
-                        label = { Text("Nom du groupe") },
-                        placeholder = { Text("ex. Devis Dupont") },
-                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), newGroupName) })
-                    if (parentGroup != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            Modifier.fillMaxWidth().clickable { newGroupAtRoot = !newGroupAtRoot }.padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(checked = newGroupAtRoot, onCheckedChange = { newGroupAtRoot = it })
-                            Spacer(Modifier.width(8.dp))
-                            Text("Créer à la racine (pas dans « ${parentGroup.name} »)")
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val parent = if (newGroupAtRoot) null else newGroupParent
-                    val g = GroupsStore.create(context, newGroupName.ifBlank { "Groupe " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date()) }, parentId = parent)
-                    GroupsStore.setActiveGroupId(context, g.id)
-                    activeGroupId = g.id
-                    groups = GroupsStore.list(context)
-                    newGroupDialog = false
-                    newGroupAtRoot = false
-                    newGroupParent = null
-                }) { Text("Créer et utiliser") }
-            },
-            dismissButton = { TextButton(onClick = { newGroupDialog = false; newGroupParent = null }) { Text("Annuler") } }
-        )
-    }
-
-    if (deleteGroupId != null) {
-        val dg = groups.firstOrNull { it.id == deleteGroupId }
-        AlertDialog(
-            onDismissRequest = { deleteGroupId = null },
-            title = { Text("Supprimer « ${dg?.name ?: ""} » ?") },
-            text = { Text("Le groupe ET ses ${dg?.pages?.size ?: 0} photo(s) seront supprimés définitivement.") },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = {
-                        GroupsStore.delete(context, deleteGroupId!!, false)
-                        if (activeGroupId == deleteGroupId) { activeGroupId = null; GroupsStore.setActiveGroupId(context, null) }
-                        groups = GroupsStore.list(context)
-                        deleteGroupId = null
-                    }) { Text("Dégrouper") }
-                    TextButton(onClick = {
-                        GroupsStore.delete(context, deleteGroupId!!, deletePages = true)
-                        if (activeGroupId == deleteGroupId) { activeGroupId = null; GroupsStore.setActiveGroupId(context, null) }
-                        groups = GroupsStore.list(context)
-                        deleteGroupId = null
-                    }) { Text("Tout supprimer", color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            dismissButton = { TextButton(onClick = { deleteGroupId = null }) { Text("Annuler") } }
-        )
-    }
-
-    if (editGroupId != null) {
-        GroupEditScreen(groupId = editGroupId!!, onClose = {
-            editGroupId = null
-            groups = GroupsStore.list(context)
-        }, onOpenTemplates = onOpenTemplates, onOpenBase = onOpenBase)
-        return
     }
 
     if (confirmClear) {
