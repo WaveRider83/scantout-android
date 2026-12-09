@@ -447,108 +447,6 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     doc.close()
     out
 }.getOrNull()
-private fun htmlEsc(s: String): String =
-    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
-
-// Corps HTML façon PDF : 1 capture puis son OCR, capture suivante… Sections de groupes si présentes.
-private fun buildShareHtml(context: android.content.Context, files: List<File>, sections: List<ShareSection>?, inline: List<Pair<File, String>>): String {
-    val cidOf = inline.toMap()
-    fun imgTag(f: File): String = cidOf[f]?.let { cid ->
-        """<p style="margin:12px 0 4px"><img src="cid:$cid" alt="${htmlEsc(f.name)}" style="max-width:100%;border:1px solid #33404f;border-radius:6px"></p>"""
-    } ?: ""
-    fun ocrBlock(f: File): String {
-        val t = ocrTextOf(context, f)?.trim().orEmpty()
-        return if (t.isBlank()) "" else """<pre style="font-family:monospace;font-size:12px;white-space:pre-wrap;background:#11161d;color:#dde5ee;padding:10px;border-radius:6px">${htmlEsc(t)}</pre>"""
-    }
-    fun captureBlock(f: File) = imgTag(f) + ocrBlock(f)
-    val sb = StringBuilder()
-    sb.append("""<!DOCTYPE html><html><head><meta charset="utf-8"></head>""")
-    sb.append("""<body style="font-family:sans-serif;color:#1a1a1a">""")
-    if (sections != null) {
-        for (sec in sections) {
-            sec.title?.let { sb.append("""<h2 style="background:#181c26;color:#fff;padding:8px 12px;border-radius:6px;font-size:16px">${htmlEsc(it)}</h2>""") }
-            sec.notes?.takeIf { it.isNotBlank() }?.let { sb.append("""<p style="color:#444">${htmlEsc(it)}</p>""") }
-            sec.files.forEach { sb.append(captureBlock(it)) }
-        }
-    } else {
-        files.forEach { sb.append(captureBlock(it)) }
-    }
-    sb.append("</body></html>")
-    return sb.toString()
-}
-
-private fun b64(bytes: ByteArray): String = android.util.Base64.encodeToString(bytes, android.util.Base64.DEFAULT).replace("\n", "\r\n").trimEnd('\r', '\n')
-
-private fun emlHeader(name: String, value: String): String =
-    if (value.all { it.code < 128 }) "$name: $value\r\n"
-    else "$name: =?UTF-8?B?${android.util.Base64.encodeToString(value.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)}?=\r\n"
-
-/**
- * Construit un .eml (message/rfc822) : corps HTML avec images inline (cid:) + version texte,
- * multipart/related ; [pdfAttachment] éventuel ajouté en pièce jointe (multipart/mixed).
- * Permet un vrai corps de mail (Gmail etc.) contrairement à EXTRA_TEXT + EXTRA_STREAM.
- */
-private fun buildShareEml(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>?, plainText: String, pdfAttachment: File?): File? = runCatching {
-    val safe = sanitizeFileName(baseName)
-    val cacheDir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
-    // copies display (rotation/compression) pour les images inline
-    val inline = files.mapIndexed { i, f ->
-        val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
-        val src = CapturesStore.displayFile(context, f)
-        val dest = java.io.File(cacheDir, name)
-        runCatching { src.copyTo(dest, overwrite = true) }
-        dest to "img${i + 1}@scantout"
-    }
-    val html = buildShareHtml(context, files, sections, inline)
-    val mixed = "mixed_" + System.nanoTime().toString(16)
-    val related = "rel_" + System.nanoTime().toString(16)
-    val alt = "alt_" + System.nanoTime().toString(16)
-    val sb = StringBuilder()
-    sb.append("MIME-Version: 1.0\r\n")
-    sb.append(emlHeader("Subject", baseName.trim().ifBlank { safe }))
-    sb.append("Content-Type: multipart/mixed; boundary=\"$mixed\"\r\n\r\n")
-    fun part(boundary: String, headers: String, body: String) {
-        sb.append("--$boundary\r\n").append(headers).append("\r\n").append(body).append("\r\n")
-    }
-    // --- partie related (corps + images inline)
-    sb.append("--$mixed\r\nContent-Type: multipart/related; boundary=\"$related\"\r\n\r\n")
-    sb.append("--$related\r\nContent-Type: multipart/alternative; boundary=\"$alt\"\r\n\r\n")
-    part(alt, "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64", b64(plainText.toByteArray(Charsets.UTF_8)))
-    part(alt, "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64", b64(html.toByteArray(Charsets.UTF_8)))
-    sb.append("--$alt--\r\n")
-    inline.forEach { (file, cid) ->
-        val bytes = file.readBytes()
-        part(related,
-            "Content-Type: image/jpeg; name=\"${file.name}\"\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <$cid>\r\nContent-Disposition: inline; filename=\"${file.name}\"",
-            b64(bytes))
-    }
-    sb.append("--$related--\r\n")
-    // --- pièce jointe PDF éventuelle
-    if (pdfAttachment != null) {
-        sb.append("--$mixed\r\n")
-        sb.append("Content-Type: application/pdf; name=\"${pdfAttachment.name}\"\r\n")
-        sb.append("Content-Transfer-Encoding: base64\r\n")
-        sb.append("Content-Disposition: attachment; filename=\"${pdfAttachment.name}\"\r\n\r\n")
-        sb.append(b64(pdfAttachment.readBytes())).append("\r\n")
-    }
-    sb.append("--$mixed--\r\n")
-    val out = java.io.File(cacheDir, "$safe.eml")
-    out.writeText(sb.toString(), Charsets.UTF_8)
-    out
-}.getOrElse { e -> android.util.Log.e("ScantoutShare", "buildShareEml a échoué", e); null }
-
-private suspend fun shareEml(context: android.content.Context, eml: File, baseName: String, chooserTitle: String) {
-    val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", eml)
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "message/rfc822"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
-        clipData = android.content.ClipData.newUri(context.contentResolver, "eml", uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    context.startActivity(Intent.createChooser(intent, chooserTitle))
-}
-
 private suspend fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
     val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files) }
@@ -556,12 +454,6 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
     if (asPdf) {
         val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) }
         if (pdfFile != null) {
-            val eml = withContext(Dispatchers.IO) { buildShareEml(context, files, baseName, sections, plainText, pdfFile) }
-            if (eml != null) {
-                shareEml(context, eml, baseName, if (files.isEmpty()) "Partager le groupe" else "Partager ${files.size} capture(s) en PDF")
-                return
-            }
-            // repli : PDF en pièce jointe classique
             val pdfUri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", pdfFile)
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "application/pdf"
@@ -575,22 +467,12 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         }
     }
     if (files.isEmpty()) {
-        val eml = withContext(Dispatchers.IO) { buildShareEml(context, files, baseName, sections, plainText, null) }
-        if (eml != null) {
-            shareEml(context, eml, baseName, "Partager le groupe")
-            return
-        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, plainText)
             if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
         }
         context.startActivity(Intent.createChooser(intent, "Partager le groupe"))
-        return
-    }
-    val eml = withContext(Dispatchers.IO) { buildShareEml(context, files, baseName, sections, plainText, null) }
-    if (eml != null) {
-        shareEml(context, eml, baseName, "Partager ${files.size} capture(s)")
         return
     }
     val cacheDir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
