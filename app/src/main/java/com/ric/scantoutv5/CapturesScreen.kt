@@ -2784,10 +2784,11 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     }
 
     newSubGroupOf?.let { parent ->
+        val subSuggestions = remember(parent.id) { Suggestions.rankedForActiveGroup(context, parent.id) }
         SuggestNameDialog(
             title = "Nouveau sous-groupe de « ${parent.name} »",
             initial = "",
-            suggestions = emptyList(),
+            suggestions = subSuggestions,
             confirmLabel = "Créer",
             onDismiss = { newSubGroupOf = null },
             onConfirm = { name ->
@@ -2802,10 +2803,12 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     }
 
     if (showNewParentFromSel) {
+        val parentSelFiles = remember(checked) { captures.filter { it.absolutePath in selectedPaths() } }
+        val parentSuggestions = remember(parentSelFiles) { shareSuggestions(context, parentSelFiles, includeGlobal = false) }
         SuggestNameDialog(
             title = "Nouveau groupe parent",
             initial = "",
-            suggestions = emptyList(),
+            suggestions = parentSuggestions,
             confirmLabel = "Créer le parent",
             onDismiss = { showNewParentFromSel = false },
             onConfirm = { name -> createParentForSelection(name) }
@@ -2919,10 +2922,11 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
 
     if (importNewGroup) {
         val imported = importPending
+        val importSuggestions = remember(imported) { imported?.let { shareSuggestions(context, listOf(it), includeGlobal = false) } ?: emptyList() }
         SuggestNameDialog(
             title = "Nouveau groupe",
             initial = "",
-            suggestions = emptyList(),
+            suggestions = importSuggestions,
             confirmLabel = "Créer",
             onDismiss = { importNewGroup = false },
             parentName = activeGroupForCreate?.name,
