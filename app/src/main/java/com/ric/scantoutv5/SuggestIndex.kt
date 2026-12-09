@@ -11,7 +11,7 @@ import java.io.File
  */
 object SuggestIndex {
     private const val FILE = "suggest_index.json"
-    private const val VERSION = 1
+    private const val VERSION = 2 // 2026-12-09 : rebuild complet (132 pages validées absentes de l'index)
     private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 
     private fun file(context: Context) = File(context.filesDir, FILE)

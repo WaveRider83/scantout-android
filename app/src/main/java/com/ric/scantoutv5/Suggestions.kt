@@ -109,6 +109,22 @@ object Suggestions {
         }
         // sans groupe explicite mais avec fichiers : rien de plus ici (déjà tier 1)
 
+        // 2bis. Parent direct des groupes sélectionnés / du groupe de l'ancre : nom, notes, OCR
+        val parentIds = LinkedHashSet<String>()
+        for (g in selected) g.parentId?.let { parentIds += it }
+        if (selected.isEmpty()) {
+            if (anchor != null) {
+                GroupsStore.groupsOf(context, anchor.name).forEach { g -> g.parentId?.let { parentIds += it } }
+            } else {
+                GroupsStore.activeGroupId(context)?.let { act -> byId[act]?.parentId?.let { parentIds += it } }
+            }
+        }
+        for (pid in parentIds) {
+            val p = byId[pid] ?: continue
+            addAll(groupDirectTokens(p))
+            addAll(tokensOf(context, p.pages))
+        }
+
         // 3. Sous-groupes (noms, notes, OCR de leurs pages) — liste déjà chargée, pas de re-parse
         for (g in selected) {
             for (sub in subtreeOf(groups, g.id)) {
