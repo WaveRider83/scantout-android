@@ -62,7 +62,8 @@ fun GroupEditScreen(
     onOpenBase: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    BackHandler(onBack = onClose)
+    val flushSave = remember { mutableStateOf<() -> Unit>({}) }
+    BackHandler { flushSave.value(); onClose() }
     var reload by remember { mutableIntStateOf(0) }
     var openCapture by remember { mutableStateOf<java.io.File?>(null) }
     val group = remember(reload) { GroupsStore.byId(context, groupId) }
@@ -135,9 +136,24 @@ fun GroupEditScreen(
         var textSel by remember { mutableStateOf(group.textPage) }
         var showCoverPicker by remember { mutableStateOf(false) }
         var showTextPicker by remember { mutableStateOf(false) }
-        Column(Modifier.fillMaxSize()) {
+        // Enregistrement auto (comme la fiche capture) : debounce 700 ms sur nom/notes + flush à la fermeture
+        fun persistIfChanged(showToast: Boolean): Boolean {
+            val cur = GroupsStore.byId(context, group.id) ?: return false
+            var changed = false
+            val cleanName = name.trim()
+            if (cleanName.isNotEmpty() && cleanName != cur.name) { GroupsStore.rename(context, group.id, cleanName); changed = true }
+            if (notes != cur.notes) { GroupsStore.setNotes(context, group.id, notes); changed = true }
+            if (changed && showToast) AppToast.post("Enregistrement auto", saveIcon = true)
+            return changed
+        }
+        LaunchedEffect(name, notes) {
+            kotlinx.coroutines.delay(700)
+            persistIfChanged(showToast = true)
+        }
+        SideEffect { flushSave.value = { persistIfChanged(showToast = false) } }
+        Column(Modifier.fillMaxSize().imePadding()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-                IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { flushSave.value(); onClose() }) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
                 Text("Fiche groupe", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
                 IconButton(modifier = Modifier.size(48.dp), onClick = { showShare = true }) { Icon(Icons.Default.Share, contentDescription = "Partager le groupe") }
@@ -437,24 +453,6 @@ fun GroupEditScreen(
                             }
                         }
                     }
-                }
-            }
-            Column(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = {
-                        GroupsStore.rename(context, group.id, name)
-                        GroupsStore.setNotes(context, group.id, notes)
-                        AppToast.post("Groupe enregistré")
-                        onClose()
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                ) {
-                    Icon(Icons.Default.Check, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Enregistrer")
                 }
             }
         }
