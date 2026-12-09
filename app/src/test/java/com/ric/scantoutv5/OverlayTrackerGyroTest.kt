@@ -115,7 +115,18 @@ class OverlayTrackerGyroTest {
         val just = t.sample(t0 + 45_000_000L)!!
         var late = just
         var tt = t0 + 45_000_000L
-        repeat(20) { tt += 16_666_667L; late = t.sample(tt)!! }
+        var detectAt = t0 + 45_000_000L
+        repeat(20) {
+            tt += 16_666_667L
+            // Cadence de détection RÉELLE (20 fps) : la cible converge vers +30 px et finit par
+            // dépasser la zone morte (P2 : entrée 10 px). Un seul frame ne suffisait plus à faire
+            // bouger le cadre, ce qui est exactement le comportement voulu du nouvel aimant.
+            if (tt - detectAt >= 50_000_000L) {
+                detectAt = tt
+                t.onFrame(moved, tt)
+            }
+            late = t.sample(tt)!!
+        }
         val dJust = just.x[0] - quad()[0]
         val dLate = late.x[0] - quad()[0]
         // Aucune marche d'escalier : le cadre reste où il était (résidu = écart prédiction/cible).
