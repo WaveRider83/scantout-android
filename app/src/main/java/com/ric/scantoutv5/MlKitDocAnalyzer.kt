@@ -134,7 +134,7 @@ class MlKitDocAnalyzer(
         if (quad != null) {
             // Rectangle axis-aligned ⇒ tilt = 0° ⇒ aligned = true (choix documenté en tête de classe).
             val tilt = DocGeometry.quadTiltDeg(quad)
-            val frame = DocFrame(quad, uprightW, uprightH, tilt, DocGeometry.isAligned(tilt))
+            val frame = DocFrame(quad, uprightW, uprightH, tilt, DocGeometry.isAligned(tilt), rotDeg = rotation)
             lastValidAt = now
             lastEmitted = frame
             post(frame)

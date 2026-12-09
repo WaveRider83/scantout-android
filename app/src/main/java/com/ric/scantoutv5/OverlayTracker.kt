@@ -1,8 +1,27 @@
 package com.ric.scantoutv5
 
-import kotlin.math.hypot
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.sqrt
+
+/**
+ * Source de rotation gyroscopique pour [OverlayTracker] : vecteur rotation (rad) accumulé entre
+ * deux instants `elapsedRealtimeNanos`, exprimé dans le repère IMAGE BRUT (capteur). Retourne
+ * null quand la fenêtre n'est pas couverte par les données (pas d'extrapolation possible).
+ */
+fun interface RotationSource {
+    fun rotationBetween(fromNs: Long, toNs: Long): FloatArray?
+}
+
+/**
+ * Applique une rotation (vecteur rotation, repère image brut) à un quad exprimé en px ÉCRAN.
+ * L'implémentation réelle passe par `GyroProjector` (K·ΔR·K⁻¹ en px image, puis mapping vue) :
+ * le tracker ne fait aucune géométrie, il ne fait que *demander* le quad projeté.
+ */
+fun interface QuadProjector {
+    fun project(quadScreen: FloatArray, rvRaw: FloatArray): FloatArray?
+}
 
 /**
  * Suivi temporel d'un quad pour un rendu « aimanté » :
@@ -76,11 +95,55 @@ class OverlayTracker {
     /** Largeur de la vue en px : met le clamp anti-saut à l'échelle de l'écran (défaut = 1440). */
     @Volatile var viewWidthPx: Float = 1440f
 
+    // --- Couche gyro (P1) -----------------------------------------------------------------------
+    // La gyro **rattrape le présent**, elle n'extrapole jamais : LEAD_MAX_S reste 0 et la rotation
+    // est appliquée entre l'instant de PRISE DE VUE (imageNs) et maintenant, jamais au-delà.
+    /** Source de rotation ; null ⇒ comportement strictement identique à avant P1. */
+    @Volatile var rotationSource: RotationSource? = null
+    /** Projecteur K·ΔR·K⁻¹ ; null ⇒ pas de projection. */
+    @Volatile var projector: QuadProjector? = null
+    /**
+     * Horizon de crédit de la gyro (s) : au-delà, la rotation mesurée n'est plus appliquée. Le
+     * biais et les translations non couvertes par la rotation pure font croître l'erreur avec le
+     * temps ; 150 ms est la borne validée par le plan (M. §1.1).
+     */
+    private val T_MAX_S = 0.150f
+    /** Fondu de sortie (s) : la projection s'éteint progressivement sur les 40 dernières ms. */
+    private val ROT_FADE_S = 0.040f
+    /** Constante de temps du lissage du résidu réinjecté au recalage (s). */
+    private val RESID_TAU_S = 0.040f
+    /** Résidu réinjecté (px écran), par axe et par coin. */
+    private val residual = FloatArray(8)
+
+    // Garde d'outlier (§1.2) : ne s'active QUE si la gyro projette (sinon le comportement
+    // historique est conservé à l'identique — aucun seuil existant n'est retouché).
+    private val errHist = FloatArray(10)
+    private var errN = 0
+    private var errIdx = 0
+    private var rejectStreak = 0
+
     /** Quadri interpolé vers la détection courante, null si rien n'a jamais été vu. */
     fun onFrame(quad: FloatArray?, nowNs: Long) {
         if (quad == null) {
             if (lostNs < 0L) lostNs = nowNs
             return
+        }
+        val gyroOn = rotationSource != null && projector != null
+        var predicted: FloatArray? = null
+        if (gyroOn && hasTarget) {
+            // Position que la gyro PRÉDIT à l'instant de cette image (repère de comparaison).
+            val dtS = (nowNs - lastDetectNs) / 1e9f
+            if (dtS > 0f && dtS <= T_MAX_S) {
+                val rv = rotationSource?.rotationBetween(lastDetectNs, nowNs)
+                if (rv != null) predicted = projector?.project(target, rv)
+            }
+            val err = residualError(quad, predicted ?: target)
+            if (!plausible(err)) {
+                // Mesure qui contredit la prédiction gyro : on la REJETTE (cadre non mis à jour).
+                // Anti-blocage : après 8 rejets consécutifs on accepte (la mesure redevient maître).
+                if (++rejectStreak < 8) return
+            }
+            rejectStreak = 0
         }
         if (prevDetValid) {
             val dt = (nowNs - lastDetectNs) / 1e9
@@ -105,6 +168,71 @@ class OverlayTracker {
         hasTarget = true
         lostNs = -1L
         lastDetectNs = nowNs
+        // Résidu réinjecté : le cadre reste LÀ OÙ la gyro le prédisait (aucune marche d'escalier au
+        // recalage) puis rejoint la mesure avec τ = 40 ms. `residual` est donc l'écart entre la
+        // prédiction et la nouvelle cible, appliqué par-dessus la cible avant le ressort.
+        if (gyroOn && predicted != null) {
+            val maxResid = 0.05f * viewWidthPx
+            for (i in 0 until 8) {
+                residual[i] = (predicted[i] - target[i]).coerceIn(-maxResid, maxResid)
+            }
+        }
+    }
+
+    /**
+     * Cible du ressort à l'instant [nowNs] : détection lissée, éventuellement **projetée** par la
+     * rotation gyro accumulée depuis l'instant de prise de vue de l'ancre.
+     *
+     * Bornes : amplitude plafonnée à [T_MAX_S] (au-delà, la rotation n'est plus appliquée du tout)
+     * et fondu de sortie sur les [ROT_FADE_S] dernières ms pour éviter une marche d'escalier quand
+     * la gyro cesse d'être crédible. Renvoie une **copie** (l'appelant la modifie).
+     */
+    private fun rotatedTarget(nowNs: Long): FloatArray {
+        val base = FloatArray(8) { target[it] }
+        val src = rotationSource ?: return base
+        val proj = projector ?: return base
+        if (!hasTarget || lastDetectNs == 0L) return base
+        val dtS = (nowNs - lastDetectNs) / 1e9f
+        if (dtS <= 0f) return base
+        if (dtS >= T_MAX_S) return base          // horizon gyro dépassé : on ne projette plus
+        val w = if (dtS > T_MAX_S - ROT_FADE_S) (T_MAX_S - dtS) / ROT_FADE_S else 1f
+        val toNs = lastDetectNs + (dtS * 1e9f).toLong()
+        val rv = src.rotationBetween(lastDetectNs, toNs) ?: return base
+        if (w < 0.999f) {
+            rv[0] *= w; rv[1] *= w; rv[2] *= w
+        }
+        return proj.project(base, rv) ?: base
+    }
+
+    /** Écart max (px) entre la mesure et la position prédite. */
+    private fun residualError(quad: FloatArray, ref: FloatArray): Float {
+        var m = 0f
+        for (c in 0 until 4) {
+            val d = kotlin.math.hypot(quad[c * 2] - ref[c * 2], quad[c * 2 + 1] - ref[c * 2 + 1])
+            if (d > m) m = d
+        }
+        return m
+    }
+
+    /**
+     * Garde d'outlier (§1.2) : une mesure est plausible si son écart à la prédiction reste sous
+     * 2,5× la médiane des 10 dernières frames acceptées (+2 px de plancher, sinon la médiane d'un
+     * cadre parfaitement immobile rejetterait le moindre mouvement réel). Sans historique (moins
+     * de 5 frames), tout est accepté et sert à construire la référence.
+     */
+    private fun plausible(err: Float): Boolean {
+        if (errN < 5) { pushErr(err); return true }
+        val s = FloatArray(errN) { errHist[it] }
+        s.sort()
+        val med = s[errN / 2]
+        if (err <= 2.5f * med + 2f) { pushErr(err); return true }
+        return false
+    }
+
+    private fun pushErr(err: Float) {
+        errHist[errIdx] = err
+        errIdx = (errIdx + 1) % errHist.size
+        if (errN < errHist.size) errN++
     }
 
     /** Régime de lissage : hystérésis sur la vitesse moyenne des coins, gains interpolés. */
@@ -128,7 +256,19 @@ class OverlayTracker {
         lastSampleNs = nowNs
         // extrapolation bornée (désactivée : LEAD_MAX_S = 0)
         val lead = min(((nowNs - lastDetectNs) / 1e9f), LEAD_MAX_S)
-        val px = FloatArray(8) { target[it] + vel[it] * lead }
+        // Cible = détection lissée + rotation gyro accumulée depuis l'instant de PRISE DE VUE.
+        val px = rotatedTarget(nowNs)
+        if (lead > 0f) for (i in 0 until 8) px[i] += vel[i] * lead
+        // Résidu de recalage : décroît vers zéro avec τ = 40 ms (le cadre rejoint sa vraie place
+        // sans marche d'escalier).
+        if (residual.any { it != 0f }) {
+            val decay = exp(-dt / RESID_TAU_S)
+            if (decay < 0.002f) residual.fill(0f)
+            for (i in 0 until 8) {
+                px[i] += residual[i]
+                residual[i] *= decay
+            }
+        }
         if (!dispInit) {
             px.copyInto(disp)
             for (i in 0 until 8) dispVel[i] = 0f
@@ -188,6 +328,7 @@ class OverlayTracker {
         gainK = SPRING_K_REST
         boost = false
         prevDetValid = false
+        residual.fill(0f); errHist.fill(0f); errN = 0; errIdx = 0; rejectStreak = 0
         target.fill(0f); vel.fill(0f); prevDet.fill(0f); disp.fill(0f); dispVel.fill(0f)
     }
 }

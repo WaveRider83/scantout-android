@@ -48,6 +48,12 @@ data class DocFrame(
      * synthétiques) : les consommateurs doivent alors retomber sur leur propre horloge.
      */
     val imageNs: Long = 0L,
+    /**
+     * Rotation (degrés, `ImageProxy.imageInfo.rotationDegrees`) de la trame dont est issu [quad] :
+     * l'image redressée est tournée d'autant par rapport au capteur. Nécessaire au remap d'axes de
+     * la projection gyro (P1.3). 0 = inconnu / déjà dans le repère capteur.
+     */
+    val rotDeg: Int = 0,
 )
 
 /** Machine d'état du verrou de cible : recherche libre, puis cadre, puis cible tenue. */
@@ -477,7 +483,7 @@ class DocAnalyzer(
                 val lockAge = if (lockState == DocLockState.LOCKED) now - lockedAt else 0L
                 frame = DocFrame(
                     upright, dims.first, dims.second, tilt, DocGeometry.isAligned(tilt), sharp,
-                    lockState, lockAge, useApprox
+                    lockState, lockAge, useApprox, rotDeg = rotationDeg
                 )
                 lastValidAt = now
                 lastEmitted = frame
