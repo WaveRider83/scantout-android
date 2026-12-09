@@ -100,6 +100,12 @@ private const val HOLD_MS = 650L
 /** Fenêtre du double tap : au-delà, le tap simple agit (S1) ; rayon élargi 96 → 120 px (S6). */
 private const val DOUBLE_TAP_MS = 350L
 private const val DOUBLE_TAP_SLOP_PX = 120f
+/**
+ * P2.1 — Péremption de la mesure pour la machine à états d'affichage : le détecteur ne publie que
+ * des frames valides, donc le tracker n'apprend la perte que par péremption. 300 ms ≈ 6 périodes du
+ * détecteur à 20 fps : une frame sautée ne doit pas faire basculer l'overlay en COASTING.
+ */
+private const val STALE_NS = 300_000_000L
 /** Seuil du niveau : en dessous, la bulle et l'angle passent au vert + haptique. */
 private const val NIVEAU_THRESHOLD_DEG = 1.5f
 /** Haptique : un coup court quand on repasse sur 0 (à ±0,5°, bruit capteur). */
@@ -913,6 +919,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 if (isDoubleTap) {
                                     // 2e tap : le tap simple du 1er tap ne doit pas partir.
                                     pendingTap.job?.cancel()
+                                    // P2.4 : le double tap annule la correction en cours et repart du
+                                    // quad AFFICHÉ (force LOCKED) — sans ça, l'ancrage manuel est
+                                    // immédiatement « tiré » par l'aimant.
+                                    overlayResetTick++
                                     // Double tap : poser un coin (4 taps = contour ancré) ; 5e tap = effacer
                                     if (docMode != Settings.DOC_DETECT_OPENCV) {
                                         docMode = Settings.DOC_DETECT_OPENCV
@@ -2161,8 +2171,12 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     // Détection -> tracker, drainée dans la boucle de rendu ci-dessous (plus de LaunchedEffect
     // par frame : une coroutine de moins par image, et un seul point d'entrée main thread).
     val fedPostNs = remember { longArrayOf(-1L) }
-    // Double tap → reset du lissage (recâblage immédiat sur la détection fraîche)
-    LaunchedEffect(resetTick) { if (resetTick != 0L) tracker.reset() }
+    // Instant (elapsedRealtimeNanos) de la dernière mesure réellement injectée : sert à la
+    // péremption P2.1 qui alimente COASTING/LOST/RESET.
+    val fedAtNs = remember { longArrayOf(0L) }
+    // Double tap → P2.4 : on repart du quad AFFICHÉ (état LOCKED forcé, correction en cours
+    // annulée) sans perdre la position : `resync` ne touche pas à la géométrie affichée.
+    LaunchedEffect(resetTick) { if (resetTick != 0L) tracker.resync() }
     // Boucle de rendu : interpolation temporelle à chaque vsync (60/120 Hz)
     var out by remember { mutableStateOf<OverlayTracker.Out?>(null) }
     val lastDrawnPostNs = remember { longArrayOf(0L) }
@@ -2204,7 +2218,9 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                     else emptyList()
                     if (p.size == 4) {
                         fedPostNs[0] = key
+                        fedAtNs[0] = drawNs
                         tracker.viewWidthPx = vs.width.toFloat()
+                        tracker.viewHeightPx = vs.height.toFloat()
                         tracker.onFrame(
                             FloatArray(8) { i ->
                                 val pt = p[i / 2]
@@ -2217,6 +2233,14 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                         )
                     }
                 }
+                // P2.1 : le détecteur ne publie QUE des frames valides (jamais null) ⇒ sans ce
+                // signal de péremption, le tracker ne saurait jamais qu'il a perdu la mesure et
+                // l'overlay resterait affiché indéfiniment sur une détection morte. Grâce de
+                // STALE_MS (≈6 périodes du détecteur à 20 fps) : une frame sautée ne déclenche
+                // pas COASTING.
+                if (fedPostNs[0] != -1L && (pub == null || drawNs - fedAtNs[0] > STALE_NS)) {
+                    tracker.onFrame(null, drawNs)
+                }
                 // Aimantation renforcée : tel droit + objet centré dans le viseur → accroche franche.
                 val f = meta.value
                 tracker.boost = levelLocked && f != null && run {
@@ -2228,6 +2252,9 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                 }
                 val sampled = tracker.sample(drawNs)
                 out = sampled
+                // P2.1 : comptage des états d'affichage (transitions/min = critère de validation
+                // §8 « pas de LOST/RESET parasite sur pan lent »).
+                if (sampled != null) DocLatency.overlayState(sampled.state.ordinal)
                 // p95 de déplacement par coin : ce que l'œil voit réellement bouger (clamp et
                 // zone morte comprises). Pas d'échantillon quand le cadre est FIGÉ (maintien) ou
                 // absent — sinon on mesurerait un mouvement que l'écran n'affiche pas.
@@ -2299,6 +2326,17 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             } else {
                 androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
             })
+        // P2.1 — état LOST : correction gelée à 60 % d'opacité ⇒ indicateur explicite au centre du
+        // cadre, pour que l'utilisateur voie que le cadre n'est plus mesuré (jamais mentir).
+        if (held == null && o!!.state == OverlayTracker.State.LOST) {
+            var cx = 0f; var cy = 0f
+            mapped.forEach { cx += it.x; cy += it.y }
+            val badge = androidx.compose.ui.geometry.Offset(cx / 4f, cy / 4f)
+            val amber = Color(0xFFFFC400).copy(alpha = 0.9f)
+            drawCircle(amber, radius = 5.dp.toPx(), center = badge)
+            drawCircle(amber, radius = 13.dp.toPx(), center = badge,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+        }
         if (approx) {
             for (p in mapped) drawCircle(col, radius = 3.dp.toPx(), center = p)
             for (p in mapped) {

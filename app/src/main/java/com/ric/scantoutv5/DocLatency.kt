@@ -43,6 +43,22 @@ object DocLatency {
     private var jitterN = 0
     private var jitterIdx = 0
 
+    // États d'affichage de l'overlay (P2.1) : nombre d'échantillons par état + nombre de
+    // TRANSITIONS dans la fenêtre ⇒ transitions/min sur les 5 scènes du protocole §8.
+    private val stateCounts = IntArray(3)
+    private var stateTransitions = 0
+    private var lastState = -1
+
+    /** Échantillon d'état d'affichage ([OverlayTracker.State].ordinal) : 0 LOCKED, 1 COASTING, 2 LOST. */
+    fun overlayState(state: Int) {
+        if (state < 0 || state >= stateCounts.size) return
+        synchronized(this) {
+            stateCounts[state]++
+            if (lastState >= 0 && state != lastState) stateTransitions++
+            lastState = state
+        }
+    }
+
     /** Enregistre un segment [startNs] → [endNs]. Silencieux hors bornes. */
     fun add(k: K, startNs: Long, endNs: Long) {
         if (startNs <= 0L) return
@@ -73,13 +89,20 @@ object DocLatency {
         val fps: Float
         val snap: Array<LongArray>
         val jit: FloatArray
+        val st: IntArray
+        val tr: Int
         synchronized(this) {
             if (now - windowStart < WINDOW_MS) return
-            if (analyzed == 0 && buckets.all { it.isEmpty() } && jitterN == 0) { windowStart = now; return }
+            if (analyzed == 0 && buckets.all { it.isEmpty() } && jitterN == 0 && stateTransitions == 0) { windowStart = now; return }
             n = analyzed
             fps = analyzed * 1000f / (now - windowStart).coerceAtLeast(1L)
             snap = Array(buckets.size) { buckets[it].toLongArray().also { a -> buckets[it].clear() } }
             jit = jitter.copyOf(jitterN)
+            st = stateCounts.copyOf()
+            tr = stateTransitions
+            stateCounts.fill(0)
+            stateTransitions = 0
+            lastState = -1
             jitterN = 0
             jitterIdx = 0
             analyzed = 0
@@ -89,10 +112,11 @@ object DocLatency {
             TAG,
             String.format(
                 Locale.US,
-                "lat fps=%.1f | img->an %s | cout %s | an->main %s | main->draw %s | image->draw %s | jitter %s px",
+                "lat fps=%.1f | img->an %s | cout %s | an->main %s | main->draw %s | image->draw %s | jitter %s px | etats L%d/C%d/P%d tx%d",
                 fps, fmt(snap[K.IMG.ordinal]), fmt(snap[K.COST.ordinal]),
                 fmt(snap[K.MAIN.ordinal]), fmt(snap[K.DRAW.ordinal]),
-                fmt(snap[K.IMGNOW.ordinal]), fmtJitter(jit)
+                fmt(snap[K.IMGNOW.ordinal]), fmtJitter(jit),
+                st[0], st[1], st[2], tr
             )
         )
     }

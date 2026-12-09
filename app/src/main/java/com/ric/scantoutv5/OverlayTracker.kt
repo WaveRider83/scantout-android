@@ -2,6 +2,7 @@ package com.ric.scantoutv5
 
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sqrt
 
@@ -44,7 +45,24 @@ fun interface QuadProjector {
  * MOVE_ENTER. [GAIN_SMOOTH] évite un saut visible de raideur au passage d'un régime à l'autre.
  */
 class OverlayTracker {
-    class Out(val x: FloatArray, val alpha: Float, val active: Boolean)
+    /**
+     * État d'AFFICHAGE du tracker (P2) — distinct de [DocLockState] (confiance de MESURE, propriété
+     * du détecteur). Ne jamais fusionner les deux : l'un décrit ce que l'on croit du document,
+     * l'autre ce que l'on montre à l'utilisateur.
+     *
+     * - [LOCKED] : une mesure fraîche pilote le cadre.
+     * - [COASTING] : aucune mesure depuis moins de [COAST_MS], la gyro porte le cadre — opacité pleine.
+     * - [LOST] : aucune mesure au-delà de [COAST_MS] — correction GELÉE, opacité 60 % + indicateur.
+     * - RESET : aucune mesure depuis [RESET_S] ⇒ plus rien n'est dessiné (`sample` renvoie null).
+     */
+    enum class State { LOCKED, COASTING, LOST }
+
+    class Out(
+        val x: FloatArray,
+        val alpha: Float,
+        val active: Boolean,
+        val state: State = State.LOCKED
+    )
 
     // Réglages d'amortissement (ajustés terrain, déc. 2026)
     private val LEAD_MAX_S = 0.0f       // aucune extrapolation : le magnétisme vient du lissage, pas de l'avance
@@ -80,7 +98,38 @@ class OverlayTracker {
     private val BOOST_EMA = 0.90f
     private val BOOST_K = 380f
     private val BOOST_SNAP = 14f
-    private val SNAP = 8f
+
+    // --- Zone morte à hystérésis (P2.2) ---------------------------------------------------------
+    // Remplace le `SNAP = 8 px` dur, qui n'avait aucune hystérésis : au seuil, il faisait osciller
+    // le cadre entre « collé » et « libre » — un chattering visuellement pire que le jitter qu'il
+    // corrigeait. Deux seuils, exprimés par axe en px pour une vue de 1440 px de large :
+    //  - on n'ENTRE en mouvement que si l'écart dépasse [DEADZONE_ENTER_PX] (10 px) ;
+    //  - on ne se REPOSE (collage exact sur la cible) qu'en dessous de [DEADZONE_EXIT_PX] (4 px).
+    // Entre les deux, l'état est retenu : un bruit de détection de ±3 px ne fait donc plus bouger
+    // le cadre du tout. Le mode rattrapage et le boost contournent la zone morte (voir sample()).
+    private val DEADZONE_ENTER_PX = 10f
+    private val DEADZONE_EXIT_PX = 4f
+    /** true = le cadre suit la mesure ; false = cadre posé (zone morte). */
+    private var following = false
+
+    // --- Mode rattrapage (P2.3) -----------------------------------------------------------------
+    // Objectif : l'aimant ne doit pas devenir un boulet dès qu'on pan. Un écart de mesure supérieur
+    // à [CATCHUP_FRAC] de la diagonale de la vue, tenu pendant [CATCHUP_HOLD_S], double ω (⇒ k ×4,
+    // amortissement c = 2√k recalculé) et contourne la zone morte pendant [CATCHUP_BOOST_S].
+    // Indépendant de [boost], qui garde sa sémantique « tel droit + objet centré ».
+    private val CATCHUP_FRAC = 0.08f
+    private val CATCHUP_HOLD_S = 0.100f
+    private val CATCHUP_BOOST_S = 0.300f
+    private var catchUpSinceNs = -1L
+    private var catchUpUntilNs = 0L
+
+    // --- Machine à états d'affichage (P2.1) ------------------------------------------------------
+    /** Aucune mesure pendant [COAST_MS] ⇒ COASTING (gyro seule). */
+    private val COAST_MS = 0.150f
+    /** Aucune mesure pendant [RESET_S] ⇒ RESET, overlay effacé (palier décidé par Ric). */
+    private val RESET_S = 3.0f
+    /** Opacité de l'état LOST (correction gelée + indicateur). */
+    private val LOST_ALPHA = 0.6f
 
     /**
      * Clamp anti-saut dur : déplacement MAXIMAL du cadre dessiné **par axe** et par pas de dessin,
@@ -94,6 +143,9 @@ class OverlayTracker {
 
     /** Largeur de la vue en px : met le clamp anti-saut à l'échelle de l'écran (défaut = 1440). */
     @Volatile var viewWidthPx: Float = 1440f
+
+    /** Hauteur de la vue en px : sert uniquement à la diagonale du mode rattrapage (P2.3). */
+    @Volatile var viewHeightPx: Float = 1440f
 
     // --- Couche gyro (P1) -----------------------------------------------------------------------
     // La gyro **rattrape le présent**, elle n'extrapole jamais : LEAD_MAX_S reste 0 et la rotation
@@ -269,52 +321,116 @@ class OverlayTracker {
                 residual[i] *= decay
             }
         }
+        // --- Machine à états d'AFFICHAGE (P2.1) --------------------------------------------------
+        // Les transitions ne lisent QUE `lostNs`, posé par onFrame(null) sur signal du détecteur :
+        // ni la gyro, ni l'aimant, ni une projection ne peuvent réarmer ce compteur — c'est
+        // exactement ce que vérifie OverlayTrackerStateTest (pas de reset prématuré à 2 s de gyro
+        // en mouvement, reset seulement à 3 s sur absence de MESURE).
+        val state: State
+        var alpha = 1f
+        if (lostNs >= 0L) {
+            val t = (nowNs - lostNs) / 1e9f
+            when {
+                t < COAST_MS -> state = State.COASTING
+                t < RESET_S -> { state = State.LOST; alpha = LOST_ALPHA }
+                else -> { reset(); return null }   // RESET : effacement (palier 3 s, décision Ric)
+            }
+        } else {
+            state = State.LOCKED
+        }
         if (!dispInit) {
             px.copyInto(disp)
             for (i in 0 until 8) dispVel[i] = 0f
             dispInit = true
+            following = false
+        } else if (state == State.LOST) {
+            // COASTING écoulé : correction GELÉE. Plus de ressort, plus de rotation (la gyro est de
+            // toute façon bornée à 150 ms) : le cadre reste où il est, à 60 % d'opacité, jusqu'au
+            // RESET à 3 s. L'aimant ne peut donc plus rien « tirer » après la perte de mesure.
+            for (i in 0 until 8) dispVel[i] = 0f
         } else {
-            val k = gainK
-            val c = 2f * sqrt(k)
-            // Zone de verrouillage « aimant » : si tous les axes sont à moins de 8 px de la cible
-            // et que le ressort bouge lentement, on colle exactement (plus de frémissement résiduel).
-            val snap = if (boost) BOOST_SNAP else SNAP
-            var closeAll = true
-            for (i in 0 until 8) {
-                if (kotlin.math.abs(px[i] - disp[i]) >= snap || kotlin.math.abs(dispVel[i]) >= 30f) { closeAll = false; break }
-            }
-            if (closeAll) {
-                px.copyInto(disp)
-                for (i in 0 until 8) dispVel[i] = 0f
-            } else {
-                // Clamp anti-saut : le cadre dessiné ne peut pas se déplacer de plus de
-                // `step` px (à l'échelle de la vue) par pas de dessin, quel que soit le gain.
-                val maxStep = MAX_STEP_PX_1440 * (viewWidthPx / 1440f)
-                for (i in 0 until 8) {
-                    val a = k * (px[i] - disp[i]) - c * dispVel[i]
-                    dispVel[i] += a * dt
-                    val from = disp[i]
-                    val to = (from + dispVel[i] * dt).coerceIn(from - maxStep, from + maxStep)
-                    // Anti-emballement : la vitesse du ressort suit le déplacement réellement
-                    // effectué (sinon elle s'accumule tant que le clamp bride le mouvement).
-                    dispVel[i] = (to - from) / dt
-                    disp[i] = to
-                }
-            }
+            onSampleSpring(px, nowNs, dt)
         }
-        // fondu sur perte de détection
-        var alpha = 1f
-        if (lostNs >= 0L) {
-            val held = 0.15f
-            val fade = 0.25f
-            val t = (nowNs - lostNs) / 1e9f
-            alpha = when {
-                t < held -> 1f
-                t < held + fade -> 1f - (t - held) / fade
-                else -> { reset(); return null }
-            }
+        return Out(disp.copyOf(), alpha, lostNs < 0L, state)
+    }
+
+    /**
+     * Un pas de ressort d'affichage, avec la zone morte à hystérésis (P2.2) et le mode rattrapage
+     * (P2.3). Isolé de [sample] pour que la machine à états reste lisible.
+     */
+    private fun onSampleSpring(px: FloatArray, nowNs: Long, dt: Float) {
+        var err = 0f
+        for (i in 0 until 8) {
+            val d = abs(px[i] - disp[i])
+            if (d > err) err = d
         }
-        return Out(disp.copyOf(), alpha, lostNs < 0L)
+        // Mode rattrapage : écart > 8 % de la diagonale tenu > 100 ms ⇒ ω doublé pendant 300 ms.
+        val diag = hypot(viewWidthPx, viewHeightPx)
+        if (err > CATCHUP_FRAC * diag) {
+            if (catchUpSinceNs < 0L) catchUpSinceNs = nowNs
+            else if ((nowNs - catchUpSinceNs) / 1e9f >= CATCHUP_HOLD_S) catchUpUntilNs = nowNs + (CATCHUP_BOOST_S * 1e9f).toLong()
+        } else {
+            catchUpSinceNs = -1L
+        }
+        val catchingUp = nowNs < catchUpUntilNs
+        // Le boost « tel droit + objet centré » garde son hystérésis historique (14 px) ; le mode
+        // rattrapage contourne purement et simplement la zone morte.
+        val enterPx = if (boost) 0f else DEADZONE_ENTER_PX
+        val exitPx = if (boost) BOOST_SNAP else DEADZONE_EXIT_PX
+        if (catchingUp) {
+            following = true
+        } else if (!following && err > enterPx) {
+            following = true
+        }
+        var slowVel = true
+        for (i in 0 until 8) if (abs(dispVel[i]) >= 30f) { slowVel = false; break }
+        if (following && !catchingUp && err < exitPx && slowVel) {
+            // Zone morte : on colle exactement sur la cible puis on se repose (état retenu tant
+            // que l'écart ne repasse pas au-dessus du seuil d'entrée).
+            px.copyInto(disp)
+            for (i in 0 until 8) dispVel[i] = 0f
+            following = false
+            return
+        }
+        if (!following) return   // cadre posé : aucun mouvement, aucune dérive
+        val k = gainK * (if (catchingUp) 4f else 1f)   // ω doublé ⇔ k ×4
+        val c = 2f * sqrt(k)
+        // Clamp anti-saut : le cadre dessiné ne peut pas se déplacer de plus de
+        // `step` px (à l'échelle de la vue) par pas de dessin, quel que soit le gain.
+        val maxStep = MAX_STEP_PX_1440 * (viewWidthPx / 1440f)
+        for (i in 0 until 8) {
+            val a = k * (px[i] - disp[i]) - c * dispVel[i]
+            dispVel[i] += a * dt
+            val from = disp[i]
+            val to = (from + dispVel[i] * dt).coerceIn(from - maxStep, from + maxStep)
+            // Anti-emballement : la vitesse du ressort suit le déplacement réellement effectué.
+            dispVel[i] = (to - from) / dt
+            disp[i] = to
+        }
+    }
+
+    /**
+     * Double tap (P2.4) : « repart du quad affiché ». Force l'état LOCKED, ANNULE la correction en
+     * cours (vitesse de ressort, résidu de recalage, historique d'outliers) **sans** perdre la
+     * position affichée : le cadre reste exactement là où l'utilisateur l'a tapé, et la zone morte
+     * le maintient immobile au lieu de le laisser courir vers une mesure retardée.
+     */
+    fun resync() {
+        if (!hasTarget) return
+        // La cible EST le quad affiché : sinon la mesure précédente (éventuellement à des dizaines
+        // de px) continuerait de tirer le cadre juste après le geste — exactement le défaut §9.6.
+        disp.copyInto(target)
+        for (i in 0 until 8) dispVel[i] = 0f
+        vel.fill(0f)
+        prevDetValid = false
+        residual.fill(0f)
+        errHist.fill(0f); errN = 0; errIdx = 0; rejectStreak = 0
+        lostNs = -1L               // force LOCKED
+        lastSampleNs = 0L
+        lastDetectNs = 0L          // aucun crédit gyro tant qu'une nouvelle mesure n'est pas arrivée
+        following = false          // cadre posé : aucun mouvement tant que la mesure ne bouge pas
+        catchUpSinceNs = -1L
+        catchUpUntilNs = 0L
     }
 
     fun reset() {
@@ -323,6 +439,9 @@ class OverlayTracker {
         lostNs = -1L
         lastDetectNs = 0L
         lastSampleNs = 0L
+        following = false
+        catchUpSinceNs = -1L
+        catchUpUntilNs = 0L
         moving = false
         gainEma = TARGET_EMA_REST
         gainK = SPRING_K_REST
