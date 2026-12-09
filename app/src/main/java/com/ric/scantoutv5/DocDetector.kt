@@ -42,6 +42,12 @@ data class DocFrame(
     val manual: Boolean = false,
     /** Horodatage `elapsedRealtimeNanos` de la publication vers l'UI (mesure latence main→draw). */
     val postNs: Long = 0L,
+    /**
+     * Horodatage `elapsedRealtimeNanos` de la PRISE DE VUE de l'image analysée
+     * (`ImageProxy.imageInfo.timestamp`, même base d'horloge). 0 = inconnu (ML Kit, frames
+     * synthétiques) : les consommateurs doivent alors retomber sur leur propre horloge.
+     */
+    val imageNs: Long = 0L,
 )
 
 /** Machine d'état du verrou de cible : recherche libre, puis cadre, puis cible tenue. */
@@ -80,6 +86,8 @@ class DocAnalyzer(
 
     private val main = Handler(Looper.getMainLooper())
     private var lastAttemptAt = 0L
+    /** `imageInfo.timestamp` de l'image en cours d'analyse (base elapsedRealtimeNanos). */
+    private var imageTsNs = 0L
     private var lastValidAt = 0L
     private var lastEmitted: DocFrame? = null
     private var lastLogAt = 0L
@@ -242,6 +250,10 @@ class DocAnalyzer(
             if (!ensureOpenCv()) return
 
             t0 = SystemClock.elapsedRealtimeNanos()
+            // Horodatage de prise de vue de CETTE image (base elapsedRealtimeNanos, comme t0) :
+            // transporté jusqu'à l'overlay pour que le tracker raisonne sur la vraie base de temps
+            // de la mesure et non sur l'heure du callback (voir DocFrame.imageNs).
+            imageTsNs = image.imageInfo.timestamp
             DocLatency.add(DocLatency.K.IMG, image.imageInfo.timestamp, t0)
             val src = toGray(image) ?: return
             val rotationDeg = image.imageInfo.rotationDegrees
@@ -1461,7 +1473,10 @@ class DocAnalyzer(
      */
     private fun post(frame: DocFrame?) {
         val at = SystemClock.elapsedRealtimeNanos()
-        pendingFrame.set(frame?.copy(postNs = at))
+        // imageNs : heure de PRISE DE VUE de l'image qui a produit cette mesure (base
+        // elapsedRealtimeNanos). Transportée ici, au seul point de publication, pour que toutes
+        // les voies (détection auto, LK verrouillé, coins manuels, trait) la reçoivent.
+        pendingFrame.set(frame?.copy(postNs = at, imageNs = imageTsNs))
         if (publishQueued.compareAndSet(false, true)) main.post(publishRunnable)
     }
 

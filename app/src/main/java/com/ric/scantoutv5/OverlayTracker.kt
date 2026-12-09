@@ -12,7 +12,10 @@ import kotlin.math.sqrt
  *   (rattrapage rapide), avec **hystérésis** pour ne pas osciller entre les deux régimes,
  * - sur perte de détection : maintien 150 ms puis fondu sur 250 ms, puis abandon.
  *
- * Toutes les coordonnées sont en pixels d'écran, horodatage en nanoTime.
+ * Toutes les coordonnées sont en pixels d'écran. Les horodatages sont en
+ * `SystemClock.elapsedRealtimeNanos` (même base que `ImageProxy.imageInfo.timestamp`, donc
+ * l'appelant peut nourrir [onFrame] avec l'heure de PRISE DE VUE de l'image mesurée : la vitesse
+ * est alors une vitesse réelle, pas une vitesse de callback).
  *
  * Réglage fin (jugement au doigt sur S22, UNE constante à la fois) : les quatre constantes
  * [MOVE_ENTER], [MOVE_EXIT] (seuils d'hystérésis de vitesse, px/s) et les couples
@@ -59,6 +62,19 @@ class OverlayTracker {
     private val BOOST_K = 380f
     private val BOOST_SNAP = 14f
     private val SNAP = 8f
+
+    /**
+     * Clamp anti-saut dur : déplacement MAXIMAL du cadre dessiné **par axe** et par pas de dessin,
+     * exprimé en px pour une vue de 1440 px de large puis mis à l'échelle de la vue réelle
+     * ([viewWidthPx]) — soit au plus 8·√2 ≈ 11,3 px de déplacement d'un coin en diagonale. Bornage
+     * par axe, comme [SNAP]. Garde-fou indépendant de tout réglage de gain : une détection
+     * aberrante (coin qui saute de 80 px) ne peut plus déplacer le cadre de plus d'un pas d'un
+     * coup. Ne concerne que le ressort ; la zone de verrouillage « aimant » reste intacte.
+     */
+    private val MAX_STEP_PX_1440 = 8f
+
+    /** Largeur de la vue en px : met le clamp anti-saut à l'échelle de l'écran (défaut = 1440). */
+    @Volatile var viewWidthPx: Float = 1440f
 
     /** Quadri interpolé vers la détection courante, null si rien n'a jamais été vu. */
     fun onFrame(quad: FloatArray?, nowNs: Long) {
@@ -131,10 +147,18 @@ class OverlayTracker {
                 px.copyInto(disp)
                 for (i in 0 until 8) dispVel[i] = 0f
             } else {
+                // Clamp anti-saut : le cadre dessiné ne peut pas se déplacer de plus de
+                // `step` px (à l'échelle de la vue) par pas de dessin, quel que soit le gain.
+                val maxStep = MAX_STEP_PX_1440 * (viewWidthPx / 1440f)
                 for (i in 0 until 8) {
                     val a = k * (px[i] - disp[i]) - c * dispVel[i]
                     dispVel[i] += a * dt
-                    disp[i] += dispVel[i] * dt
+                    val from = disp[i]
+                    val to = (from + dispVel[i] * dt).coerceIn(from - maxStep, from + maxStep)
+                    // Anti-emballement : la vitesse du ressort suit le déplacement réellement
+                    // effectué (sinon elle s'accumule tant que le clamp bride le mouvement).
+                    dispVel[i] = (to - from) / dt
+                    disp[i] = to
                 }
             }
         }
