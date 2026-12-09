@@ -365,7 +365,13 @@ object GroupsStore {
     @Synchronized
     fun renamePageEverywhere(context: Context, oldName: String, newName: String) {
         val (groups, active) = loadRaw(context)
-        persist(context, groups.map { g -> g.copy(pages = g.pages.map { if (it == oldName) newName else it }) })
+        persist(context, groups.map { g ->
+            g.copy(
+                pages = g.pages.map { if (it == oldName) newName else it },
+                cover = g.cover?.let { if (it == oldName) newName else it },
+                textPage = g.textPage?.let { if (it == oldName) newName else it }
+            )
+        })
     }
 
     /** Noms de fichiers appartenant à au moins un groupe. */

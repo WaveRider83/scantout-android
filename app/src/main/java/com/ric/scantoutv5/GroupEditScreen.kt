@@ -329,6 +329,7 @@ fun GroupEditScreen(
                                     if (text.isNotBlank()) {
                                         OcrSelectionStore.save(context, f.name, zones.map { it.text })
                                         OcrSelectionStore.saveText(context, f.name, text)
+                                        AutoRename.maybeRename(context, f)
                                     }
                                 }
                                 done++
@@ -368,6 +369,7 @@ fun GroupEditScreen(
                                         if (text.isNotBlank()) {
                                             OcrSelectionStore.save(context, f.name, zones.map { it.text })
                                             OcrSelectionStore.saveText(context, f.name, text)
+                                            AutoRename.maybeRename(context, f)
                                         }
                                     }
                                     done++
