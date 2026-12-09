@@ -3,6 +3,19 @@ package com.ric.scantoutv5
 import android.content.Context
 import java.io.File
 
+/** Origine d'une suggestion, exposée à l'UI (icône de tuile + mode « Branche »). */
+enum class SuggestionSource {
+    /** Token issu du texte OCR des captures fournies par l'appelant (ancre / fichiers / pages des groupes choisis). */
+    OCR,
+    /** Nom ou note de groupe explicite fourni par l'appelant (ou de sa branche). */
+    GROUP,
+    /** Repli : OCR atteint implicitement (pages voisines, parents, sous-groupes) ou index global. */
+    RECENT,
+}
+
+/** Suggestion de nommage + son origine. Le classement reste porté par [Suggestions]. */
+data class Suggestion(val text: String, val source: SuggestionSource)
+
 /**
  * Suggestions de nommage hiérarchisées :
  *  1. OCR de la capture ancre SEULE en premier (renommage d'une capture), puis pages
@@ -11,6 +24,10 @@ import java.io.File
  *  3. suggestions des sous-groupes (noms, notes, OCR de leurs pages) ;
  *  4. index global (SuggestIndex) en dernier recours.
  * Déduplication insensible à la casse, premier rang gagnant.
+ *
+ * Chaque entrée porte sa [SuggestionSource] : seules les captures explicitement fournies
+ * (ancre, fichiers, pages de groupes choisis) et les noms/notes de groupes explicites comptent
+ * comme « branche » ; le reste (voisins, parents, sous-groupes, index global) est tagué RECENT.
  */
 object Suggestions {
 
@@ -102,38 +119,57 @@ object Suggestions {
         return out
     }
 
-    fun ranked(
+    /** Accumulateur ordonné + dédup insensible à la casse, premier rang gagnant. */
+    private class Acc {
+        private val map = LinkedHashMap<String, Suggestion>()
+        fun add(list: List<String>, source: SuggestionSource) {
+            list.forEach { raw ->
+                val k = raw.trim()
+                if (k.isNotEmpty()) map.putIfAbsent(k.uppercase(), Suggestion(k, source))
+            }
+        }
+        fun addAll(list: List<Suggestion>) {
+            list.forEach { s ->
+                val k = s.text.trim()
+                if (k.isNotEmpty()) map.putIfAbsent(k.uppercase(), if (k == s.text) s else s.copy(text = k))
+            }
+        }
+        fun toList(): List<Suggestion> = map.values.toList()
+        val isEmpty: Boolean get() = map.isEmpty()
+    }
+
+    fun rankedTyped(
         context: Context,
         anchor: File? = null,
         files: List<File> = emptyList(),
         groupIds: List<String> = emptyList(),
         includeGlobal: Boolean = true,
-    ): List<String> {
-        val out = LinkedHashSet<String>()
-        fun addAll(list: List<String>) { list.forEach { t -> val k = t.trim(); if (k.isNotEmpty()) out.add(k) } }
+    ): List<Suggestion> {
+        val out = Acc()
 
         val groups = GroupsStore.list(context)
         val byId = groups.associateBy { it.id }
         val selected = groupIds.mapNotNull { byId[it] }
+        val explicitPages = selected.flatMap { it.pages }.toSet()
 
         // 1a. OCR de la capture en cours, seul (prioritaire)
         if (anchor != null) {
-            addAll(tokensOf(context, listOf(anchor.name)))
-            // 1b. Pages voisines du même groupe (moins prioritaires)
+            out.add(tokensOf(context, listOf(anchor.name)), SuggestionSource.OCR)
+            // 1b. Pages voisines du même groupe (moins prioritaires) — atteintes implicitement
             val groupOfAnchor = selected.firstOrNull { anchor.name in it.pages }
                 ?: GroupsStore.groupsOf(context, anchor.name).firstOrNull()
             val near = groupOfAnchor?.let { nearestPages(it, anchor.name).drop(1).take(6) } ?: emptyList()
-            addAll(tokensOf(context, near))
-            addAll(ocrWords(OcrSelectionStore.loadText(context, anchor.name), 12))
+            out.add(tokensOf(context, near), SuggestionSource.RECENT)
+            out.add(ocrWords(OcrSelectionStore.loadText(context, anchor.name), 12), SuggestionSource.OCR)
         } else {
-            addAll(tokensOf(context, files.map { it.name }))
-            for (f in files.take(4)) addAll(ocrWords(OcrSelectionStore.loadText(context, f.name), 6))
+            out.add(tokensOf(context, files.map { it.name }), SuggestionSource.OCR)
+            for (f in files.take(4)) out.add(ocrWords(OcrSelectionStore.loadText(context, f.name), 6), SuggestionSource.OCR)
         }
 
         // 2. Direct : éléments choisis (groupes explicites) — nom, notes, pages propres
         for (g in selected) {
-            addAll(groupDirectTokens(g))
-            addAll(tokensOf(context, g.pages))
+            out.add(groupDirectTokens(g), SuggestionSource.GROUP)
+            out.add(tokensOf(context, g.pages), SuggestionSource.OCR)
         }
         // sans groupe explicite mais avec fichiers : rien de plus ici (déjà tier 1)
 
@@ -149,36 +185,46 @@ object Suggestions {
         }
         for (pid in parentIds) {
             val p = byId[pid] ?: continue
-            addAll(groupDirectTokens(p))
-            addAll(tokensOf(context, p.pages))
+            out.add(groupDirectTokens(p), SuggestionSource.GROUP)
+            out.add(tokensOf(context, p.pages), SuggestionSource.RECENT)
         }
 
         // 3. Sous-groupes (noms, notes, OCR de leurs pages) — liste déjà chargée, pas de re-parse
         for (g in selected) {
             for (sub in subtreeOf(groups, g.id)) {
-                addAll(groupDirectTokens(sub))
-                addAll(tokensOf(context, sub.pages))
+                out.add(groupDirectTokens(sub), SuggestionSource.GROUP)
+                out.add(
+                    tokensOf(context, sub.pages),
+                    if (sub.pages.all { it in explicitPages }) SuggestionSource.OCR else SuggestionSource.RECENT,
+                )
             }
         }
         // ancre sans groupe explicite : inclure quand même le groupe de l'ancre et ses sous-groupes
         if (selected.isEmpty() && anchor != null) {
             GroupsStore.groupsOf(context, anchor.name).forEach { g ->
-                addAll(groupDirectTokens(g))
-                addAll(tokensOf(context, g.pages.filter { it != anchor.name }))
+                out.add(groupDirectTokens(g), SuggestionSource.GROUP)
+                out.add(tokensOf(context, g.pages.filter { it != anchor.name }), SuggestionSource.RECENT)
                 for (sub in subtreeOf(groups, g.id)) {
-                    addAll(groupDirectTokens(sub))
-                    addAll(tokensOf(context, sub.pages))
+                    out.add(groupDirectTokens(sub), SuggestionSource.GROUP)
+                    out.add(tokensOf(context, sub.pages), SuggestionSource.RECENT)
                 }
             }
         }
 
         // 4. Index global en dernier recours, plafonné : au-delà de ~40 entrées c'est du bruit
-        if (includeGlobal) addAll(SuggestIndex.suggest(context, limit = 40))
+        if (includeGlobal) out.add(SuggestIndex.suggest(context, limit = 40), SuggestionSource.RECENT)
 
-        // dédup insensible à la casse, premier rang gagnant
-        val seen = HashSet<String>()
-        return out.filter { seen.add(it.uppercase()) }
+        return out.toList()
     }
+
+    /** Variante texte (compatibilité) : mêmes entrées, mêmes rangs. */
+    fun ranked(
+        context: Context,
+        anchor: File? = null,
+        files: List<File> = emptyList(),
+        groupIds: List<String> = emptyList(),
+        includeGlobal: Boolean = true,
+    ): List<String> = rankedTyped(context, anchor, files, groupIds, includeGlobal).map { it.text }
 
     /** Tokens classés par date : pages déjà triées de la plus récente à la plus ancienne ; le token vu dans la page la plus récente passe d'abord. */
     private fun tokensByDate(context: Context, pageNamesNewestFirst: List<String>): List<String> {
@@ -207,8 +253,9 @@ object Suggestions {
      * racine incluse, le groupe actif lui-même, et ses sous-groupes. Aucune prise en compte des
      * captures hors groupe, des groupes hors branche, ni de l'index global.
      * Classement par date (pages les plus récentes d'abord), fréquence à date égale.
+     * Les noms/notes sont tagués GROUP, l'OCR de la branche OCR : tout est « branche ».
      */
-    fun rankedForActiveGroup(context: Context, groupId: String): List<String> {
+    fun rankedForActiveGroup(context: Context, groupId: String): List<Suggestion> {
         val groups = GroupsStore.list(context)
         val byId = groups.associateBy { it.id }
         val active = byId[groupId] ?: return emptyList()
@@ -223,47 +270,44 @@ object Suggestions {
         }
         val branch = chain.toList() + listOf(active) + subtreeOf(groups, active.id)
 
-        val out = LinkedHashSet<String>()
-        fun addAll(list: List<String>) { list.forEach { t -> val k = t.trim(); if (k.isNotEmpty()) out.add(k) } }
+        val out = Acc()
 
         // 1. Noms et notes de la branche : l'actif d'abord, puis ses sous-groupes, puis les ancêtres (du plus proche au plus haut)
-        addAll(groupDirectTokens(active))
-        for (g in subtreeOf(groups, active.id)) addAll(groupDirectTokens(g))
-        for (g in chain.toList().asReversed()) addAll(groupDirectTokens(g))
+        out.add(groupDirectTokens(active), SuggestionSource.GROUP)
+        for (g in subtreeOf(groups, active.id)) out.add(groupDirectTokens(g), SuggestionSource.GROUP)
+        for (g in chain.toList().asReversed()) out.add(groupDirectTokens(g), SuggestionSource.GROUP)
         // 2. OCR des pages de toute la chaîne + branche, de la plus récente à la plus ancienne (mtime du fichier)
         val allPages = branch.flatMap { g ->
             g.pages.map { File(CapturesStore.scansDir(context), it) }
         }.filter { it.exists() }
-        addAll(tokensByDate(context, allPages.sortedByDescending { it.lastModified() }.map { it.name }))
+        out.add(tokensByDate(context, allPages.sortedByDescending { it.lastModified() }.map { it.name }), SuggestionSource.OCR)
 
-        val seen = HashSet<String>()
-        return out.filter { seen.add(it.uppercase()) }
-    }
-
-    /** Alias explicite : suggestions pour une branche de groupe (le groupe actif dans les usages courants). */
-    fun rankedForGroup(context: Context, groupId: String): List<String> = rankedForActiveGroup(context, groupId)
-
-    /**
-     * POINT D'ENTRÉE UNIQUE des suggestions de nommage.
-     * Règle : si des groupes explicites sont fournis → ranked() sur eux.
-     * Sinon → branches des groupes auxquels APPARIENNENT les fichiers (par fréquence, 2 max),
-     *        sinon branche du groupe actif, PUIS le reste (fichiers, ancre, parent, index global).
-     * Tout écran qui veut des suggestions par défaut doit appeler ceci — pas ranked() directement.
-     */
-    fun default(context: Context, anchor: File? = null, files: List<File> = emptyList(), groupIds: List<String> = emptyList(), includeGlobal: Boolean = true): List<String> {
-        val base = ranked(context, anchor = anchor, files = files, groupIds = groupIds, includeGlobal = includeGlobal)
-        if (groupIds.isNotEmpty()) return base
-        val out = LinkedHashSet<String>()
-        // Groupes des fichiers partagés/renommés (les plus fréquents d'abord)
-        val fileGroups = files.flatMap { f -> GroupsStore.groupsOf(context, f.name).map { it.id } }
-            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.take(2)
-        for (gid in fileGroups) addAllSafe(out, rankedForGroup(context, gid))
-        if (out.isEmpty()) {
-            GroupsStore.activeGroupId(context)?.let { addAllSafe(out, rankedForGroup(context, it)) }
-        }
-        addAllSafe(out, base)
         return out.toList()
     }
 
-    private fun addAllSafe(out: LinkedHashSet<String>, list: List<String>) { list.forEach { t -> val k = t.trim(); if (k.isNotEmpty()) out.add(k) } }
+    /** Alias explicite (texte) : suggestions pour une branche de groupe. */
+    fun rankedForGroup(context: Context, groupId: String): List<String> =
+        rankedForActiveGroup(context, groupId).map { it.text }
+
+    /**
+     * POINT D'ENTRÉE UNIQUE des suggestions de nommage.
+     * Règle : si des groupes explicites sont fournis → rankedTyped() sur eux.
+     * Sinon → branches des groupes auxquels APPARTIENNENT les fichiers (par fréquence, 2 max),
+     *        sinon branche du groupe actif, PUIS le reste (fichiers, ancre, parent, index global).
+     * Tout écran qui veut des suggestions par défaut doit appeler ceci — pas ranked() directement.
+     */
+    fun default(context: Context, anchor: File? = null, files: List<File> = emptyList(), groupIds: List<String> = emptyList(), includeGlobal: Boolean = true): List<Suggestion> {
+        val base = rankedTyped(context, anchor = anchor, files = files, groupIds = groupIds, includeGlobal = includeGlobal)
+        if (groupIds.isNotEmpty()) return base
+        val out = Acc()
+        // Groupes des fichiers partagés/renommés (les plus fréquents d'abord)
+        val fileGroups = files.flatMap { f -> GroupsStore.groupsOf(context, f.name).map { it.id } }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.take(2)
+        for (gid in fileGroups) out.addAll(rankedForActiveGroup(context, gid))
+        if (out.isEmpty) {
+            GroupsStore.activeGroupId(context)?.let { out.addAll(rankedForActiveGroup(context, it)) }
+        }
+        out.addAll(base)
+        return out.toList()
+    }
 }
