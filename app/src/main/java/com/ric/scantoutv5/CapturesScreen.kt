@@ -511,7 +511,7 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
 }
 
 @Composable
-private fun RenameCaptureDialog(file: File, suggestions: List<String>, onDismiss: () -> Unit, onRenamed: (File) -> Unit, refreshSuggestions: (() -> List<String>)? = null) {
+private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDismiss: () -> Unit, onRenamed: (File) -> Unit, refreshSuggestions: (() -> List<Suggestion>)? = null) {
     val context = LocalContext.current
     var name by remember(file.absolutePath) { mutableStateOf(file.nameWithoutExtension) }
     var dynSuggestions by remember(file.absolutePath) { mutableStateOf(suggestions) }
@@ -529,7 +529,7 @@ private fun RenameCaptureDialog(file: File, suggestions: List<String>, onDismiss
             Column {
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
-                                    SuggestionChips(dynSuggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
+                                    SuggestionChips(dynSuggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth(), rememberKey = "rename")
             }
         },
         confirmButton = {
@@ -590,11 +590,15 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
         if (groupIds.isNotEmpty() || secs.size > 1) secs else null
     }
     val groupNameSugs = remember(files, groupIds) { groupNameSuggestions(context, files, groupIds) }
-    val allSuggestions = remember(files, groupIds) { (groupNameSugs + Suggestions.default(context, files = files, groupIds = groupIds)).distinct() }
+    val allSuggestions = remember(files, groupIds) {
+        (groupNameSugs.map { Suggestion(it, SuggestionSource.GROUP) }
+            + Suggestions.default(context, files = files, groupIds = groupIds))
+            .distinctBy { it.text.uppercase() }
+    }
     var asPdf by remember { mutableStateOf<Boolean?>(null) }
     var pdfLayoutKey by remember { mutableStateOf(Settings.pdfLayout(context)) }
     var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
-    var name by remember(files) { mutableStateOf(groupNameSugs.firstOrNull() ?: allSuggestions.firstOrNull() ?: "captures_ocr") }
+    var name by remember(files) { mutableStateOf(groupNameSugs.firstOrNull() ?: allSuggestions.firstOrNull()?.text ?: "captures_ocr") }
     val missingOcr = remember(files) { files.count { ocrTextOf(context, it).isNullOrBlank() } }
     var analyzeMissing by remember { mutableStateOf(true) }
     var analyzing by remember { mutableStateOf(false) }
@@ -622,7 +626,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
             Column {
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
-                                    SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
+                                    SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth(), rememberKey = "share")
                 if (step == true && missingOcr > 0) {
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
