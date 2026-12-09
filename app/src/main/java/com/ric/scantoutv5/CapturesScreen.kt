@@ -145,8 +145,22 @@ private fun groupsShareText(context: android.content.Context, sections: List<Sha
         }
     }
 
-private fun sharePlainText(context: android.content.Context, files: List<File>): String =
-    files.mapNotNull { f -> ocrTextOf(context, f)?.let { "— ${f.name} —\n$it" } }.joinToString("\n\n")
+private fun sharePlainText(context: android.content.Context, files: List<File>, sections: List<ShareSection>? = null): String {
+    fun block(f: File): String = buildString {
+        append("— ").append(f.name).append(" —\n")
+        append(ocrTextOf(context, f)?.trim()?.takeIf { it.isNotEmpty() } ?: "(pas d'OCR)")
+    }
+    if (sections != null) {
+        return sections.joinToString("\n\n") { sec ->
+            buildString {
+                sec.title?.let { append("═══ ").append(it).append(" ═══\n") }
+                sec.notes?.takeIf { it.isNotBlank() }?.let { append(it).append("\n") }
+                sec.files.forEachIndexed { i, f -> if (i > 0) append("\n\n"); append(block(f)) }
+            }.trimEnd()
+        }
+    }
+    return files.joinToString("\n\n") { block(it) }
+}
 
 private suspend fun ocrCaptureFile(context: android.content.Context, f: File): Boolean = withContext(Dispatchers.Default) {
     runCatching {
@@ -449,7 +463,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
 }.getOrNull()
 private suspend fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
-    val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files) }
+    val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files, sections) }
     val safe = sanitizeFileName(baseName)
     if (asPdf) {
         val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) }
