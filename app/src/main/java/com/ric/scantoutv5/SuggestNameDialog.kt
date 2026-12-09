@@ -18,13 +18,14 @@ import java.io.File
 internal fun SuggestNameDialog(
     title: String,
     initial: String,
-    suggestions: List<String>,
+    suggestions: List<Suggestion>,
     confirmLabel: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
     parentName: String? = null,
     atRoot: Boolean = false,
-    onAtRootChange: (Boolean) -> Unit = {}
+    onAtRootChange: (Boolean) -> Unit = {},
+    rememberKey: String = "group-name"
 ) {
     var name by remember(initial) { mutableStateOf(initial) }
     AlertDialog(
@@ -50,7 +51,7 @@ internal fun SuggestNameDialog(
                         Text("Créer à la racine (sinon dans « $parentName »)", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                                    SuggestionChips(suggestions.distinct(), onPick = { name = it }, modifier = Modifier.fillMaxWidth())
+                                    SuggestionChips(suggestions.distinctBy { it.text.uppercase() }, onPick = { name = it }, modifier = Modifier.fillMaxWidth(), rememberKey = rememberKey)
             }
         },
         confirmButton = { TextButton(onClick = { onConfirm(name.trim().ifBlank { initial }) }) { Text(confirmLabel) } },
