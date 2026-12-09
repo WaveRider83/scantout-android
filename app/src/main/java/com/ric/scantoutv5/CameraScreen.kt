@@ -448,7 +448,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
     // Post-traitement commun (capture simple et rafale) : recadrage, compression, analyse, groupe, historique.
     // [gidAtTrigger] = groupe actif au moment du déclenchement (figé par l'appelant) ; null = relecture fraîche.
-    fun processCaptured(out: File, gidAtTrigger: String? = null) {
+    fun processCaptured(out0: File, gidAtTrigger: String? = null) {
+        var out = out0
         // Assignation au groupe actif AVANT tout traitement lourd (recadrage, compression, OCR) :
         // ces étapes ne doivent pas pouvoir faire perdre le classement de la capture.
         run {
@@ -462,6 +463,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
             } else {
                 GroupsStore.addPage(context, gid, out.name)
+                AutoRename.maybeRename(context, out)?.let { renamed ->
+                    android.util.Log.d("ScantoutGroup", "auto-rename ${out.name} -> ${renamed.name}")
+                    out = renamed
+                }
                 ContextCompat.getMainExecutor(context).execute {
                     groups = GroupsStore.list(context)
                     val gname = groups.firstOrNull { it.id == gid }?.name ?: "groupe"
