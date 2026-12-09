@@ -196,18 +196,7 @@ private fun sanitizeFileName(raw: String): String {
 
 private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 
-/** Suggestions hiérarchisées : capture ancre/pages proches → élément choisi → sous-groupes → index global. */
-private fun shareSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList(), anchor: File? = null, includeGlobal: Boolean = true): List<String> {
-    val base = Suggestions.ranked(context, anchor = anchor, files = files, groupIds = groupIds, includeGlobal = includeGlobal)
-    // Sans groupe explicitement ciblé : la branche du groupe actif (actif + ancêtres + sous-groupes) passe en tête
-    if (groupIds.isEmpty()) {
-        GroupsStore.activeGroupId(context)?.let { active ->
-            val branch = Suggestions.rankedForActiveGroup(context, active)
-            return (branch + base).distinctBy { it.uppercase() }
-        }
-    }
-    return base
-}
+
 
 // Noms de groupes concernés par la sélection, par nombre de fichiers décroissants (ou groupIds explicites).
 private fun groupNameSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList()): List<String> {
@@ -601,7 +590,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
         if (groupIds.isNotEmpty() || secs.size > 1) secs else null
     }
     val groupNameSugs = remember(files, groupIds) { groupNameSuggestions(context, files, groupIds) }
-    val allSuggestions = remember(files, groupIds) { (groupNameSugs + shareSuggestions(context, files, groupIds)).distinct() }
+    val allSuggestions = remember(files, groupIds) { (groupNameSugs + Suggestions.default(context, files = files, groupIds = groupIds)).distinct() }
     var asPdf by remember { mutableStateOf<Boolean?>(null) }
     var pdfLayoutKey by remember { mutableStateOf(Settings.pdfLayout(context)) }
     var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
@@ -2804,7 +2793,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
 
     if (showNewParentFromSel) {
         val parentSelFiles = remember(checked) { captures.filter { it.absolutePath in selectedPaths() } }
-        val parentSuggestions = remember(parentSelFiles) { shareSuggestions(context, parentSelFiles, includeGlobal = false) }
+        val parentSuggestions = remember(parentSelFiles) { Suggestions.default(context, files = parentSelFiles, includeGlobal = false) }
         SuggestNameDialog(
             title = "Nouveau groupe parent",
             initial = "",
@@ -2816,7 +2805,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     }
     if (showNewGroupFromSel) {
         val selFiles = captures.filter { it.absolutePath in selectedPaths() }
-        val suggestions = remember(checked) { shareSuggestions(context, selFiles, includeGlobal = false) }
+        val suggestions = remember(checked) { Suggestions.default(context, files = selFiles, includeGlobal = false) }
         val createParentName = if (newGroupFromPicker)
             pickerParentId?.let { pid -> groups.firstOrNull { it.id == pid }?.name }
         else activeGroupForCreate?.name
@@ -2851,7 +2840,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
 
     renameGroup?.let { g ->
         val pages = groupPages(g)
-        val suggestions = remember(g.id, pages.size) { shareSuggestions(context, pages, groupIds = listOf(g.id), includeGlobal = false) }
+        val suggestions = remember(g.id, pages.size) { Suggestions.default(context, files = pages, groupIds = listOf(g.id), includeGlobal = false) }
         SuggestNameDialog(
             title = "Renommer le groupe",
             initial = g.name,
@@ -2922,7 +2911,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
 
     if (importNewGroup) {
         val imported = importPending
-        val importSuggestions = remember(imported) { imported?.let { shareSuggestions(context, listOf(it), includeGlobal = false) } ?: emptyList() }
+        val importSuggestions = remember(imported) { imported?.let { Suggestions.default(context, files = listOf(it), includeGlobal = false) } ?: emptyList() }
         SuggestNameDialog(
             title = "Nouveau groupe",
             initial = "",
@@ -3631,8 +3620,8 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
         val groupForFile = GroupsStore.groupsOf(context, file.name).firstOrNull()
         RenameCaptureDialog(
             file = file,
-            suggestions = shareSuggestions(context, listOf(file), groupIds = listOfNotNull(groupForFile?.id), anchor = file),
-            refreshSuggestions = { shareSuggestions(context, listOf(file), groupIds = listOfNotNull(groupForFile?.id), anchor = file) },
+            suggestions = Suggestions.default(context, anchor = file, files = listOf(file), groupIds = listOfNotNull(groupForFile?.id)),
+            refreshSuggestions = { Suggestions.default(context, anchor = file, files = listOf(file), groupIds = listOfNotNull(groupForFile?.id)) },
             onDismiss = { renameDialog = false },
             onRenamed = { newFile -> renameDialog = false; onRenamed(newFile) }
         )
