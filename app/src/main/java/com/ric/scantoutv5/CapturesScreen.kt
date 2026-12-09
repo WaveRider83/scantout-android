@@ -139,8 +139,8 @@ private fun ocrTextOf(context: android.content.Context, f: File): String? =
 private fun groupsShareText(context: android.content.Context, sections: List<ShareSection>?): String =
     sections.orEmpty().filter { it.title != null }.joinToString("\n\n") { sec ->
         buildString {
-            append("Groupe : "); append(sec.title)
-            if (!sec.notes.isNullOrBlank()) { append("\n"); append(sec.notes) }
+            append("=== "); append(sec.title); append(" ===")
+            if (!sec.notes.isNullOrBlank()) { append("\nNotes : "); append(sec.notes) }
             append("\n"); append("${sec.files.size} capture(s)")
         }
     }
@@ -153,8 +153,8 @@ private fun sharePlainText(context: android.content.Context, files: List<File>, 
     if (sections != null) {
         return sections.joinToString("\n\n") { sec ->
             buildString {
-                sec.title?.let { append("═══ ").append(it).append(" ═══\n") }
-                sec.notes?.takeIf { it.isNotBlank() }?.let { append(it).append("\n") }
+                sec.title?.let { append("=== ").append(it).append(" ===\n") }
+                sec.notes?.takeIf { it.isNotBlank() }?.let { append("Notes : ").append(it).append("\n") }
                 sec.files.forEachIndexed { i, f -> if (i > 0) append("\n\n"); append(block(f)) }
             }.trimEnd()
         }
