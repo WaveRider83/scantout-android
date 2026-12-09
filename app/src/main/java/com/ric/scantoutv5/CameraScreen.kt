@@ -545,7 +545,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         } catch (_: Exception) { /* on capture quand même */ }
     }
 
-    suspend fun takePhotoOnce(): File? = suspendCancellableCoroutine { cont ->
+    suspend fun takePhotoOnce(gidAtTrigger: String? = null): File? = suspendCancellableCoroutine { cont ->
         (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
             imageCapture.targetRotation = it
         }
@@ -555,7 +555,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             executor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    if (cont.isActive) cont.resume(out)
+                    if (cont.isActive) {
+                        cont.resume(out)
+                    } else {
+                        // Coroutine annulée (relâché du déclencheur avant la fin de la
+                        // prise de vue) : la photo existe sur disque — ne pas la perdre.
+                        // On la rattache au groupe figé au déclenchement, comme processCaptured le ferait.
+                        android.util.Log.w("ScantoutCam", "capture ${out.name}: coroutine annulée — traitement forcé côté callback")
+                        android.os.Handler(android.os.Looper.getMainLooper()).post { processCaptured(out, gidAtTrigger) }
+                    }
                 }
                 override fun onError(exc: ImageCaptureException) {
                     out.delete()
@@ -645,7 +653,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 stabilizing = false
                 stabQuality = 0f
                 if (stable && Settings.hapticsEnabled(context)) CamHaptics.play(context, CamHaptics.LOCK)
-                val f = takePhotoOnce() ?: continue
+                val f = takePhotoOnce(gidAtTrigger) ?: continue
                 val score = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     CapturesStore.decodeBitmap(f, 512)?.let { BlurDetector.varianceCentered(it) } ?: -1.0
                 }
@@ -776,7 +784,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val job = autoScope.launch {
                 try {
                     focusBeforeCapture()
-                    val f = takePhotoOnce()
+                    val f = takePhotoOnce(gidAtTrigger)
                     if (f != null) processCaptured(f, gidAtTrigger) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
             }
@@ -788,7 +796,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val job = autoScope.launch {
                 try {
                     focusBeforeCapture()
-                    val shot = takePhotoOnce()
+                    val shot = takePhotoOnce(gidAtTrigger)
                     if (shot != null) processCaptured(shot, gidAtTrigger) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
             }
