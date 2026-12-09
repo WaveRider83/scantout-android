@@ -197,8 +197,17 @@ private fun sanitizeFileName(raw: String): String {
 private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 
 /** Suggestions hiérarchisées : capture ancre/pages proches → élément choisi → sous-groupes → index global. */
-private fun shareSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList(), anchor: File? = null, includeGlobal: Boolean = true): List<String> =
-    Suggestions.ranked(context, anchor = anchor, files = files, groupIds = groupIds, includeGlobal = includeGlobal)
+private fun shareSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList(), anchor: File? = null, includeGlobal: Boolean = true): List<String> {
+    val base = Suggestions.ranked(context, anchor = anchor, files = files, groupIds = groupIds, includeGlobal = includeGlobal)
+    // Sans groupe explicitement ciblé : la branche du groupe actif (actif + ancêtres + sous-groupes) passe en tête
+    if (groupIds.isEmpty()) {
+        GroupsStore.activeGroupId(context)?.let { active ->
+            val branch = Suggestions.rankedForActiveGroup(context, active)
+            return (branch + base).distinctBy { it.uppercase() }
+        }
+    }
+    return base
+}
 
 // Noms de groupes concernés par la sélection, par nombre de fichiers décroissants (ou groupIds explicites).
 private fun groupNameSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList()): List<String> {

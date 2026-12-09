@@ -181,7 +181,6 @@ fun GroupEditScreen(
                     label = { Text("Nom du groupe") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
-                                    if (calcLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else SuggestionChips(allSuggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     value = notes, onValueChange = { notes = it },
                     label = { Text("Notes") },
@@ -358,6 +357,11 @@ fun GroupEditScreen(
                         batchScope.launch {
                             var done = 0
                             val todo = captures.filter { OcrSelectionStore.loadText(context, it.name) == null }
+                            if (todo.isEmpty()) {
+                                batchRunning = false
+                                AppToast.post("Toutes les captures sont déjà validées ✓")
+                                return@launch
+                            }
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                                 for (f in todo) {
                                     batchProgress = "OCR ${done + 1}/${todo.size}…"
