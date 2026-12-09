@@ -27,9 +27,10 @@ object Settings {
     private const val KEY_OPT_BUILT_QUALITY = "opt_built_quality"
     private const val KEY_SECOND_SHUTTER_X = "second_shutter_x"
     private const val KEY_SECOND_SHUTTER_Y = "second_shutter_y"
+    private const val KEY_OPTS_PANEL_X = "options_panel_x"
+    private const val KEY_OPTS_PANEL_Y = "options_panel_y"
     private const val KEY_TAP_FOCUS = "tap_focus"
     private const val KEY_STAB_AUTO = "stab_auto"
-    private const val KEY_STAB_SHOTS = "stab_shots"
     private const val KEY_FOCUS_MODE = "focus_mode"
     private const val KEY_FLASH = "flash_step"
     private const val KEY_PDF_LAYOUT = "pdf_layout"
@@ -158,12 +159,6 @@ object Settings {
     fun setFlashStep(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_FLASH, (if (value == 3) 2 else value).coerceIn(0, 3)).apply()
 
-    fun stabShots(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_STAB_SHOTS, 1).coerceIn(1, 2)
-
-    fun setStabShots(context: Context, value: Int) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_STAB_SHOTS, value.coerceIn(1, 2)).apply()
-
     fun oneDriveTreeUri(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ONEDRIVE_URI, null)
 
@@ -214,6 +209,18 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putFloat(KEY_SECOND_SHUTTER_X, x.coerceIn(0f, 1f))
             .putFloat(KEY_SECOND_SHUTTER_Y, y.coerceIn(0f, 1f))
+            .apply()
+
+    /** Position du panneau d'options caméra (fractions 0..1, 1 = bord droit/bas). Défaut : haut à droite. */
+    fun optionsPanelPos(context: Context): Pair<Float, Float> {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return p.getFloat(KEY_OPTS_PANEL_X, 1f) to p.getFloat(KEY_OPTS_PANEL_Y, 0.04f)
+    }
+
+    fun setOptionsPanelPos(context: Context, x: Float, y: Float) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat(KEY_OPTS_PANEL_X, x.coerceIn(0f, 1f))
+            .putFloat(KEY_OPTS_PANEL_Y, y.coerceIn(0f, 1f))
             .apply()
 
     fun setOptQuality(context: Context, value: Int) =

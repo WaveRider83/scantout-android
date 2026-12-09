@@ -31,8 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -99,6 +97,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 
 private const val HOLD_MS = 650L
+/** Fenêtre du double tap : au-delà, le tap simple agit (S1) ; rayon élargi 96 → 120 px (S6). */
+private const val DOUBLE_TAP_MS = 350L
+private const val DOUBLE_TAP_SLOP_PX = 120f
 /** Seuil du niveau : en dessous, la bulle et l'angle passent au vert + haptique. */
 private const val NIVEAU_THRESHOLD_DEG = 1.5f
 /** Haptique : un coup court quand on repasse sur 0 (à ±0,5°, bruit capteur). */
@@ -114,6 +115,8 @@ private val NIVEAU_FLAT_BOX = 210.dp
 private const val NIVEAU_HORIZON_OVERSCAN = 60f
 private const val FLAT_LOCK_DEG = 2.0f
 private const val FLAT_RELEASE_DEG = 3.5f
+/** Netteté (variance Laplacienne OCV) au-delà de laquelle on ne relance pas d'AF — à calibrer sur device si besoin. */
+private const val AF_SHARP_SKIP = 100f
 
 @Composable
 fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
@@ -161,18 +164,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var camera by remember { mutableStateOf<Camera?>(null) }
     var zoomRatio by remember { mutableStateOf(1f) }
     val lastAfAt = remember { mutableLongStateOf(0L) }
+    /** Timestamp du dernier focus MANUEL (tap). Un focus manuel verrouille la distance : pas d'AF auto ensuite. */
+    val manualFocusAt = remember { mutableLongStateOf(0L) }
 
     var flashStep by remember { mutableStateOf(Settings.flashStep(context)) } // 0=off 1=on 2=auto 3=torche
     var menuOpen by remember { mutableStateOf(false) }
     var activeGroupId by remember { mutableStateOf(GroupsStore.activeGroupId(context)) }
-    var groupMenuOpen by remember { mutableStateOf(false) }
-    var editGroupId by remember { mutableStateOf<String?>(null) }
-    var newGroupDialog by remember { mutableStateOf(false) }
-    var newGroupName by remember { mutableStateOf("") }
-    var newGroupAtRoot by remember { mutableStateOf(false) }
-    var newGroupParent by remember { mutableStateOf<String?>(null) }
-    var deleteGroupId by remember { mutableStateOf<String?>(null) }
     var groups by remember { mutableStateOf(GroupsStore.list(context)) }
+    var groupPickerOpen by remember { mutableStateOf(false) }
     val activeGroup = groups.firstOrNull { it.id == activeGroupId }
     // Arborescence pour le sélecteur : ordre DFS + profondeur (inclut les groupes vides)
     val groupTree = remember(groups) {
@@ -226,23 +225,51 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val stabJobRef = remember { java.util.concurrent.atomic.AtomicReference<kotlinx.coroutines.Job?>(null) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     var secondShutterPos by remember { mutableStateOf(Settings.secondShutterPos(context)) }
+    var optsPanelPos by remember { mutableStateOf(Settings.optionsPanelPos(context)) }
+    var optsPanelSize by remember { mutableStateOf(IntSize.Zero) }
     var holdingShutter by remember { mutableStateOf(false) }
     var stabStep by remember { mutableStateOf<Int?>(null) }
     var stabilizing by remember { mutableStateOf(false) }
     var stabQuality by remember { mutableStateOf(0f) }
-    var showValidated by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var afState by remember { mutableStateOf(0) } // 0=idle 1=recherche 2=verrouillé 3=échec
     var overlayResetTick by remember { mutableStateOf(0L) }
     var manualAnchored by remember { mutableStateOf(false) }
+    // Quad tenu au doigt (repère vue, 4 pts) : non null pendant un glisser/redimensionnement.
+    var heldQuad by remember { mutableStateOf<List<Pt>?>(null) }
+    val uiDensity = androidx.compose.ui.platform.LocalDensity.current.density
+    val drawnQuad = remember { mutableStateOf<List<Pt>?>(null) }
+    var pendingManualCommit by remember { mutableStateOf(false) }
+    var frameToastShown by remember { mutableStateOf(false) }
     var lineAnchored by remember { mutableStateOf(false) }
     var lastTapAt by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
     var focusTick by remember { mutableStateOf(0) }
     var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
+    // À chaque (re)liaison caméra : AF auto continu, aucun verrou résiduel.
+    // Vider manualFocusAt/afState NE SUFFIT PAS : la caméra garde sinon un trigger de focus encore
+    // actif (distance figée) alors que le bouton affiche « auto ». On annule donc explicitement.
+    LaunchedEffect(camera) {
+        if (camera != null) {
+            manualFocusAt.longValue = 0L
+            afState = 0
+            lastAfAt.longValue = 0L
+            try { camera?.cameraControl?.cancelFocusAndMetering() } catch (_: Exception) {}
+            android.util.Log.d("ScantoutCam", "AF réarmé (liaison caméra) : retour AF continu CameraX")
+        }
+    }
+    // afState==2 = « le DERNIER trigger a réussi », pas un mode : on revient à l'état neutre
+    // (AF continu) après une courte confirmation, sinon le bouton reste vert indéfiniment.
+    LaunchedEffect(afState) {
+        if (afState == 2) {
+            kotlinx.coroutines.delay(AfPolicy.JUST_OK_HOLD_MS)
+            if (afState == 2) afState = 0
+        }
+    }
     var stabAutoOn by remember { mutableStateOf(Settings.stabAuto(context)) }
     var niveauOn by remember { mutableStateOf(Settings.niveauEnabled(context)) }
     var gridOn by remember { mutableStateOf(Settings.gridEnabled(context)) }
-    var stabShots by remember { mutableStateOf(Settings.stabShots(context)) }
+    var stabTotal by remember { mutableStateOf(1) }
     val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(holdingShutter) {
         if (holdingShutter) {
@@ -252,8 +279,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             holdProgress.snapTo(0f)
         }
     }
-    val haptics = LocalHapticFeedback.current
     val executor = remember { Executors.newSingleThreadExecutor() }
+    // S1 : actions du tap simple différées hors fenêtre double tap (annulées par un 2e tap).
+    val tapScope = rememberCoroutineScope()
+    val pendingTap = remember { object { var job: kotlinx.coroutines.Job? = null } }
     val previewHolder = remember { object { var view: PreviewView? = null } }
 
     // --- Détection document : 0 = OFF, 1 = OpenCV, 2 = ML Kit (comparatif).
@@ -269,7 +298,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val docAnalyzer = remember {
         DocAnalyzer(
             onFrame = { f -> docFrameState.value = f },
-            onLine = { l -> docLineState.value = l }
+            onLine = { l -> docLineState.value = l },
         )
     }
     val mlKitAnalyzer = remember {
@@ -286,6 +315,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
     val docExecutor = remember { Executors.newSingleThreadExecutor { r -> Thread(r, "doc-detect") } }
     val sessionRebind = remember { object { var bind: ((Boolean) -> Unit)? = null } }
+    val cameraProviderHolder = remember { object { var provider: ProcessCameraProvider? = null } }
     val imageAnalysis = remember {
         ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -335,9 +365,40 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             else -> imageAnalysis.clearAnalyzer()
         }
     }
+    // Quad actuellement affiché, projeté en px vue (null si aucun cadre). Sert au hit-test de saisie.
+    fun currentViewQuad(): List<Pt>? {
+        if (docMode != Settings.DOC_DETECT_OPENCV || rootSize.width <= 0 || rootSize.height <= 0) return null
+        val f = docFrameState.value ?: return null
+        val mapped = DocGeometry.mapToView(f.quad, f.width, f.height, rootSize.width.toFloat(), rootSize.height.toFloat())
+        return if (mapped.size == 4) mapped else null
+    }
+
+    // Relâche le cadre « tenu » quand le premier frame MANUEL arrive (évite le saut à l'écran)
+    LaunchedEffect(pendingManualCommit, docFrameState.value?.manual) {
+        if (pendingManualCommit && docFrameState.value?.manual == true) {
+            heldQuad = null
+            pendingManualCommit = false
+        }
+    }
+    LaunchedEffect(pendingManualCommit) {
+        if (pendingManualCommit) {
+            kotlinx.coroutines.delay(900)
+            heldQuad = null
+            pendingManualCommit = false
+        }
+    }
     LaunchedEffect(docNeedsFrames) {
         // no-op tant que la caméra n'est pas liée (le bind initial lit déjà docNeedsFrames)
-        sessionRebind.bind?.invoke(docNeedsFrames)
+        if (!groupPickerOpen) sessionRebind.bind?.invoke(docNeedsFrames)
+    }
+
+    // Feuille groupe ouverte → caméra coupée (unbind) ; fermée → re-bind
+    LaunchedEffect(groupPickerOpen) {
+        if (groupPickerOpen) {
+            try { cameraProviderHolder.provider?.unbindAll() } catch (_: Exception) {}
+        } else if (cameraProviderHolder.provider != null) {
+            sessionRebind.bind?.invoke(docNeedsFrames)
+        }
     }
     // Réglage « formes rondes » : appliqué à chaud, sans re-binder le flux.
     // Sensibilité contours : appliquée à chaud.
@@ -386,11 +447,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
 
     // Post-traitement commun (capture simple et rafale) : recadrage, compression, analyse, groupe, historique.
-    fun processCaptured(out: File) {
+    // [gidAtTrigger] = groupe actif au moment du déclenchement (figé par l'appelant) ; null = relecture fraîche.
+    fun processCaptured(out0: File, gidAtTrigger: String? = null) {
+        var out = out0
         // Assignation au groupe actif AVANT tout traitement lourd (recadrage, compression, OCR) :
         // ces étapes ne doivent pas pouvoir faire perdre le classement de la capture.
         run {
-            val gid = GroupsStore.activeGroupId(context)
+            val gid = gidAtTrigger ?: GroupsStore.activeGroupId(context)
+            android.util.Log.d("ScantoutGroup", "capture ${out.name}: gidAtTrigger=$gidAtTrigger store=${GroupsStore.activeGroupId(context)} resolved=$gid (${GroupsStore.list(context).firstOrNull { it.id == gid }?.name ?: "<racine/inconnu>"})")
             if (gid != activeGroupId) activeGroupId = gid
             if (gid == null) {
                 android.util.Log.w("ScantoutCam", "capture ${out.name} : aucun groupe actif -> non classee")
@@ -399,6 +463,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
             } else {
                 GroupsStore.addPage(context, gid, out.name)
+                AutoRename.maybeRename(context, out)?.let { renamed ->
+                    android.util.Log.d("ScantoutGroup", "auto-rename ${out.name} -> ${renamed.name}")
+                    out = renamed
+                }
                 ContextCompat.getMainExecutor(context).execute {
                     groups = GroupsStore.list(context)
                     val gname = groups.firstOrNull { it.id == gid }?.name ?: "groupe"
@@ -433,14 +501,25 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
         }
         lastCaptured = out
-        showValidated = true
     }
 
     // Prise de vue unique asynchrone (pour la rafale).
     var lastCaptureError: String? = null
-    /** AF avant déclenchement : verrouille sur le centre du quad OCV (ou le centre du viseur) et ATTEND le résultat. */
+    /**
+     * AF avant déclenchement : verrouille sur le centre du quad OCV (ou le centre du viseur) et ATTEND le résultat.
+     * Saute l'AF si l'image est déjà nette (variance Laplacienne OCV ≥ [AF_SHARP_SKIP]) ou si un focus manuel a été fait.
+     */
     suspend fun focusBeforeCapture() {
         if (System.currentTimeMillis() - lastAfAt.longValue < 2000L) return // AF déjà frais (< 2 s)
+        if (manualFocusAt.longValue > 0L) {
+            android.util.Log.d("ScantoutCam", "focusBeforeCapture: AF sauté (focus manuel actif)")
+            return
+        }
+        val sharpNow = docFrameState.value?.sharpness ?: Float.NaN
+        if (!sharpNow.isNaN() && sharpNow >= AF_SHARP_SKIP) {
+            android.util.Log.d("ScantoutCam", "focusBeforeCapture: AF sauté (image nette, sharpness=$sharpNow)")
+            return
+        }
         val cam = camera ?: return
         val view = previewHolder.view ?: return
         val w = view.width.coerceAtLeast(1)
@@ -471,7 +550,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         } catch (_: Exception) { /* on capture quand même */ }
     }
 
-    suspend fun takePhotoOnce(): File? = suspendCancellableCoroutine { cont ->
+    suspend fun takePhotoOnce(gidAtTrigger: String? = null): File? = suspendCancellableCoroutine { cont ->
         (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
             imageCapture.targetRotation = it
         }
@@ -481,7 +560,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             executor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    if (cont.isActive) cont.resume(out)
+                    if (cont.isActive) {
+                        cont.resume(out)
+                    } else {
+                        // Coroutine annulée (relâché du déclencheur avant la fin de la
+                        // prise de vue) : la photo existe sur disque — ne pas la perdre.
+                        // On la rattache au groupe figé au déclenchement, comme processCaptured le ferait.
+                        android.util.Log.w("ScantoutCam", "capture ${out.name}: coroutine annulée — traitement forcé côté callback")
+                        android.os.Handler(android.os.Looper.getMainLooper()).post { processCaptured(out, gidAtTrigger) }
+                    }
                 }
                 override fun onError(exc: ImageCaptureException) {
                     out.delete()
@@ -493,34 +580,61 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         )
     }
 
-    // Attente d'une fenêtre stable (gyro) — true si stable, false si timeout. true si pas de gyro.
+    // Attente d'une fenêtre stable — multi-capteurs (gyro + accél linéaire, repli accél. brut)
+    // croisée avec la netteté globale de l'image (analyse OCV en cours). true si stable, false si timeout.
     suspend fun awaitStableWindow(timeoutMs: Long, updateUi: Boolean): Boolean {
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) ?: return true
+        val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val linAcc = sm?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+        val acc = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (gyro == null && linAcc == null && acc == null) return true
         val stableAt = kotlinx.coroutines.CompletableDeferred<Unit>()
         var stableSince = 0L
         var lastTier = 0
+        var gyroMag = 0f
+        var linMag = -1f          // <0 = capteur absent
+        var accDev = -1f          // écart à la gravité, si pas d'accel linéaire
+        fun motionOk(): Boolean {
+            if (gyro != null && gyroMag >= 0.25f) return false
+            if (linAcc != null && linMag >= 0f && linMag >= 0.4f) return false
+            if (linAcc == null && acc != null && accDev >= 0f && accDev >= 0.35f) return false
+            return true
+        }
+        fun imageOk(): Boolean {
+            val sh = docFrameState.value?.sharpness ?: return true  // pas d'image analysée : ne bloque pas
+            return sh.isNaN() || sh >= AF_SHARP_SKIP * 0.6f
+        }
         val listener = object : SensorEventListener {
             override fun onSensorChanged(e: SensorEvent) {
-                val mag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                when (e.sensor.type) {
+                    Sensor.TYPE_GYROSCOPE -> gyroMag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                    Sensor.TYPE_LINEAR_ACCELERATION -> linMag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                    Sensor.TYPE_ACCELEROMETER -> {
+                        val m = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                        accDev = kotlin.math.abs(m - SensorManager.GRAVITY_EARTH)
+                    }
+                }
                 val now = System.currentTimeMillis()
-                val target = ((0.9f - mag) / 0.9f).coerceIn(0f, 1f)
+                val motionScore = if (gyro != null) ((0.9f - gyroMag) / 0.9f).coerceIn(0f, 1f) else 1f
+                val target = if (imageOk()) motionScore else motionScore * 0.5f
                 if (updateUi) {
                     if (kotlin.math.abs(target - stabQuality) > 0.05f) stabQuality = target
                     val tier = (target * 4f).toInt().coerceIn(0, 4)
                     if (tier > lastTier && tier >= 2) {
-                        if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        CamHaptics.play(context, CamHaptics.TICK)
                         lastTier = tier
                     } else if (tier < lastTier) lastTier = tier
                 }
-                if (mag < 0.25f) {
+                if (motionOk() && imageOk()) {
                     if (stableSince == 0L) stableSince = now
-                    if (now - stableSince >= 250L) stableAt.complete(Unit)
+                    if (now - stableSince >= 350L) stableAt.complete(Unit)
                 } else stableSince = 0L
             }
             override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
         }
-        sm.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME)
+        gyro?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        linAcc?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        if (linAcc == null) acc?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
         return try {
             kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { stableAt.await() } != null
         } finally {
@@ -528,77 +642,74 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
     }
 
-    // Auto stab : N clichés (réglage 1-2, 1 par défaut), le meilleur par netteté, départage OCR des 2 meilleurs
-    suspend fun captureBestOfStable() {
+    // Stab : 1 clic = 1 image ; clic maintenu = jusqu'à 3 tentatives (focus -> attente stab -> contrôle netteté).
+    suspend fun captureStabShot(gidAtTrigger: String?, maxAttempts: Int) {
         if (capturing) return
         capturing = true
+        var bestFile: File? = null
+        var bestScore = -1.0
         try {
-            val shots = mutableListOf<File>()
-            val scores = mutableListOf<Double>()
-            val times = mutableListOf<Long>()
-            val total = Settings.stabShots(context)
-            repeat(total) { i ->
-                // Contrôle gyro avant CHAQUE prise (best effort, 1 s max, on tire quand même ensuite)
-                val tShot = System.currentTimeMillis()
-                awaitStableWindow(1000L, updateUi = false)
-                stabStep = i + 1
-                takePhotoOnce()?.let { f ->
-                    times.add(System.currentTimeMillis() - tShot)
-                    val sc = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                        CapturesStore.decodeBitmap(f, 512)?.let { b -> BlurDetector.varianceCentered(b) } ?: -1.0
-                    }
-                    shots.add(f); scores.add(sc)
-                    // Aperçu figé : la meilleure prise jusqu'ici remplace la vignette
-                    val bi = scores.indices.maxByOrNull { scores[it] } ?: 0
-                    lastCaptured = shots[bi]
+            for (attempt in 1..maxAttempts) {
+                stabStep = attempt
+                if (maxAttempts > 1) AppToast.post("Stabilisation… (tentative $attempt/$maxAttempts)")
+                focusBeforeCapture()
+                val stable = awaitStableWindow(3000L, updateUi = attempt == 1)
+                if (stable) AppToast.post("Stable — capture")
+                stabilizing = false
+                stabQuality = 0f
+                if (stable && Settings.hapticsEnabled(context)) CamHaptics.play(context, CamHaptics.LOCK)
+                val f = takePhotoOnce(gidAtTrigger) ?: continue
+                val score = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    CapturesStore.decodeBitmap(f, 512)?.let { BlurDetector.varianceCentered(it) } ?: -1.0
                 }
-                if (i < total - 1) kotlinx.coroutines.delay(150)
+                android.util.Log.d("ScantoutCam", "stab tentative $attempt/$maxAttempts netteté=$score")
+                if (bestFile == null || score > bestScore) { bestFile?.delete(); bestFile = f; bestScore = score } else f.delete()
+                if (score >= AF_SHARP_SKIP) break
+                if (attempt < maxAttempts) AppToast.post("Image floue — nouvelle tentative")
             }
-            stabStep = null
-            if (shots.isEmpty()) {
-                AppToast.post("Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""))
-                return
-            }
-            // Assigne TOUS les clichés au groupe actif dès leur prise (retrait des perdants plus bas) :
-            // sinon les rafales restent "à la racine" pendant l'analyse OCR (jusqu'à ~1 min).
-            val burstGid = GroupsStore.activeGroupId(context)
-            if (burstGid != null) shots.forEach { GroupsStore.addPage(context, burstGid, it.name) }
-            var scored = shots.zip(scores)
-            var best = scored.maxByOrNull { it.second }!!.first
-            val top2 = scored.sortedByDescending { it.second }.take(2).map { it.first }
-            if (top2.size == 2) {
-                suspend fun ocrScore(f: File): Int {
-                    return try {
-                        val bmp = loadRotatedBitmap(context, f, 1600) ?: return 0
-                        val zones = kotlinx.coroutines.withContext(Dispatchers.Main) { OcrEngine.recognize(bmp, withBarcodes = true) }
-                        zones.sumOf { it.text.length } + 200 * zones.count { it.isBarcode }
-                    } catch (e: Exception) { 0 }
-                }
-                val s1 = ocrScore(top2[0])
-                val s2 = ocrScore(top2[1])
-                if (s2 > s1) best = top2[1]
-            }
-            shots.filter { it != best }.forEach { f ->
-                f.delete()
-                if (burstGid != null) GroupsStore.removePage(context, burstGid, f.name)
-            }
-            processCaptured(best)
         } finally {
             stabStep = null
             capturing = false
         }
+        val chosen = bestFile
+        if (chosen == null) {
+            AppToast.post("Échec capture" + (lastCaptureError?.let { " ($it)" } ?: ""))
+            return
+        }
+        if (maxAttempts > 1 && bestScore < AF_SHARP_SKIP) AppToast.post("Photos floues — meilleure conservée")
+        processCaptured(chosen, gidAtTrigger)
     }
 
-    fun focusAtPoint(pos: Offset) {
+    fun focusAtPoint(pos: Offset, manual: Boolean = true) {
         val cam = camera ?: return
         val view = previewHolder.view ?: return
+        if (manual) manualFocusAt.longValue = System.currentTimeMillis()
         val point = view.meteringPointFactory.createPoint(pos.x, pos.y)
-        // Verrouillage AF sans auto-annulation : la capture n'a pas à relancer l'AF si l'image est déjà nette.
-        // Un nouveau tap ailleurs pose un nouveau verrou.
+        // Deux intentions distinctes :
+        //  - manuel (tap) : verrou volontaire → AUCUNE auto-annulation, l'AF reste figé où l'utilisateur a visé ;
+        //  - auto (OCV / auxiliaire) : trigger ponctuel qui DOIT s'auto-annuler. Sans ça, CameraX garde le
+        //    trigger actif, la distance reste figée pour toute la session et l'AF ne ré-accommode plus jamais
+        //    au changement de scène — c'était la cause du « bouton AF vert mais AF auto inactif ».
+        val cancelMs = AfPolicy.autoCancelMs(manual)
         val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
-            .disableAutoCancel()
+            .apply {
+                if (cancelMs == null) disableAutoCancel()
+                else setAutoCancelDuration(cancelMs, TimeUnit.MILLISECONDS)
+            }
             .build()
-        cam.cameraControl.startFocusAndMetering(action)
+        afState = 1
+        try {
+            val future = cam.cameraControl.startFocusAndMetering(action)
+            future.addListener({
+                val ok = try { future.get().isFocusSuccessful } catch (_: Exception) { false }
+                afState = if (ok) 2 else 3
+                android.util.Log.d(
+                    "ScantoutCam",
+                    "AF ${if (manual) "manuel" else "auto"} ${if (ok) "OK" else "échec"} " +
+                        "(autoCancel=${cancelMs?.let { "${it}ms" } ?: "aucun (verrou)"})"
+                )
+            }, ContextCompat.getMainExecutor(context))
+        } catch (_: Exception) { afState = 3 }
         focusPoint = pos
         focusTick++
         lastAfAt.longValue = System.currentTimeMillis()
@@ -625,6 +736,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     fun triggerMainCapture() {
         if (capturing) return
         capturing = true
+        val gidAtTrigger = GroupsStore.activeGroupId(context)
         autoScope.launch {
             focusBeforeCapture()
         (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
@@ -636,7 +748,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             executor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    processCaptured(out)
+                    processCaptured(out, gidAtTrigger)
                     capturing = false
                 }
                 override fun onError(exc: ImageCaptureException) {
@@ -653,14 +765,22 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Auto stab : attente fenêtre stable (gyro), puis N clichés, meilleur gardé
     fun stabCapture(requireFraming: Boolean = false) {
         if (capturing || stabJobRef.get() != null) return
-        // Contrôle de cadrage OCV pour la capture en appui maintien : exiger un quad détecté
+        // Figer le groupe actif MAINTENANT (le déclenchement peut durer plusieurs secondes : attente stab + rafale).
+        val gidAtTrigger = GroupsStore.activeGroupId(context)
+        android.util.Log.d("ScantoutGroup", "trigger gid=$gidAtTrigger (${GroupsStore.list(context).firstOrNull { it.id == gidAtTrigger }?.name ?: "<racine/inconnu>"})")
+        // Politique de capture unifiée (S4) : le maintien ne s'annule PLUS — il capture toujours.
+        // Un quad approximé n'est jugé que s'il est FRAIS (< 150 ms) ; une frame périmée ne décide rien.
         if (requireFraming && docMode == Settings.DOC_DETECT_OPENCV) {
             val frame = docFrameState.value
-            // Un quad approximé ne vaut pas cadrage : pas de capture « maintien » dessus.
-            if (frame == null || frame.approx) {
-                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                AppToast.post("Cadrage OCV : document non détecté — capture annulée")
-                return
+            val fresh = frame != null && frame.postNs != 0L &&
+                android.os.SystemClock.elapsedRealtimeNanos() - frame.postNs <= 150_000_000L
+            if (fresh && frame?.approx == true) {
+                CamHaptics.play(context, CamHaptics.REFUSE)
+                AppToast.post("Cadrage incertain — capture quand même")
+            } else if (frame == null) {
+                AppToast.post("Aucun document détecté — capture centrée")
+            } else if (!fresh) {
+                AppToast.post("Analyse en retard — capture directe")
             }
         }
         // Flash forcé (ON) : un seul cliché (pas de rafale de flash). Flash auto / torche : la stab fonctionne normalement.
@@ -669,8 +789,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val job = autoScope.launch {
                 try {
                     focusBeforeCapture()
-                    val f = takePhotoOnce()
-                    if (f != null) processCaptured(f) else AppToast.post("Échec capture")
+                    val f = takePhotoOnce(gidAtTrigger)
+                    if (f != null) processCaptured(f, gidAtTrigger) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
             }
             stabJobRef.set(job)
@@ -681,8 +801,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val job = autoScope.launch {
                 try {
                     focusBeforeCapture()
-                    val shot = takePhotoOnce()
-                    if (shot != null) processCaptured(shot) else AppToast.post("Échec capture")
+                    val shot = takePhotoOnce(gidAtTrigger)
+                    if (shot != null) processCaptured(shot, gidAtTrigger) else AppToast.post("Échec capture")
                 } finally { capturing = false; stabJobRef.set(null) }
             }
             stabJobRef.set(job)
@@ -690,15 +810,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
         stabilizing = true
         stabQuality = 0f
+        stabTotal = if (requireFraming) 3 else 1
         val job = autoScope.launch {
             try {
-                focusBeforeCapture()
-                // Fenêtre stable non trouvée en 2 s : on prend quand même les N clichés et on garde le meilleur
-                val stable = awaitStableWindow(2000L, updateUi = true)
-                stabilizing = false
-                stabQuality = 0f
-                if (stable && Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                captureBestOfStable()
+                captureStabShot(gidAtTrigger, stabTotal)
             } finally {
                 stabilizing = false
                 stabQuality = 0f
@@ -750,17 +865,44 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     var last = down.position
                     var prevSpread = 0f
                     var pinching = false
+                    // Saisie tactile du cadre OCV : poignée de coin (redim. homothétique, coin opposé
+                    // ancré) ou glisser à 1 doigt dans le cadre (translation). Pinch reste = zoom caméra.
+                    val grabQuad = drawnQuad.value ?: currentViewQuad()
+                    val handleR = 26f * uiDensity
+                    var grabMode = 0 // 0 aucun, 1 translation, 2 poignée de coin
+                    var grabCorner = -1
+                    if (grabQuad != null) {
+                        for (i in 0 until 4) {
+                            if ((down.position - Offset(grabQuad[i].x, grabQuad[i].y)).getDistance() <= handleR) {
+                                grabMode = 2; grabCorner = i; break
+                            }
+                        }
+                        if (grabMode == 0 &&
+                            DocGeometry.pointInPolygon(Pt(down.position.x, down.position.y), grabQuad)
+                        ) grabMode = 1
+                    }
+                    val commitHold = {
+                        val q = heldQuad
+                        if (q != null) {
+                            docAnalyzer.requestSetManualQuad(q, rootSize.width.toFloat(), rootSize.height.toFloat())
+                            manualAnchored = true
+                            pendingManualCommit = true   // heldQuad libéré quand le 1er frame manuel arrive
+                        }
+                    }
                     while (true) {
                         val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
                         if (ev.changes.all { it.isConsumed }) break  // un enfant (boutons/vignette…) gère
                         val pressed = ev.changes.filter { it.pressed }
                         if (pressed.isEmpty()) {
+                            commitHold()
                             if (!pinching && totalPan.getDistance() < viewConfiguration.touchSlop &&
                                 System.currentTimeMillis() - downTime < 300) {
                                 val nowTap = System.currentTimeMillis()
-                                val isDoubleTap = nowTap - lastTapAt < 350 &&
-                                    (down.position - lastTapPos).getDistance() < 96f
+                                val isDoubleTap = nowTap - lastTapAt < DOUBLE_TAP_MS &&
+                                    (down.position - lastTapPos).getDistance() < DOUBLE_TAP_SLOP_PX
                                 if (isDoubleTap) {
+                                    // 2e tap : le tap simple du 1er tap ne doit pas partir.
+                                    pendingTap.job?.cancel()
                                     // Double tap : poser un coin (4 taps = contour ancré) ; 5e tap = effacer
                                     if (docMode != Settings.DOC_DETECT_OPENCV) {
                                         docMode = Settings.DOC_DETECT_OPENCV
@@ -775,22 +917,28 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                         // Double tap sur l'objet : encadrement auto (quad LK ancré) ;
                                         // à défaut de contour, l'analyseur tente un ancrage sur trait.
                                         docAnalyzer.requestAutoSelect(down.position.x, down.position.y, rootSize.width.toFloat(), rootSize.height.toFloat())
-                                        if (Settings.hapticsEnabled(context)) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
+                                        CamHaptics.play(context, CamHaptics.TICK)
                                     }
                                     lastTapAt = 0L
                                 } else {
-                                    if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
-                                    // Verrou de cible OCV : indépendant du réglage AF (le tap garde les deux rôles).
-                                    if (!manualAnchored && docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
+                                    // S1 — un geste = une intention : le tap simple (AF + verrou OCV) ne
+                                    // part qu'à l'expiration de la fenêtre double tap. Avant, chaque
+                                    // double tap déclenchait AF + verrou/déverrou avant l'ancrage.
                                     lastTapAt = nowTap
                                     lastTapPos = down.position
+                                    pendingTap.job?.cancel()
+                                    pendingTap.job = tapScope.launch {
+                                        kotlinx.coroutines.delay(DOUBLE_TAP_MS)
+                                        if (focusMode == "spot" && Settings.tapFocus(context)) focusAtPoint(down.position)
+                                        // Verrou de cible OCV : indépendant du réglage AF (le tap garde les deux rôles).
+                                        if (!manualAnchored && docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
+                                    }
                                 }
                             }
                             break
                         }
                         if (pressed.size >= 2) {
+                            commitHold() // 2 doigts = zoom caméra : on fige le cadre tenu avant de pincer
                             pinching = true
                             val d = (pressed[0].position - pressed[1].position).getDistance()
                             if (prevSpread > 0f && d > 0f) {
@@ -808,6 +956,26 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             val ch = pressed[0]
                             totalPan += ch.position - last
                             last = ch.position
+                            if (grabMode != 0 && grabQuad != null && totalPan.getDistance() > viewConfiguration.touchSlop) {
+                                if (!frameToastShown) {
+                                    AppToast.post("Cadre ancré — glissez pour repositionner")
+                                    frameToastShown = true
+                                }
+                                heldQuad = if (grabMode == 1) {
+                                    val d = ch.position - down.position
+                                    grabQuad.map { Pt(it.x + d.x, it.y + d.y) }
+                                } else {
+                                    // Poignée : homothétie centrée sur le coin opposé (ancré).
+                                    val opp = grabQuad[(grabCorner + 2) % 4]
+                                    val diag = Offset(grabQuad[grabCorner].x - opp.x, grabQuad[grabCorner].y - opp.y)
+                                    val len2 = diag.getDistanceSquared()
+                                    val s = if (len2 > 1f) {
+                                        (((ch.position.x - opp.x) * diag.x + (ch.position.y - opp.y) * diag.y) / len2)
+                                            .coerceIn(0.15f, 6f)
+                                    } else 1f
+                                    grabQuad.map { Pt(opp.x + (it.x - opp.x) * s, opp.y + (it.y - opp.y) * s) }
+                                }
+                            }
                         }
                     }
                 }
@@ -824,6 +992,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 val future = ProcessCameraProvider.getInstance(ctx)
                 future.addListener({
                     val provider = future.get()
+                    cameraProviderHolder.provider = provider
                     val previewBuilder = Preview.Builder()
                         .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
                     val preview = previewBuilder.build().also {
@@ -892,6 +1061,29 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         LaunchedEffect(docLineState.value) {
             lineAnchored = docLineState.value.isNotEmpty()
         }
+        // Décrochage sur mouvement brusque (S2) : un à-coup (> 4,5 rad/s ≈ 258 °/s) libère TOUT
+        // (verrou, contour ancré, traits) en silence — l'overlay qui part est le feedback.
+        // 3 rad/s (172 °/s) était atteint en ré-aimant normalement ; plus de toast « accroche perdue ».
+        DisposableEffect(Unit) {
+            val sm2 = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            val gyro = sm2?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            var lastUnlock = 0L
+            val l = object : SensorEventListener {
+                override fun onSensorChanged(e: SensorEvent) {
+                    val mag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                    if (mag > 4.5f) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastUnlock > 1500L) {
+                            lastUnlock = now
+                            docAnalyzer.requestUnlock()
+                        }
+                    }
+                }
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+            }
+            gyro?.let { sm2.registerListener(l, it, SensorManager.SENSOR_DELAY_GAME) }
+            onDispose { sm2?.unregisterListener(l) }
+        }
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
         // Mode « à plat » : écart au plan horizontal en degrés + direction (x, y) normalisée dans le repère écran
@@ -902,7 +1094,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
-        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true)
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad)
         // Trait ancré : surlignage au-dessus du cadre OCV (ambre), visible même sans quad.
         LineAnchorOverlay(docLineState, niveauLevel)
         DisposableEffect(Unit) {
@@ -950,7 +1142,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         // haptique à l'entrée dans le verrouillage à plat
                         if (ang < FLAT_LOCK_DEG && !flatWasLevel) {
                             flatWasLevel = true
-                            if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            CamHaptics.play(context, CamHaptics.ALIGNED)
                         } else if (ang > FLAT_RELEASE_DEG) {
                             flatWasLevel = false
                         }
@@ -1005,7 +1197,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val crossed = cur == true && prevNiveauLevel == false
             prevNiveauLevel = cur
             if (crossed && niveauOn && Settings.hapticsEnabled(context)) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                CamHaptics.play(context, CamHaptics.ALIGNED)
             }
         }
         if (niveauOn && !horizonTilt.isNaN()) {
@@ -1018,32 +1210,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 else androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (q - 0.5f) / 0.5f)
             } else if (stabStep != null) Color(0xFF00E676)
             else if (niveauLevel == true) Color(0xFF00E676) else Color(0xCCFFFFFF)
-            // Type « Horizon » : grande ligne d'horizon pivotant autour du centre.
-            // La bande centrale consomme le tap : tap = éteindre le niveau ; tap-focus et pincement épargnés.
+            // Type « Horizon » : grande ligne d'horizon pivotant autour du centre (pas de geste : le niveau ne se désactive plus au doigt, uniquement via le bouton).
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .fillMaxWidth()
                     .height(NIVEAU_TOUCH_H)
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            var tapped = true
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                if (ev.changes.count { it.pressed } > 1) { tapped = false; break }
-                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!ch.pressed) break
-                                if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) { tapped = false; break }
-                            }
-                            if (tapped) {
-                                currentEvent.changes.forEach { it.consume() }
-                                niveauOn = false
-                                Settings.setNiveauEnabled(context, false)
-                                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                        }
-                    }
             ) {
                 androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
@@ -1081,25 +1253,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(NIVEAU_FLAT_BOX)
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            var tapped = true
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                if (ev.changes.count { it.pressed } > 1) { tapped = false; break }
-                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!ch.pressed) break
-                                if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) { tapped = false; break }
-                            }
-                            if (tapped) {
-                                currentEvent.changes.forEach { it.consume() }
-                                niveauOn = false
-                                Settings.setNiveauEnabled(context, false)
-                                if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                        }
-                    }
             ) {
                 val locked = niveauLevel == true
                 val bubbleColor = if (locked) Color(0xFF00E676) else Color(0xCCFFFFFF)
@@ -1165,7 +1318,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
                 // Quad approximé : jamais l'état vert « aligné » (ce n'est pas une cible fiable).
                 docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
-                docFrameNow.aligned -> Triple("ALIGNÉ ($docTag)", Color(0xFF05070F), Color(0xFF00E676))
                 else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
             Row(
@@ -1195,9 +1347,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var prevDocAligned by remember { mutableStateOf(false) }
         LaunchedEffect(docAligned) {
             if (docAligned && !prevDocAligned) {
-                if (Settings.hapticsEnabled(context)) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
+                CamHaptics.play(context, CamHaptics.ALIGNED)
             }
             prevDocAligned = docAligned
         }
@@ -1214,11 +1364,18 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 if (frame != null && rootSize.width > 0 && rootSize.height > 0) {
                     val mapped = DocGeometry.mapToView(frame.quad, frame.width, frame.height, rootSize.width.toFloat(), rootSize.height.toFloat())
                     if (mapped.size == 4) {
-                        val cx = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
-                        val cy = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
-                        android.util.Log.d("ScantoutDoc", "auto-af (approx=${frame.approx}, sharpness=${frame.sharpness})")
-                        focusAtPoint(Offset(cx, cy))
-                        AppToast.post("Mise au point sur le document…")
+                        val sharp = frame.sharpness
+                        if (manualFocusAt.longValue > 0L) {
+                            android.util.Log.d("ScantoutDoc", "auto-af sauté : focus manuel actif")
+                        } else if (!sharp.isNaN() && sharp >= AF_SHARP_SKIP) {
+                            android.util.Log.d("ScantoutDoc", "auto-af sauté : image nette (sharpness=$sharp)")
+                        } else {
+                            val cx = mapped.sumOf { it.x.toDouble() }.toFloat() / mapped.size
+                            val cy = mapped.sumOf { it.y.toDouble() }.toFloat() / mapped.size
+                            android.util.Log.d("ScantoutDoc", "auto-af (approx=${frame.approx}, sharpness=${frame.sharpness})")
+                            focusAtPoint(Offset(cx, cy), manual = false)
+                            AppToast.post("Mise au point sur le document…")
+                        }
                     }
                 }
             }
@@ -1235,7 +1392,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         ) {
         Box {
             TextButton(
-                onClick = { groups = GroupsStore.list(context); groupMenuOpen = true },
+                onClick = { groups = GroupsStore.list(context); groupPickerOpen = true },
                 colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF00E5FF)),
                 modifier = Modifier.background(Color(0x8805070F), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
             ) {
@@ -1245,74 +1402,72 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     color = if (activeGroup == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     fontWeight = if (activeGroup == null) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal)
             }
-            if (groupMenuOpen) {
-                GroupExplorerDialog(
-                    groups = groups,
-                    activeGroupId = activeGroupId,
-                    onSelectActive = { id ->
-                        activeGroupId = id
-                        GroupsStore.setActiveGroupId(context, id)
-                    },
-                    onEdit = { id -> groupMenuOpen = false; editGroupId = id; TorchController.off() },
-                    onDeleteRequest = { id -> groupMenuOpen = false; deleteGroupId = id },
-                    onNewSubgroup = { parentId ->
-                        groupMenuOpen = false
-                        newGroupParent = parentId
-                        newGroupAtRoot = false
-                        newGroupName = ""
-                        newGroupDialog = true
-                    },
-                    onDismiss = { groupMenuOpen = false }
-                )
-            }
         }
         Spacer(Modifier.size(8.dp))
         BackgroundWorkBadge()
         Spacer(Modifier.weight(1f))
-        // Toggles haut-droite
-        Row(
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (focusMode == "spot") {
-                IconButton(modifier = Modifier.size(48.dp), onClick = {
-                    tapFocusOn = !tapFocusOn
-                    Settings.setTapFocus(context, tapFocusOn)
-                }) {
-                    Icon(Icons.Default.CenterFocusStrong, contentDescription = "Mise au point tactile",
-                        tint = if (tapFocusOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-                }
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = {
-                stabAutoOn = !stabAutoOn
-                Settings.setStabAuto(context, stabAutoOn)
-            }) {
-                Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
-                    tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = {
-                niveauOn = !niveauOn
-                Settings.setNiveauEnabled(context, niveauOn)
-            }) {
-                Icon(Icons.Default.LinearScale, contentDescription = "Niveau (ligne d'horizon et angle)",
-                    tint = if (niveauOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = {
-                gridOn = !gridOn
-                Settings.setGridEnabled(context, gridOn)
-            }) {
-                Icon(Icons.Default.GridOn, contentDescription = "Grille de cadrage",
-                    tint = if (gridOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-            }
-        }
         }
 
-        // Détection doc + Flash / torche (haut droite, sous les toggles)
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 56.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        // Panneau options caméra + détection doc + flash : déplaçable (glisser pour repositionner), position persistée
+        if (rootSize.width > 0 && rootSize.height > 0) {
+            val maxX = (rootSize.width - optsPanelSize.width).coerceAtLeast(1).toFloat()
+            val maxY = (rootSize.height - optsPanelSize.height).coerceAtLeast(1).toFloat()
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset((optsPanelPos.first * maxX).roundToInt(), (optsPanelPos.second * maxY).roundToInt()) }
+                    .onGloballyPositioned { optsPanelSize = it.size }
+                    .pointerInput(rootSize, optsPanelSize) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var dragging = false
+                            var total = androidx.compose.ui.geometry.Offset.Zero
+                            var last = down.position
+                            var cur = optsPanelPos
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) break
+                                val delta = ch.position - last
+                                last = ch.position
+                                total += delta
+                                if (!dragging && total.getDistance() > viewConfiguration.touchSlop) dragging = true
+                                if (dragging) {
+                                    ch.consume()
+                                    val nx = ((cur.first * maxX + delta.x) / maxX).coerceIn(0f, 1f)
+                                    val ny = ((cur.second * maxY + delta.y) / maxY).coerceIn(0f, 1f)
+                                    cur = nx to ny
+                                    optsPanelPos = cur
+                                }
+                            }
+                            if (dragging) Settings.setOptionsPanelPos(context, cur.first, cur.second)
+                        }
+                    }
+                    .background(Color(0x6605070F), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                    .padding(horizontal = 2.dp, vertical = 4.dp)
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IconButton(modifier = Modifier.size(48.dp), onClick = {
+                        stabAutoOn = !stabAutoOn
+                        Settings.setStabAuto(context, stabAutoOn)
+                    }) {
+                        Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
+                            tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+                    }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = {
+                        niveauOn = !niveauOn
+                        Settings.setNiveauEnabled(context, niveauOn)
+                    }) {
+                        Icon(Icons.Default.LinearScale, contentDescription = "Niveau (ligne d'horizon et angle)",
+                            tint = if (niveauOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+                    }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = {
+                        gridOn = !gridOn
+                        Settings.setGridEnabled(context, gridOn)
+                    }) {
+                        Icon(Icons.Default.GridOn, contentDescription = "Grille de cadrage",
+                            tint = if (gridOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(modifier = Modifier.size(48.dp), onClick = { cycleDocMode() }) {
                 Icon(
                     Icons.Default.DocumentScanner,
@@ -1343,6 +1498,54 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 contentDescription = "Flash",
                 tint = Color(0xFFFFEB3B)
             )
+            }
+                }
+                    if (focusMode == "spot") {
+                        val manualLock = manualFocusAt.longValue > 0L
+                        IconButton(modifier = Modifier.size(48.dp), onClick = {
+                            val wasManual = manualFocusAt.longValue > 0L
+                            // Réarmement identique dans TOUS les cas : vider manualFocusAt ne suffit pas,
+                            // et un trigger AF encore actif laisse la caméra sur une distance figée alors
+                            // que le bouton est vert. On annule donc systématiquement le trigger.
+                            manualFocusAt.longValue = 0L
+                            try { camera?.cameraControl?.cancelFocusAndMetering() } catch (_: Exception) {}
+                            afState = 0
+                            lastAfAt.longValue = 0L
+                            if (wasManual) {
+                                AppToast.post("AF automatique réactivé")
+                            } else {
+                                // Hors verrou manuel, le bouton sert aussi d'interrupteur tap-focus.
+                                tapFocusOn = !tapFocusOn
+                                Settings.setTapFocus(context, tapFocusOn)
+                                AppToast.post(if (tapFocusOn) "AF automatique réactivé" else "Mise au point tactile désactivée")
+                            }
+                            android.util.Log.d("ScantoutCam", "AF bouton : trigger annulé, tapFocus=$tapFocusOn (AF continu)")
+                        }) {
+                            val afPulse by rememberInfiniteTransition(label = "af").animateFloat(
+                                initialValue = 0.35f, targetValue = 1f,
+                                animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse), label = "afPulse")
+                            val afMode = AfPolicy.mode(manualLock, afState)
+                            val afTint = when (afMode) {
+                                AfMode.LOCKED_MANUAL -> Color(0xFFFF5252)
+                                AfMode.SEARCHING -> Color(0xFFFFC107).copy(alpha = afPulse)
+                                AfMode.FAILED -> Color(0xFFFFA726)
+                                AfMode.JUST_OK -> Color(0xFF00E676)
+                                // Vert = AF continu réellement armé ; gris = tap-focus coupé.
+                                AfMode.AUTO -> if (tapFocusOn) Color(0xFF00E676) else Color(0x55FFFFFF)
+                            }
+                            Icon(Icons.Default.CenterFocusStrong,
+                                contentDescription = when (afMode) {
+                                    AfMode.LOCKED_MANUAL -> "Focus manuel verrouillé — tap : AF auto"
+                                    AfMode.SEARCHING -> "AF : recherche…"
+                                    AfMode.JUST_OK -> "AF : net (retour AF auto)"
+                                    AfMode.FAILED -> "AF : échec (nouvel essai au prochain tap)"
+                                    AfMode.AUTO -> if (tapFocusOn) "AF auto continu — tap : couper la mise au point tactile"
+                                        else "Mise au point tactile désactivée — tap : AF auto"
+                                },
+                                tint = afTint)
+                        }
+                    }
+            }
         }
         }
 
@@ -1399,7 +1602,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 if (revt == null) {
                                     fired = true
                                     holdingShutter = true
-                                    if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    CamHaptics.play(context, CamHaptics.LOCK)
                                     stabCapture(requireFraming = true)
                                     holdingShutter = false
                                     continue
@@ -1408,7 +1611,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 val ch = revt.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!ch.pressed) {
                                     if (!fired) {
-                                        if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        CamHaptics.play(context, CamHaptics.TICK)
                                         // Appui simple (sans maintien) : même pipeline que le maintien (stab auto si activée)
                                         stabCapture()
                                     } else {
@@ -1528,14 +1731,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         )
                     }
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.MotionPhotosOn, contentDescription = null) },
-                        text = { Text("Stab. auto : $stabShots photos") },
-                        onClick = {
-                            stabShots = if (stabShots >= 2) 1 else stabShots + 1
-                            Settings.setStabShots(context, stabShots)
-                        }
-                    )
-                    DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Brightness6, contentDescription = null) },
                         text = { Text(if (Settings.darkTheme(context)) "Thème : sombre" else "Thème : clair") },
                         onClick = {
@@ -1618,7 +1813,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 if (event == null) {
                                     longFired = true
                                     holdingShutter = false
-                                    if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    CamHaptics.play(context, CamHaptics.LOCK)
                                     stabCapture(requireFraming = true)
                                     continue
                                 }
@@ -1626,30 +1821,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 if (!ch.pressed) {
                                     holdingShutter = false
                                     if (!isDrag && !longFired) {
-                                        if (Settings.hapticsEnabled(context)) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (!capturing) {
-                                            capturing = true
-                                            (context as? android.app.Activity)?.windowManager?.defaultDisplay?.rotation?.let {
-                                                imageCapture.targetRotation = it
-                                            }
-                                            val out = CapturesStore.newCaptureFile(context)
-                                            imageCapture.takePicture(
-                                                ImageCapture.OutputFileOptions.Builder(out).build(),
-                                                executor,
-                                                object : ImageCapture.OnImageSavedCallback {
-                                                    override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                                                        processCaptured(out)
-                                                        capturing = false
-                                                    }
-                                                    override fun onError(exc: ImageCaptureException) {
-                                                        capturing = false
-                                                        ContextCompat.getMainExecutor(context).execute {
-                                                            AppToast.post("Échec capture: ${exc.message}")
-                                                        }
-                                                    }
-                                                }
-                                            )
-                                        }
+                                        // S5 — un seul chemin de capture : le 2e déclencheur passe par
+                                        // stabCapture() (AF + stabilisation + groupe figé au déclenchement).
+                                        CamHaptics.play(context, CamHaptics.TICK)
+                                        stabCapture()
                                     }
                                     if (isDrag) Settings.setSecondShutterPos(context, frac.first, frac.second)
                                     break
@@ -1688,68 +1863,23 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     tint = if (holdingShutter) Color(0xFF00E5FF) else Color(0xCCFFFFFF),
                     modifier = Modifier.size(26.dp)
                 )
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 2.dp, y = (-2).dp)
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xCC05070F)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("${Settings.stabShots(context)}", color = Color(0xFF00E5FF), fontSize = 9.sp, style = MaterialTheme.typography.labelSmall)
-                }
             }
         }
 
-        // Capture validée (feedback bref)
-        LaunchedEffect(showValidated) { if (showValidated) { kotlinx.coroutines.delay(1200); showValidated = false } }
-        if (showValidated) {
+        // Indicateur stab / essai : compact, au-dessus du déclencheur (évite le chevauchement avec le toast et le pill doc)
+        if (stabilizing || stabStep != null) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 140.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = "Capture validée", tint = Color(0xFF00E676), modifier = Modifier.size(28.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("VALIDÉE", color = Color(0xFF00E676), style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        }
-
-        // Indicateur de stabilisation (maintien du 2e déclencheur)
-        if (stabilizing) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 82.dp else 56.dp)
-                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
-            ) {
-                Text("STABILISATION… ${(stabQuality * 100).toInt()}%", color = Color(0xFFFFD54A), style = MaterialTheme.typography.labelLarge)
-            }
-        }
-
-        // Indicateur de rafale (maintien du 2e déclencheur)
-        stabStep?.let { step ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 82.dp else 56.dp)
-                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 190.dp)
+                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
-                    "STAB $step/${Settings.stabShots(context)}",
-                    color = Color(0xFF00E5FF),
-                    style = MaterialTheme.typography.labelLarge
+                    if (stabilizing) "STABILISATION ${(stabQuality * 100).toInt()}%"
+                    else if (stabTotal > 1) "ESSAI $stabStep/$stabTotal" else "STAB",
+                    color = Color(0xFFFFD54A),
+                    style = MaterialTheme.typography.labelSmall
                 )
             }
         }
@@ -1805,81 +1935,21 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         AboutDialog(onDismiss = { showAbout = false })
     }
 
-    if (newGroupDialog) {
-        val parentGroup = groups.firstOrNull { it.id == newGroupParent }
-        AlertDialog(
-            onDismissRequest = { newGroupDialog = false },
-            title = { Text(if (parentGroup != null && !newGroupAtRoot) "Sous-groupe de « ${parentGroup.name} »" else "Nouveau groupe") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = newGroupName,
-                        onValueChange = { newGroupName = it },
-                        singleLine = true,
-                        label = { Text("Nom du groupe") },
-                        placeholder = { Text("ex. Devis Dupont") },
-                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), newGroupName) })
-                    if (parentGroup != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            Modifier.fillMaxWidth().clickable { newGroupAtRoot = !newGroupAtRoot }.padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(checked = newGroupAtRoot, onCheckedChange = { newGroupAtRoot = it })
-                            Spacer(Modifier.width(8.dp))
-                            Text("Créer à la racine (pas dans « ${parentGroup.name} »)")
-                        }
-                    }
-                }
+    if (groupPickerOpen) {
+        GroupPickerSheet(
+            groups = groups,
+            activeGroupId = activeGroupId,
+            onPick = { id ->
+                activeGroupId = id
+                GroupsStore.setActiveGroupId(context, id)
+                val name = groups.firstOrNull { it.id == id }?.name
+                AppToast.post(if (name != null) "« $name » = groupe actif caméra" else "Capture sans groupe")
+                groupPickerOpen = false
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    val parent = if (newGroupAtRoot) null else newGroupParent
-                    val g = GroupsStore.create(context, newGroupName.ifBlank { "Groupe " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date()) }, parentId = parent)
-                    GroupsStore.setActiveGroupId(context, g.id)
-                    activeGroupId = g.id
-                    groups = GroupsStore.list(context)
-                    newGroupDialog = false
-                    newGroupAtRoot = false
-                    newGroupParent = null
-                }) { Text("Créer et utiliser") }
-            },
-            dismissButton = { TextButton(onClick = { newGroupDialog = false; newGroupParent = null }) { Text("Annuler") } }
+            onManage = { groupPickerOpen = false; onOpenCaptures(null) },
+            onDismiss = { groupPickerOpen = false },
+            onGroupsChanged = { groups = GroupsStore.list(context) }
         )
-    }
-
-    if (deleteGroupId != null) {
-        val dg = groups.firstOrNull { it.id == deleteGroupId }
-        AlertDialog(
-            onDismissRequest = { deleteGroupId = null },
-            title = { Text("Supprimer « ${dg?.name ?: ""} » ?") },
-            text = { Text("Le groupe ET ses ${dg?.pages?.size ?: 0} photo(s) seront supprimés définitivement.") },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = {
-                        GroupsStore.delete(context, deleteGroupId!!, false)
-                        if (activeGroupId == deleteGroupId) { activeGroupId = null; GroupsStore.setActiveGroupId(context, null) }
-                        groups = GroupsStore.list(context)
-                        deleteGroupId = null
-                    }) { Text("Dégrouper") }
-                    TextButton(onClick = {
-                        GroupsStore.delete(context, deleteGroupId!!, deletePages = true)
-                        if (activeGroupId == deleteGroupId) { activeGroupId = null; GroupsStore.setActiveGroupId(context, null) }
-                        groups = GroupsStore.list(context)
-                        deleteGroupId = null
-                    }) { Text("Tout supprimer", color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            dismissButton = { TextButton(onClick = { deleteGroupId = null }) { Text("Annuler") } }
-        )
-    }
-
-    if (editGroupId != null) {
-        GroupEditScreen(groupId = editGroupId!!, onClose = {
-            editGroupId = null
-            groups = GroupsStore.list(context)
-        }, onOpenTemplates = onOpenTemplates, onOpenBase = onOpenBase)
-        return
     }
 
     if (confirmClear) {
@@ -1906,36 +1976,57 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 /**
  * Overlay « détection document » : projette le quad analysé dans la vue (cadrage FILL_CENTER,
  * identique à la preview) et le trace en cyan, ou en vert quand le document est aligné.
- * Composant séparé pour que seules ces frames (≤ 5 fps) recomposent cet overlay, jamais l'écran.
+ * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
  */
 @Composable
-private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false) {
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null) {
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
+    // Taille de la vue : le tracker travaille en px ÉCRAN (contrat de OverlayTracker) → on lui passe
+    // le quad déjà projeté (mapToView), et le dessin n'applique plus aucune projection.
+    val viewSize = remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    LaunchedEffect(viewSize.value) { if (viewSize.value.width > 0) tracker.reset() }
     // Mémorise les dernières métadonnées d'image connues (dimensions, couleur) pour le fondu de sortie
     val meta = remember { androidx.compose.runtime.mutableStateOf<DocFrame?>(null) }
     if (frame != null) meta.value = frame
-    // Détection -> tracker (coordonnées image, indépendantes de la taille de la vue)
-    LaunchedEffect(frame) {
-        val f = frame
-        if (f == null) {
-            tracker.onFrame(null, System.nanoTime())
-        } else {
-            val arr = FloatArray(8) { i ->
-                val pt = f.quad[i / 2]
-                if (i % 2 == 0) pt.x else pt.y
-            }
-            tracker.onFrame(arr, System.nanoTime())
-        }
-    }
+    // Détection -> tracker, drainée dans la boucle de rendu ci-dessous (plus de LaunchedEffect
+    // par frame : une coroutine de moins par image, et un seul point d'entrée main thread).
+    val fedPostNs = remember { longArrayOf(-1L) }
     // Double tap → reset du lissage (recâblage immédiat sur la détection fraîche)
     LaunchedEffect(resetTick) { if (resetTick != 0L) tracker.reset() }
     // Boucle de rendu : interpolation temporelle à chaque vsync (60/120 Hz)
     var out by remember { mutableStateOf<OverlayTracker.Out?>(null) }
+    val lastDrawnPostNs = remember { longArrayOf(0L) }
     LaunchedEffect(Unit) {
         while (true) {
             androidx.compose.runtime.withFrameNanos {
+                // Latence publication → premier dessin (M1/M6) : une mesure par nouvelle frame.
+                val pub = meta.value
+                if (pub != null && pub.postNs != 0L && pub.postNs != lastDrawnPostNs[0]) {
+                    lastDrawnPostNs[0] = pub.postNs
+                    DocLatency.add(DocLatency.K.DRAW, pub.postNs, android.os.SystemClock.elapsedRealtimeNanos())
+                }
+                // Détection → tracker, une fois par nouvelle publication (drain dans la boucle).
+                // Coordonnées converties en px ÉCRAN ici : les seuils du tracker (SNAP, MOVE_ENTER…)
+                // sont écrits en px écran, les nourrir en px image les multipliait par ~4,83.
+                val key = pub?.postNs ?: -1L
+                if (key != fedPostNs[0] && pub != null) {
+                    val vs = viewSize.value
+                    val p = if (vs.width > 0 && vs.height > 0)
+                        DocGeometry.mapToView(pub.quad, pub.width, pub.height, vs.width.toFloat(), vs.height.toFloat())
+                    else emptyList()
+                    if (p.size == 4) {
+                        fedPostNs[0] = key
+                        tracker.onFrame(
+                            FloatArray(8) { i ->
+                                val pt = p[i / 2]
+                                if (i % 2 == 0) pt.x else pt.y
+                            },
+                            System.nanoTime()
+                        )
+                    }
+                }
                 // Aimantation renforcée : tel droit + objet centré dans le viseur → accroche franche.
                 val f = meta.value
                 tracker.boost = levelLocked && f != null && run {
@@ -1949,16 +2040,39 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             }
         }
     }
-    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-        val o = out ?: return@Canvas
-        val m = meta.value ?: return@Canvas
-        val pts = List(4) { Pt(o.x[it * 2], o.x[it * 2 + 1]) }
-        val mapped = DocGeometry.mapToView(pts, m.width, m.height, size.width, size.height)
-            .map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
-        if (mapped.size != 4) return@Canvas
-        val alpha = o.alpha
+    androidx.compose.foundation.Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { viewSize.value = it.size }
+    ) {
+        val held = heldQuadState?.value
+        if (held == null && meta.value == null) {
+            drawnQuad?.value = null
+            // Recherche de contours : réticule central pointillé (ambre), cible = centre de l'objectif
+            val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+            val r = 34.dp.toPx()
+            val amber = Color(0xFFFFC400).copy(alpha = 0.85f)
+            val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
+            drawCircle(amber, radius = r, center = c, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), pathEffect = dash))
+            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x - r - 14.dp.toPx(), c.y), androidx.compose.ui.geometry.Offset(c.x - r * 0.35f, c.y), strokeWidth = 2.dp.toPx())
+            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x + r * 0.35f, c.y), androidx.compose.ui.geometry.Offset(c.x + r + 14.dp.toPx(), c.y), strokeWidth = 2.dp.toPx())
+            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x, c.y - r - 14.dp.toPx()), androidx.compose.ui.geometry.Offset(c.x, c.y - r * 0.35f), strokeWidth = 2.dp.toPx())
+            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x, c.y + r * 0.35f), androidx.compose.ui.geometry.Offset(c.x, c.y + r + 14.dp.toPx()), strokeWidth = 2.dp.toPx())
+            return@Canvas
+        }
+        val o = out
+        val m = meta.value
+        if (held == null && (o == null || m == null)) { drawnQuad?.value = null; return@Canvas }
+        // Le tracker sort déjà des coordonnées ÉCRAN (quad projeté en amont) : aucune projection ici.
+        val mapped = held?.map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
+            ?: List(4) { androidx.compose.ui.geometry.Offset(o!!.x[it * 2], o!!.x[it * 2 + 1]) }
+        drawnQuad?.value = List(4) { Pt(mapped[it].x, mapped[it].y) }
+        val alpha = if (held != null) 1f else o!!.alpha
+        val approx = m?.approx ?: false
         val col = when {
-            m.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
+            held != null -> Color(0xFF00E5FF)
+            m!!.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
+            m.lockState == com.ric.scantoutv5.DocLockState.SEARCH -> Color(0xFFFFC400) // recherche : ambre
             m.aligned -> Color(0xFF00E676)
             else -> Color(0xFF00E5FF)
         }.copy(alpha = alpha)
@@ -1967,8 +2081,8 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             for (i in 1 until 4) lineTo(mapped[i].x, mapped[i].y)
             close()
         }
-        drawPath(path, color = col.copy(alpha = col.alpha * (if (m.approx) 0.9f else 0.28f)),
-            style = if (m.approx) {
+        drawPath(path, color = col.copy(alpha = col.alpha * (if (approx) 0.9f else 0.28f)),
+            style = if (approx) {
                 androidx.compose.ui.graphics.drawscope.Stroke(
                     width = 2.5.dp.toPx(),
                     pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
@@ -1976,13 +2090,18 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             } else {
                 androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
             })
-        if (m.approx) {
+        if (approx) {
             for (p in mapped) drawCircle(col, radius = 3.dp.toPx(), center = p)
+            for (p in mapped) {
+                drawCircle(Color.White.copy(alpha = 0.92f), radius = 11.dp.toPx(), center = p)
+                drawCircle(Color(0xFF00E5FF), radius = 11.dp.toPx(), center = p,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
+            }
             return@Canvas
         }
         // équerres de cadrage aux 4 coins (halo + trait net)
-        val arm = 30.dp.toPx()
-        val stroke = 4.5.dp.toPx()
+        val arm = 38.dp.toPx()
+        val stroke = 5.5.dp.toPx()
         val halo = 9.dp.toPx()
         for (i in 0 until 4) {
             val p = mapped[i]

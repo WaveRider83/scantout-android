@@ -40,6 +40,8 @@ data class DocFrame(
     val approx: Boolean = false,
     /** true si ce quad est issu d'un ancrage manuel (double tap), pas de la détection auto. */
     val manual: Boolean = false,
+    /** Horodatage `elapsedRealtimeNanos` de la publication vers l'UI (mesure latence main→draw). */
+    val postNs: Long = 0L,
 )
 
 /** Machine d'état du verrou de cible : recherche libre, puis cadre, puis cible tenue. */
@@ -63,7 +65,7 @@ data class LineAnchorFrame(
  *
  * Chemin OFF : [enabled] = false ⇒ la frame est fermée immédiatement, aucun Mat alloué, aucun
  * appel OpenCV (coût = un booléen par frame). Les Mats sont réutilisés d'une frame à l'autre.
- * Le résultat est publié sur le thread principal (5 fps max).
+ * Le résultat est publié sur le thread principal (cadence mesurée par [DocLatency]).
  */
 class DocAnalyzer(
     private val onFrame: (DocFrame?) -> Unit,
@@ -115,6 +117,10 @@ class DocAnalyzer(
     private var framedAt = 0L
     private var lockedAt = 0L
     private var lockFailures = 0
+    /** Horodatage de la 1re frame valide de la série courante (mesure d'acquisition du verrou). */
+    private var seenSinceAt = 0L
+    /** Nombre de paliers de recherche consommés par la dernière acquisition initiale (mesure R5). */
+    private var acquireSteps = 0
     /** Candidats de la dernière frame, en repère capteur ET en repère écran (hit-test du tap). */
     private var lastCands: List<Pair<List<Pt>, List<Pt>>> = emptyList()
     /** Quad approximé de la dernière frame (contour ouvert), null quand un quad fermé est trouvé. */
@@ -140,6 +146,7 @@ class DocAnalyzer(
     // --- Coins manuels (double tap) : l'utilisateur pose 4 coins, suivi Lucas-Kanade ---
     @Volatile private var pendingAutoSelect: FloatArray? = null  // viewX, viewY, viewW, viewH
     @Volatile private var pendingManualClear = false
+    @Volatile private var pendingSetManualQuad: FloatArray? = null  // 8 coords vue + viewW, viewH
     private var manualReanchorTick = 0L
     private val MANUAL_REANCHOR_EVERY = 20L
     private val MANUAL_REANCHOR_BLEND = 0.6f
@@ -151,11 +158,33 @@ class DocAnalyzer(
     // --- Trait ancré (double tap sur un long bord, HoughLinesP) : UN SEUL trait, suivi LK ---
     @Volatile private var pendingLineClear = false
     /** Trait ancré actif. Repère CAPTEUR : 2 points INTÉRIEURS (25 % et 75 % du segment ancré). */
+    /** Angle non orienté d'un segment, normalisé [0, 180) — un trait n'a pas de sens. */
+    private fun lineAngle(a: Pt, b: Pt): Float {
+        var deg = Math.toDegrees(kotlin.math.atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())).toFloat()
+        deg = ((deg % 180f) + 180f) % 180f
+        return deg
+    }
+
+    /** Écart angulaire minimal entre 2 angles de droite, [0, 90]. */
+    private fun angleDiffDeg(a: Float, b: Float): Float {
+        var d = kotlin.math.abs(a - b) % 180f
+        if (d > 90f) d = 180f - d
+        return d
+    }
+
+    /** Angle du trait dans le repère REDRESSÉ (invariant à la rotation du téléphone). */
+    private fun angleInUpright(a: Pt, b: Pt, rotationDeg: Int, srcW: Int, srcH: Int): Float {
+        val up = DocGeometry.rotateToUpright(listOf(a, b), rotationDeg, srcW, srcH).first
+        return lineAngle(up[0], up[1])
+    }
+
     /** Trait ancré (multi-trait) : chaque ancre suit ses 2 points intérieurs (25/75 %). */
     private class LineAnchor(var a: Pt, var b: Pt) {
         var prev: Mat? = null
         var lost = 0
         var reanchorTick = 0L
+        /** Angle du trait (repère redressé) à l'ancrage — référence pour la détection de dérive. NaN = non initialisé. */
+        var baseAngle: Float = Float.NaN
     }
     private val lineAnchors = ArrayList<LineAnchor>()
     private val MAX_LINE_ANCHORS = 4
@@ -189,12 +218,22 @@ class DocAnalyzer(
         pendingManualClear = true
     }
 
+    /** Pose directe d'un quad manuel (repère vue) : glisser/redimensionner tactile du cadre. */
+    fun requestSetManualQuad(viewQuad: List<Pt>, viewW: Float, viewH: Float) {
+        if (viewQuad.size != 4) return
+        pendingSetManualQuad = floatArrayOf(
+            viewQuad[0].x, viewQuad[0].y, viewQuad[1].x, viewQuad[1].y,
+            viewQuad[2].x, viewQuad[2].y, viewQuad[3].x, viewQuad[3].y, viewW, viewH
+        )
+    }
+
     /** Détache le trait ancré (double tap sur le trait) : retour à la détection auto. */
     fun requestLineClear() {
         pendingLineClear = true
     }
 
     override fun analyze(image: ImageProxy) {
+        var t0 = 0L
         try {
             if (!enabled || closed) return
             val now = SystemClock.elapsedRealtime()
@@ -202,7 +241,8 @@ class DocAnalyzer(
             lastAttemptAt = now
             if (!ensureOpenCv()) return
 
-            val t0 = SystemClock.elapsedRealtimeNanos()
+            t0 = SystemClock.elapsedRealtimeNanos()
+            DocLatency.add(DocLatency.K.IMG, image.imageInfo.timestamp, t0)
             val src = toGray(image) ?: return
             val rotationDeg = image.imageInfo.rotationDegrees
             val srcW = src.cols()
@@ -215,6 +255,13 @@ class DocAnalyzer(
                     AppToast.post("Traits détachés")
                 }
             }
+            // S2 — décrochage unifié : secousse, tap hors cible… libèrent TOUT (verrou, coins
+            // manuels, traits) en silence ; l'overlay qui disparaît est le seul feedback.
+            // Consommé AVANT [handleManual], sinon un contour ancré survivait à la secousse.
+            if (pendingUnlock) {
+                pendingUnlock = false
+                releaseAll()
+            }
             // Mode coins manuels prioritaire : suivi LK, court-circuite la détection auto.
             if (handleManual(now, rotationDeg, srcW, srcH, src)) return
             // Trait ancré : suivi LK des 2 points intérieurs (25 % / 75 % du segment).
@@ -225,6 +272,15 @@ class DocAnalyzer(
                 dead.forEach { it.prev?.release() }
                 lineAnchors.removeAll(dead.toSet())
                 AppToast.post(if (lineAnchors.isEmpty()) "Trait perdu — retour à la détection auto" else "Un trait perdu — ${lineAnchors.size} restant(s)")
+            }
+            // Angle dévié (> LINE_ANGLE_KILL_DEG par rapport à l'ancrage) = trait mal suivi → on le retire.
+            if (lineAnchors.isNotEmpty()) {
+                val drifted = lineAnchors.filter { !it.baseAngle.isNaN() && angleDiffDeg(angleInUpright(it.a, it.b, rotationDeg, srcW, srcH), it.baseAngle) > LINE_ANGLE_KILL_DEG }
+                if (drifted.isNotEmpty()) {
+                    drifted.forEach { it.prev?.release() }
+                    lineAnchors.removeAll(drifted.toSet())
+                    AppToast.post(if (lineAnchors.isEmpty()) "Trait retiré (angle modifié)" else "Trait retiré (angle modifié) — ${lineAnchors.size} restant(s)")
+                }
             }
             // Suivi LK en VERROUILLÉ : on saute la détection complète (CLAHE + bilateral + Canny +
             // seuillages) 2 frames sur 3 et on suit les 4 coins au flux optique ; une frame sur
@@ -285,10 +341,12 @@ class DocAnalyzer(
                                 manualPts.clear(); manualLost = IntArray(4); manualLockedAt = 0L
                                 manualPrev?.release(); manualPrev = null
                                 val a = lineFirst[0]; val b = lineFirst[1]
-                                lineAnchors.add(LineAnchor(
+                                val anchor = LineAnchor(
                                     Pt(a.x + (b.x - a.x) * 0.25f, a.y + (b.y - a.y) * 0.25f),
                                     Pt(a.x + (b.x - a.x) * 0.75f, a.y + (b.y - a.y) * 0.75f)
-                                ))
+                                )
+                                anchor.baseAngle = angleInUpright(anchor.a, anchor.b, rotationDeg, srcW, srcH)
+                                lineAnchors.add(anchor)
                                 bandStep = 0
                                 AppToast.post("Trait ancré (${lineAnchors.size}/$MAX_LINE_ANCHORS)")
                             }
@@ -341,11 +399,7 @@ class DocAnalyzer(
             // Requêtes du tap (thread principal) consommées ici : ce thread est le seul à écrire
             // l'état de suivi.
             val tapAt = pendingLockAt.also { if (it != null) pendingLockAt = null }
-            val unlock = pendingUnlock.also { if (it) pendingUnlock = false }
-            when {
-                tapAt != null -> lockOrReleaseAt(tapAt, rotationDeg, now)
-                unlock -> resetLock()
-            }
+            if (tapAt != null) lockOrReleaseAt(tapAt, rotationDeg, now)
 
             val diag = kotlin.math.hypot(srcW.toDouble(), srcH.toDouble()).toFloat()
             // Trait ancré : la recherche se resserre sur une bande autour du trait, élargie
@@ -461,6 +515,11 @@ class DocAnalyzer(
             Log.w(TAG, "analyse document interrompue : ${t.message}", t)
         } finally {
             image.close()
+            if (t0 != 0L) {
+                DocLatency.add(DocLatency.K.COST, t0, SystemClock.elapsedRealtimeNanos())
+                DocLatency.frameAnalyzed()
+                DocLatency.maybeLog()
+            }
         }
     }
 
@@ -530,7 +589,10 @@ class DocAnalyzer(
                     if (rectArea <= 0.0) continue
                     val perimeter = Imgproc.arcLength(curve, true)
                     var kept: Pair<List<Pt>, Double>? = null
-                    for (eps in doubleArrayOf(0.02, 0.035, 0.05)) {
+                    val contourPts = curve.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
+                val diag = kotlin.math.hypot(src.cols().toDouble(), src.rows().toDouble()).toFloat()
+                val maxSupportDist = SUPPORT_DIST_RATIO * diag
+                for (eps in doubleArrayOf(0.02, 0.035, 0.05)) {
                         val approx = MatOfPoint2f()
                         try {
                             Imgproc.approxPolyDP(curve, approx, eps * perimeter, true)
@@ -540,6 +602,7 @@ class DocAnalyzer(
                             if (!DocGeometry.isRectangleLike(pts, angleDevDeg)) continue
                             val rectangularity = (DocGeometry.polygonArea(pts) / rectArea.toFloat()).coerceIn(0f, 1f)
                             if (rectangularity < minRect) continue
+                            if (DocGeometry.contourSupport(contourPts, pts, maxSupportDist) < SUPPORT_MIN_RATIO) continue
                             kept = pts to (area * rectangularity)
                             break
                         } finally {
@@ -575,6 +638,7 @@ class DocAnalyzer(
                                 if (rect <= 0.0) continue
                                 val rectangularity = (DocGeometry.polygonArea(quadPts) / rect.toFloat()).coerceIn(0f, 1f)
                                 if (rectangularity < TOLERANT_MIN_RECTANGULARITY) continue
+                                if (DocGeometry.contourSupport(contourPts, quadPts, maxSupportDist) < SUPPORT_MIN_RATIO) continue
                                 kept = quadPts to (area * rectangularity * TOLERANT_SCORE_PENALTY)
                                 break
                             } finally {
@@ -654,9 +718,11 @@ class DocAnalyzer(
                 centerStep++
                 return null
             }
+            acquireSteps = centerStep + 1
             centerStep = 0
             return near.maxByOrNull { it.second }!!.first
         }
+        acquireSteps = CENTER_RATIOS.size + 1
         return cands.maxByOrNull { it.second }!!.first
     }
 
@@ -896,6 +962,9 @@ class DocAnalyzer(
      */
     private fun stepLock(valid: Boolean, now: Long) {
         if (valid) {
+            // Début d'une acquisition : 1re frame valide depuis RECHERCHE (les trous de détection
+            // en cours de séquence ne remettent pas le chrono à zéro).
+            if (lockState == DocLockState.SEARCH && seenStreak == 0) seenSinceAt = now
             seenStreak++
             lockFailures = 0
             when (lockState) {
@@ -906,6 +975,15 @@ class DocAnalyzer(
                 DocLockState.FRAMED -> if (now - framedAt >= LOCK_MS) {
                     lockState = DocLockState.LOCKED
                     lockedAt = now
+                    // Mesure R4/R5 : délai réel d'acquisition, du 1er quad vu au verrou.
+                    Log.d(
+                        TAG,
+                        String.format(
+                            Locale.US,
+                            "lock acquisition=%d ms (frame=%d, framed=%d) paliers=%d",
+                            now - seenSinceAt, seenStreak, now - framedAt, acquireSteps
+                        )
+                    )
                 }
                 DocLockState.LOCKED -> Unit
             }
@@ -918,6 +996,26 @@ class DocAnalyzer(
         }
     }
 
+    /**
+     * Décrochage unifié et silencieux (S2) : libère TOUT — verrou, coins manuels, traits —
+     * sans toast. Utilisé par la secousse et par un tap qui ne tombe sur aucune cible.
+     */
+    private fun releaseAll() {
+        resetLock()
+        if (manualPts.isNotEmpty()) {
+            manualPts.clear()
+            manualLost = IntArray(4)
+            manualLockedAt = 0L
+            manualPrev?.release()
+            manualPrev = null
+        }
+        clearLineAnchors()
+        if (lastEmitted != null) {
+            lastEmitted = null
+            post(null)
+        }
+    }
+
     /** Retour en RECHERCHE : la cible suivie est abandonnée. */
     private fun resetLock() {
         lockState = DocLockState.SEARCH
@@ -925,6 +1023,7 @@ class DocAnalyzer(
         lockFailures = 0
         framedAt = 0L
         lockedAt = 0L
+        seenSinceAt = 0L
         lastQuad = null
         lastQuadAt = 0L
         centerStep = 0
@@ -1138,6 +1237,28 @@ class DocAnalyzer(
             lastEmitted = null
             post(null)
         }
+        // Quad posé au doigt (glisser / poignées de coin) : vue → redressé → capteur brut.
+        pendingSetManualQuad?.let { req ->
+            pendingSetManualQuad = null
+            val uprightW = if (rot == 90 || rot == 270) srcH else srcW
+            val uprightH = if (rot == 90 || rot == 270) srcW else srcH
+            val vw = req[8]; val vh = req[9]
+            val raw = ArrayList<Pt>(4)
+            var ok = true
+            for (i in 0 until 4) {
+                val up = DocGeometry.unmapFromView(Pt(req[i * 2], req[i * 2 + 1]), uprightW, uprightH, vw, vh)
+                if (up == null) { ok = false; break }
+                raw.add(DocGeometry.unrotateToRaw(up, rot, srcW, srcH))
+            }
+            if (ok) {
+                manualPts.clear()
+                manualPts.addAll(raw)
+                manualLost = IntArray(4); manualLockedAt = SystemClock.elapsedRealtime()
+                manualPrev?.release(); manualPrev = null
+                clearLineAnchors()
+                lastEmitted = null
+            }
+        }
         if (manualPts.isEmpty()) return false
 
         // Abandon automatique : un coin perdu trop longtemps → on lâche tout et on repasse en auto.
@@ -1321,8 +1442,27 @@ class DocAnalyzer(
         return openCvState == 1
     }
 
+    private val pendingFrame = java.util.concurrent.atomic.AtomicReference<DocFrame?>(null)
+    private val publishQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val publishRunnable = Runnable {
+        publishQueued.set(false)
+        val f = pendingFrame.getAndSet(null)
+        val at = SystemClock.elapsedRealtimeNanos()
+        if (!closed) {
+            if (f != null && f.postNs != 0L) DocLatency.add(DocLatency.K.MAIN, f.postNs, at)
+            onFrame(f)
+        }
+    }
+
+    /**
+     * Publication coalescée : si le thread principal n'a pas encore drainé la frame précédente,
+     * on remplace la valeur en attente au lieu d'empiler un Runnable (le dernier arrivé gagne,
+     * aucune frame périmée n'est dessinée).
+     */
     private fun post(frame: DocFrame?) {
-        main.post { if (!closed) onFrame(frame) }
+        val at = SystemClock.elapsedRealtimeNanos()
+        pendingFrame.set(frame?.copy(postNs = at))
+        if (publishQueued.compareAndSet(false, true)) main.post(publishRunnable)
     }
 
     override fun close() {
@@ -1341,18 +1481,25 @@ class DocAnalyzer(
 
     companion object {
         private const val TAG = "ScantoutDoc"
-        /** ~20 fps : retour quasi immédiat ; fallback seuillage adaptatif pour documents peu contrastés. */
-        private const val MIN_INTERVAL_MS = 50L
+        /**
+         * Intervalle minimal entre deux analyses. 30 ms laisse passer ~30 fps (flux CameraX) tout
+         * en gardant une marge si le thread d'analyse est occupé : le backpressure
+         * STRATEGY_KEEP_ONLY_LATEST de l'ImageAnalysis jette les images en retard (jamais de file).
+         * Historique : 50 ms sur un flux 30 fps = une image sur deux jetée = 15 fps mesurés.
+         */
+        private const val MIN_INTERVAL_MS = 0L
         /** Mémoire courte du dernier quad valide (anti-clignotement sur frame ratée). */
         private const val HOLD_MS = 800L
         private const val LOG_INTERVAL_MS = 1_000L
         /** Nombre de frames journalisées à chaque analyse au démarrage (médiane mesurable sur 20 frames). */
         private const val BURST_FRAMES = 20
         private const val MIN_AREA_RATIO = 0.05
-        // Verrou de cible : CADÉ après 4 frames, VERROUILLÉ après 500 ms de CADÉ, HOLD 1500 ms
+        // Verrou de cible : CADÉ dès la 1re frame, VERROUILLÉ après 80 ms de CADÉ, HOLD 1500 ms
         // verrouillé, rayon d'acceptation 0.35 × diagonale, perte après 3 frames sans cible.
-        private const val LOCK_FRAMES = 2
-        private const val LOCK_MS = 150L
+        // R4 : 2 frames + 150 ms coûtaient ~200-280 ms mesurés (cf. logs `lock acquisition=`) ;
+        // un faux verrou est rattrapé par LOCK_LOST_FRAMES et le HOLD court en RECHERCHE.
+        private const val LOCK_FRAMES = 1
+        private const val LOCK_MS = 80L
         private const val LOCK_HOLD_MS = 1500L
         private const val LOCK_RADIUS_RATIO = 0.5f
         private const val LOCK_LOST_FRAMES = 30
@@ -1369,6 +1516,8 @@ class DocAnalyzer(
         private const val MAX_ANGLE_DEV_DEG = 38f
         private const val MIN_RECTANGULARITY = 0.62f
         // Quad approximé (contour ouvert) : tolérance angulaire et remplissage minimal du triangle.
+        private const val SUPPORT_MIN_RATIO = 0.75f
+        private const val SUPPORT_DIST_RATIO = 0.015f
         private const val APPROX_EPS = 0.03
         private const val APPROX_MAX_ANGLE_DEV = 42f
         private const val APPROX_TRI_FILL = 0.45f
@@ -1408,6 +1557,8 @@ class DocAnalyzer(
         private const val LINE_LOST_FRAMES = 45
         private const val LINE_REANCHOR_EVERY = 12L
         private const val LINE_REANCHOR_MAX_ANGLE_DEG = 12f
+        /** Déviation angulaire (degrés) au-delà de laquelle un trait ancré est considéré perdu et retiré (si option Niveau). */
+        private const val LINE_ANGLE_KILL_DEG = 15f
         private const val LINE_REANCHOR_MAX_DIST_RATIO = 0.35f
         /** Redressement : écart d'angle max arête/trait, décalage max de l'arête (fraction diagonale). */
         private const val LINE_SNAP_MAX_ANGLE_DEG = 12f
@@ -1415,6 +1566,6 @@ class DocAnalyzer(
         /** Bande de recherche autour du trait (fraction de la diagonale), paliers d'élargissement. */
         private val BAND_RATIOS = floatArrayOf(0.05f, 0.10f, 0.20f, 0.40f)
         /** Rayons de la recherche centrée initiale (fraction de la diagonale), paliers successifs. */
-        private val CENTER_RATIOS = floatArrayOf(0.18f, 0.35f, 0.60f)
+        private val CENTER_RATIOS = floatArrayOf(0.18f, 0.35f, 0.60f)  // R5bis : 3 paliers, plus sélectif au départ
     }
 }

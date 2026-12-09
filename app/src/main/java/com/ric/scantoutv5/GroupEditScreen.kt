@@ -62,7 +62,8 @@ fun GroupEditScreen(
     onOpenBase: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    BackHandler(onBack = onClose)
+    val flushSave = remember { mutableStateOf<() -> Unit>({}) }
+    BackHandler { flushSave.value(); onClose() }
     var reload by remember { mutableIntStateOf(0) }
     var openCapture by remember { mutableStateOf<java.io.File?>(null) }
     val group = remember(reload) { GroupsStore.byId(context, groupId) }
@@ -105,15 +106,7 @@ fun GroupEditScreen(
                 val val_ = caps.mapNotNull { f ->
                     texts[f.name]?.takeIf { it.isNotBlank() }?.let { f to it }
                 }
-                val nav = GroupsStore.list(context)
-                val byParent = nav.groupBy { it.parentId }
-                val subPages = mutableListOf<String>()
-                fun walk(id: String) { byParent[id]?.forEach { child -> subPages += child.pages; walk(child.id) } }
-                walk(group.id)
-                val generic = Regex("""(?i)^(scan|img|pxl|photo|screenshot|capture|image|dsc)[-_ ]?\d+.*""")
-                val captureNames = ((caps.map { it.nameWithoutExtension } + subPages.map { it.substringBeforeLast('.') })
-                    .map { it.trim() }.filter { it.length >= 4 && !generic.matches(it) }).distinct()
-                val sugg = (Suggestions.ranked(context, files = caps, groupIds = listOf(group.id)) + captureNames)
+                val sugg = Suggestions.default(context, files = caps, groupIds = listOf(group.id), includeGlobal = false)
                     .distinctBy { it.uppercase() }
                 val na = caps.count { texts[it.name] == null && OcrSelectionStore.load(context, it.name).isEmpty() }
                 Triple(caps, val_, Triple(texts, sugg, na))
@@ -135,9 +128,24 @@ fun GroupEditScreen(
         var textSel by remember { mutableStateOf(group.textPage) }
         var showCoverPicker by remember { mutableStateOf(false) }
         var showTextPicker by remember { mutableStateOf(false) }
-        Column(Modifier.fillMaxSize()) {
+        // Enregistrement auto (comme la fiche capture) : debounce 700 ms sur nom/notes + flush à la fermeture
+        fun persistIfChanged(showToast: Boolean): Boolean {
+            val cur = GroupsStore.byId(context, group.id) ?: return false
+            var changed = false
+            val cleanName = name.trim()
+            if (cleanName.isNotEmpty() && cleanName != cur.name) { GroupsStore.rename(context, group.id, cleanName); changed = true }
+            if (notes != cur.notes) { GroupsStore.setNotes(context, group.id, notes); changed = true }
+            if (changed && showToast) AppToast.post("Enregistrement auto", saveIcon = true)
+            return changed
+        }
+        LaunchedEffect(name, notes) {
+            kotlinx.coroutines.delay(700)
+            persistIfChanged(showToast = true)
+        }
+        SideEffect { flushSave.value = { persistIfChanged(showToast = false) } }
+        Column(Modifier.fillMaxSize().imePadding()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-                IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { flushSave.value(); onClose() }) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
                 Text("Fiche groupe", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
                 IconButton(modifier = Modifier.size(48.dp), onClick = { showShare = true }) { Icon(Icons.Default.Share, contentDescription = "Partager le groupe") }
@@ -165,7 +173,6 @@ fun GroupEditScreen(
                     label = { Text("Nom du groupe") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
-                                    if (calcLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else SuggestionChips(allSuggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     value = notes, onValueChange = { notes = it },
                     label = { Text("Notes") },
@@ -313,6 +320,7 @@ fun GroupEditScreen(
                                     if (text.isNotBlank()) {
                                         OcrSelectionStore.save(context, f.name, zones.map { it.text })
                                         OcrSelectionStore.saveText(context, f.name, text)
+                                        AutoRename.maybeRename(context, f)
                                     }
                                 }
                                 done++
@@ -341,6 +349,11 @@ fun GroupEditScreen(
                         batchScope.launch {
                             var done = 0
                             val todo = captures.filter { OcrSelectionStore.loadText(context, it.name) == null }
+                            if (todo.isEmpty()) {
+                                batchRunning = false
+                                AppToast.post("Toutes les captures sont déjà validées ✓")
+                                return@launch
+                            }
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                                 for (f in todo) {
                                     batchProgress = "OCR ${done + 1}/${todo.size}…"
@@ -352,6 +365,7 @@ fun GroupEditScreen(
                                         if (text.isNotBlank()) {
                                             OcrSelectionStore.save(context, f.name, zones.map { it.text })
                                             OcrSelectionStore.saveText(context, f.name, text)
+                                            AutoRename.maybeRename(context, f)
                                         }
                                     }
                                     done++
@@ -437,24 +451,6 @@ fun GroupEditScreen(
                             }
                         }
                     }
-                }
-            }
-            Column(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = {
-                        GroupsStore.rename(context, group.id, name)
-                        GroupsStore.setNotes(context, group.id, notes)
-                        AppToast.post("Groupe enregistré")
-                        onClose()
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                ) {
-                    Icon(Icons.Default.Check, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Enregistrer")
                 }
             }
         }
