@@ -13,6 +13,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
@@ -28,15 +33,15 @@ import kotlinx.coroutines.flow.StateFlow
 
 /** Toast maison : chip discrète en haut, une seule à la fois, auto-effacement 2 s. Remplace Toast.makeText. */
 object AppToast {
-    data class Msg(val id: Long, val text: String)
+    data class Msg(val id: Long, val text: String, val saveIcon: Boolean = false)
 
     private val _state = MutableStateFlow<Msg?>(null)
     val state: StateFlow<Msg?> = _state
     private var counter = 0L
 
-    fun post(text: String) {
+    fun post(text: String, saveIcon: Boolean = false) {
         synchronized(this) { counter += 1 }
-        _state.value = Msg(counter, text)
+        _state.value = Msg(counter, text, saveIcon)
     }
 
     fun dismiss(id: Long) {
