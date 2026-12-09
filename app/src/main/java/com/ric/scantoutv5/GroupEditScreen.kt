@@ -106,15 +106,7 @@ fun GroupEditScreen(
                 val val_ = caps.mapNotNull { f ->
                     texts[f.name]?.takeIf { it.isNotBlank() }?.let { f to it }
                 }
-                val nav = GroupsStore.list(context)
-                val byParent = nav.groupBy { it.parentId }
-                val subPages = mutableListOf<String>()
-                fun walk(id: String) { byParent[id]?.forEach { child -> subPages += child.pages; walk(child.id) } }
-                walk(group.id)
-                val generic = Regex("""(?i)^(scan|img|pxl|photo|screenshot|capture|image|dsc)[-_ ]?\d+.*""")
-                val captureNames = ((caps.map { it.nameWithoutExtension } + subPages.map { it.substringBeforeLast('.') })
-                    .map { it.trim() }.filter { it.length >= 4 && !generic.matches(it) }).distinct()
-                val sugg = (Suggestions.default(context, files = caps, groupIds = listOf(group.id), includeGlobal = false) + captureNames)
+                val sugg = Suggestions.default(context, files = caps, groupIds = listOf(group.id), includeGlobal = false)
                     .distinctBy { it.uppercase() }
                 val na = caps.count { texts[it.name] == null && OcrSelectionStore.load(context, it.name).isEmpty() }
                 Triple(caps, val_, Triple(texts, sugg, na))
