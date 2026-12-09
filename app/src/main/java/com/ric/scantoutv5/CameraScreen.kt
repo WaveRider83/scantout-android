@@ -993,8 +993,21 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 future.addListener({
                     val provider = future.get()
                     cameraProviderHolder.provider = provider
+                    logVideoStabilizationModesOnce(ctx)
                     val previewBuilder = Preview.Builder()
                         .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
+                    // Stabilisation de l'aperçu explicitement DÉSACTIVÉE et prouvée : elle recadre
+                    // et décale les pixels affichés par rapport aux frames d'analyse, ce qui
+                    // décollerait l'overlay du document. On ne se contente pas de ne rien demander
+                    // (défaut) : on l'affirme, et on journalise les modes réellement disponibles au
+                    // premier bind (logVideoStabilizationModesOnce).
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        try {
+                            previewBuilder.setPreviewStabilizationEnabled(false)
+                        } catch (t: Throwable) {
+                            android.util.Log.w("ScantoutCam", "setPreviewStabilizationEnabled indisponible : ${t.message}")
+                        }
+                    }
                     val preview = previewBuilder.build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
@@ -1974,6 +1987,42 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 }
 
 /**
+ * Journalise UNE fois, au premier bind, la stabilisation que le matériel propose réellement
+ * (`CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES`, API 33+). Objectif : **prouver** l'état de la
+ * stabilisation au lieu de le supposer — une preview stabilisée décale les pixels affichés par
+ * rapport aux frames d'analyse et décollerait l'overlay du document. Lecture seule via
+ * CameraManager : aucun coût, aucune dépendance CameraX supplémentaire.
+ */
+private var videoStabLogged = false
+
+private fun logVideoStabilizationModesOnce(ctx: android.content.Context) {
+    if (videoStabLogged) return
+    videoStabLogged = true
+    try {
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            android.util.Log.i(
+                "ScantoutCam",
+                "stabilisation: preview=off (demandé) | modes vidéo dispo=n/a (SDK ${android.os.Build.VERSION.SDK_INT} < 33)"
+            )
+            return
+        }
+        val cm = ctx.getSystemService(android.content.Context.CAMERA_SERVICE)
+            as? android.hardware.camera2.CameraManager ?: return
+        val id = cm.cameraIdList.firstOrNull { cid ->
+            cm.getCameraCharacteristics(cid)
+                .get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ==
+                android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+        } ?: return
+        val modes = cm.getCameraCharacteristics(id)
+            .get(android.hardware.camera2.CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            ?.joinToString(",") ?: "aucun"
+        android.util.Log.i("ScantoutCam", "stabilisation: preview=off (demandé) | modes vidéo dispo=[$modes] cam=$id")
+    } catch (t: Throwable) {
+        android.util.Log.w("ScantoutCam", "lecture des modes de stabilisation impossible : ${t.message}")
+    }
+}
+
+/**
  * Overlay « détection document » : projette le quad analysé dans la vue (cadrage FILL_CENTER,
  * identique à la preview) et le trace en cyan, ou en vert quand le document est aligné.
  * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
@@ -1998,14 +2047,24 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     // Boucle de rendu : interpolation temporelle à chaque vsync (60/120 Hz)
     var out by remember { mutableStateOf<OverlayTracker.Out?>(null) }
     val lastDrawnPostNs = remember { longArrayOf(0L) }
+    // Compteur debug de jitter : position du dessin précédent, pour mesurer le déplacement par
+    // coin entre deux dessins (px écran) — publié en p95 dans le log perf (DocLatency).
+    val jitPrev = remember { FloatArray(8) }
+    val jitHasPrev = remember { booleanArrayOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
             androidx.compose.runtime.withFrameNanos {
-                // Latence publication → premier dessin (M1/M6) : une mesure par nouvelle frame.
+                // Horloge unique de la boucle de dessin : elapsedRealtimeNanos, même base que
+                // imageInfo.timestamp (imageNs) et que les timestamps IMU à venir.
+                val drawNs = android.os.SystemClock.elapsedRealtimeNanos()
+                // Latence image → premier dessin (M1/M6) : une mesure par nouvelle frame.
                 val pub = meta.value
                 if (pub != null && pub.postNs != 0L && pub.postNs != lastDrawnPostNs[0]) {
                     lastDrawnPostNs[0] = pub.postNs
-                    DocLatency.add(DocLatency.K.DRAW, pub.postNs, android.os.SystemClock.elapsedRealtimeNanos())
+                    DocLatency.add(DocLatency.K.DRAW, pub.postNs, drawNs)
+                    // Latence PERÇUE : prise de vue → pixels à l'écran. 0 = horodatage image
+                    // inconnu (producteur ML Kit) → pas d'échantillon plutôt qu'un faux chiffre.
+                    if (pub.imageNs != 0L) DocLatency.add(DocLatency.K.IMGNOW, pub.imageNs, drawNs)
                 }
                 // Détection → tracker, une fois par nouvelle publication (drain dans la boucle).
                 // Coordonnées converties en px ÉCRAN ici : les seuils du tracker (SNAP, MOVE_ENTER…)
@@ -2018,12 +2077,16 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                     else emptyList()
                     if (p.size == 4) {
                         fedPostNs[0] = key
+                        tracker.viewWidthPx = vs.width.toFloat()
                         tracker.onFrame(
                             FloatArray(8) { i ->
                                 val pt = p[i / 2]
                                 if (i % 2 == 0) pt.x else pt.y
                             },
-                            System.nanoTime()
+                            // Heure de PRISE DE VUE de l'image mesurée (base elapsedRealtimeNanos) :
+                            // les vitesses du tracker sont alors des px/s réels. Repli sur l'instant
+                            // de dessin si le producteur n'horodate pas son image (ML Kit).
+                            if (pub.imageNs != 0L) pub.imageNs else drawNs
                         )
                     }
                 }
@@ -2036,7 +2099,26 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                     val ky = (cy / 4f - f.height / 2f) / f.height
                     kotlin.math.abs(kx) < 0.12f && kotlin.math.abs(ky) < 0.12f
                 }
-                out = tracker.sample(System.nanoTime())
+                val sampled = tracker.sample(drawNs)
+                out = sampled
+                // p95 de déplacement par coin : ce que l'œil voit réellement bouger (clamp et
+                // zone morte comprises). Pas d'échantillon quand le cadre est FIGÉ (maintien) ou
+                // absent — sinon on mesurerait un mouvement que l'écran n'affiche pas.
+                val frozen = heldQuadState?.value != null
+                if (sampled != null && jitHasPrev[0] && !frozen) {
+                    for (c in 0 until 4) {
+                        DocLatency.addJitter(
+                            kotlin.math.hypot(
+                                sampled.x[c * 2] - jitPrev[c * 2],
+                                sampled.x[c * 2 + 1] - jitPrev[c * 2 + 1]
+                            )
+                        )
+                    }
+                    sampled.x.copyInto(jitPrev)
+                } else {
+                    jitHasPrev[0] = sampled != null
+                    if (sampled != null) sampled.x.copyInto(jitPrev)
+                }
             }
         }
     }
