@@ -186,6 +186,21 @@ private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 private fun shareSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList(), anchor: File? = null, includeGlobal: Boolean = true): List<String> =
     Suggestions.ranked(context, anchor = anchor, files = files, groupIds = groupIds, includeGlobal = includeGlobal)
 
+// Noms de groupes concernés par la sélection, par nombre de fichiers décroissants (ou groupIds explicites).
+private fun groupNameSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList()): List<String> {
+    val groups = GroupsStore.list(context)
+    val byId = groups.associateBy { it.id }
+    val names = LinkedHashSet<String>()
+    if (groupIds.isNotEmpty()) {
+        groupIds.mapNotNull { byId[it]?.name?.trim() }.filter { it.isNotEmpty() }.forEach { names.add(it) }
+    } else {
+        val counts = HashMap<String, Int>()
+        files.forEach { f -> GroupsStore.groupsOf(context, f.name).forEach { g -> counts[g.id] = (counts[g.id] ?: 0) + 1 } }
+        counts.entries.sortedByDescending { it.value }.forEach { (id, _) -> byId[id]?.name?.trim()?.takeIf { it.isNotEmpty() }?.let(names::add) }
+    }
+    return names.toList()
+}
+
 private data class ShareSection(val title: String?, val notes: String?, val files: List<File>)
 
 // Sections par groupe (ordre arborescence) ; null si la sélection ne couvre qu'un seul groupe.
@@ -559,11 +574,12 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
         val secs = buildShareSections(context, files, groupIds)
         if (groupIds.isNotEmpty() || secs.size > 1) secs else null
     }
-    val allSuggestions = remember(files, groupIds) { shareSuggestions(context, files, groupIds) }
+    val groupNameSugs = remember(files, groupIds) { groupNameSuggestions(context, files, groupIds) }
+    val allSuggestions = remember(files, groupIds) { (groupNameSugs + shareSuggestions(context, files, groupIds)).distinct() }
     var asPdf by remember { mutableStateOf<Boolean?>(null) }
     var pdfLayoutKey by remember { mutableStateOf(Settings.pdfLayout(context)) }
     var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
-    var name by remember(files) { mutableStateOf(allSuggestions.firstOrNull() ?: "captures_ocr") }
+    var name by remember(files) { mutableStateOf(groupNameSugs.firstOrNull() ?: allSuggestions.firstOrNull() ?: "captures_ocr") }
     val missingOcr = remember(files) { files.count { ocrTextOf(context, it).isNullOrBlank() } }
     var analyzeMissing by remember { mutableStateOf(true) }
     var analyzing by remember { mutableStateOf(false) }
