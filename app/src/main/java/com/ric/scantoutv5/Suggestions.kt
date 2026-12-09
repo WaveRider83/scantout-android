@@ -214,4 +214,28 @@ object Suggestions {
 
     /** Alias explicite : suggestions pour une branche de groupe (le groupe actif dans les usages courants). */
     fun rankedForGroup(context: Context, groupId: String): List<String> = rankedForActiveGroup(context, groupId)
+
+    /**
+     * POINT D'ENTRÉE UNIQUE des suggestions de nommage.
+     * Règle : si des groupes explicites sont fournis → ranked() sur eux.
+     * Sinon → branches des groupes auxquels APPARIENNENT les fichiers (par fréquence, 2 max),
+     *        sinon branche du groupe actif, PUIS le reste (fichiers, ancre, parent, index global).
+     * Tout écran qui veut des suggestions par défaut doit appeler ceci — pas ranked() directement.
+     */
+    fun default(context: Context, anchor: File? = null, files: List<File> = emptyList(), groupIds: List<String> = emptyList(), includeGlobal: Boolean = true): List<String> {
+        val base = ranked(context, anchor = anchor, files = files, groupIds = groupIds, includeGlobal = includeGlobal)
+        if (groupIds.isNotEmpty()) return base
+        val out = LinkedHashSet<String>()
+        // Groupes des fichiers partagés/renommés (les plus fréquents d'abord)
+        val fileGroups = files.flatMap { f -> GroupsStore.groupsOf(context, f.name).map { it.id } }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }.take(2)
+        for (gid in fileGroups) addAllSafe(out, rankedForGroup(context, gid))
+        if (out.isEmpty()) {
+            GroupsStore.activeGroupId(context)?.let { addAllSafe(out, rankedForGroup(context, it)) }
+        }
+        addAllSafe(out, base)
+        return out.toList()
+    }
+
+    private fun addAllSafe(out: LinkedHashSet<String>, list: List<String>) { list.forEach { t -> val k = t.trim(); if (k.isNotEmpty()) out.add(k) } }
 }
