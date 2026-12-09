@@ -89,9 +89,14 @@ class OverlayTrackerTest {
         var now = 1_000_000_000L
         t.onFrame(quad(100f), now)
         repeat(60) { now += 16_666_667L; t.sample(now) }
+        // Ré-aligne l'horodatage de détection sur l'horloge de rendu avant le saut.
+        t.onFrame(quad(100f), now)
         var out: OverlayTracker.Out? = null
-        // déplacement franc : la cible doit être rejointe rapidement (lissage faible en mouvement)
+        // La cadence de détection doit rester réaliste (50 ms) : la vitesse est désormais mesurée
+        // sur le delta BRUT de détection, donc un trou de 1 s entre deux détections signifie
+        // « 200 px/s réels » et non un saut rapide.
         repeat(10) {
+            now += 50_000_000L
             t.onFrame(quad(300f), now)
             repeat(3) { now += 16_666_667L; out = t.sample(now) }
         }

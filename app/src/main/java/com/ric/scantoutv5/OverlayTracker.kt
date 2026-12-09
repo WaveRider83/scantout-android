@@ -38,6 +38,8 @@ class OverlayTracker {
 
     private val target = FloatArray(8)   // dernière détection
     private val vel = FloatArray(8)      // vitesse lissée par coin (px/s)
+    private val prevDet = FloatArray(8)  // détection brute précédente (pour la vitesse réelle)
+    private var prevDetValid = false
     private val disp = FloatArray(8)     // position affichée lissée
     private val dispVel = FloatArray(8)  // vitesse du ressort d'affichage
     private var hasTarget = false
@@ -64,11 +66,14 @@ class OverlayTracker {
             if (lostNs < 0L) lostNs = nowNs
             return
         }
-        if (hasTarget && lastDetectNs != 0L) {
+        if (prevDetValid) {
             val dt = (nowNs - lastDetectNs) / 1e9
             if (dt > 0.004 && dt < 0.5) {
                 for (i in 0 until 8) {
-                    val v = (quad[i] - target[i]) / dt.toFloat()
+                    // Vitesse RÉELLE de la détection (delta brut). Diviser par le gain de l'EMA
+                    // surestimait la vitesse d'un facteur 1/gain (≈3,3× à l'arrêt) et faisait entrer
+                    // en régime « mouvement » sur du simple bruit de détection.
+                    val v = (quad[i] - prevDet[i]) / dt.toFloat()
                     vel[i] = (VEL_EMA_OLD * vel[i] + (1f - VEL_EMA_OLD) * v).coerceIn(-VEL_CLAMP, VEL_CLAMP)
                 }
             }
@@ -79,6 +84,8 @@ class OverlayTracker {
         } else {
             quad.copyInto(target)
         }
+        quad.copyInto(prevDet)
+        prevDetValid = true
         hasTarget = true
         lostNs = -1L
         lastDetectNs = nowNs
@@ -156,6 +163,7 @@ class OverlayTracker {
         gainEma = TARGET_EMA_REST
         gainK = SPRING_K_REST
         boost = false
-        target.fill(0f); vel.fill(0f); disp.fill(0f); dispVel.fill(0f)
+        prevDetValid = false
+        target.fill(0f); vel.fill(0f); prevDet.fill(0f); disp.fill(0f); dispVel.fill(0f)
     }
 }

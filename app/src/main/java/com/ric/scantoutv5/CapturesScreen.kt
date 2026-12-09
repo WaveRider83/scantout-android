@@ -139,14 +139,28 @@ private fun ocrTextOf(context: android.content.Context, f: File): String? =
 private fun groupsShareText(context: android.content.Context, sections: List<ShareSection>?): String =
     sections.orEmpty().filter { it.title != null }.joinToString("\n\n") { sec ->
         buildString {
-            append("Groupe : "); append(sec.title)
-            if (!sec.notes.isNullOrBlank()) { append("\n"); append(sec.notes) }
+            append("=== "); append(sec.title); append(" ===")
+            if (!sec.notes.isNullOrBlank()) { append("\nNotes : "); append(sec.notes) }
             append("\n"); append("${sec.files.size} capture(s)")
         }
     }
 
-private fun sharePlainText(context: android.content.Context, files: List<File>): String =
-    files.mapNotNull { f -> ocrTextOf(context, f)?.let { "— ${f.name} —\n$it" } }.joinToString("\n\n")
+private fun sharePlainText(context: android.content.Context, files: List<File>, sections: List<ShareSection>? = null): String {
+    fun block(f: File): String = buildString {
+        append("— ").append(f.name).append(" —\n")
+        append(ocrTextOf(context, f)?.trim()?.takeIf { it.isNotEmpty() } ?: "(pas d'OCR)")
+    }
+    if (sections != null) {
+        return sections.joinToString("\n\n") { sec ->
+            buildString {
+                sec.title?.let { append("=== ").append(it).append(" ===\n") }
+                sec.notes?.takeIf { it.isNotBlank() }?.let { append("Notes : ").append(it).append("\n") }
+                sec.files.forEachIndexed { i, f -> if (i > 0) append("\n\n"); append(block(f)) }
+            }.trimEnd()
+        }
+    }
+    return files.joinToString("\n\n") { block(it) }
+}
 
 private suspend fun ocrCaptureFile(context: android.content.Context, f: File): Boolean = withContext(Dispatchers.Default) {
     runCatching {
@@ -182,9 +196,22 @@ private fun sanitizeFileName(raw: String): String {
 
 private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 
-/** Suggestions hiérarchisées : capture ancre/pages proches → élément choisi → sous-groupes → index global. */
-private fun shareSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList(), anchor: File? = null): List<String> =
-    Suggestions.ranked(context, anchor = anchor, files = files, groupIds = groupIds)
+
+
+// Noms de groupes concernés par la sélection, par nombre de fichiers décroissants (ou groupIds explicites).
+private fun groupNameSuggestions(context: android.content.Context, files: List<File>, groupIds: List<String> = emptyList()): List<String> {
+    val groups = GroupsStore.list(context)
+    val byId = groups.associateBy { it.id }
+    val names = LinkedHashSet<String>()
+    if (groupIds.isNotEmpty()) {
+        groupIds.mapNotNull { byId[it]?.name?.trim() }.filter { it.isNotEmpty() }.forEach { names.add(it) }
+    } else {
+        val counts = HashMap<String, Int>()
+        files.forEach { f -> GroupsStore.groupsOf(context, f.name).forEach { g -> counts[g.id] = (counts[g.id] ?: 0) + 1 } }
+        counts.entries.sortedByDescending { it.value }.forEach { (id, _) -> byId[id]?.name?.trim()?.takeIf { it.isNotEmpty() }?.let(names::add) }
+    }
+    return names.toList()
+}
 
 private data class ShareSection(val title: String?, val notes: String?, val files: List<File>)
 
@@ -434,7 +461,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
 }.getOrNull()
 private suspend fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
-    val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files) }
+    val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files, sections) }
     val safe = sanitizeFileName(baseName)
     if (asPdf) {
         val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) }
@@ -444,6 +471,7 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
                 type = "application/pdf"
                 putExtra(Intent.EXTRA_STREAM, pdfUri)
                 if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
+                if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, if (files.isEmpty()) "Partager le groupe" else "Partager ${files.size} capture(s) en PDF"))
@@ -454,6 +482,7 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, plainText)
+            if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
         }
         context.startActivity(Intent.createChooser(intent, "Partager le groupe"))
         return
@@ -472,6 +501,7 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         type = "image/jpeg"
         putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
         if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
+        if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
         clipData = android.content.ClipData.newUri(context.contentResolver, "captures", uris.first()).apply {
             uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) }
         }
@@ -559,11 +589,12 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
         val secs = buildShareSections(context, files, groupIds)
         if (groupIds.isNotEmpty() || secs.size > 1) secs else null
     }
-    val allSuggestions = remember(files, groupIds) { shareSuggestions(context, files, groupIds) }
+    val groupNameSugs = remember(files, groupIds) { groupNameSuggestions(context, files, groupIds) }
+    val allSuggestions = remember(files, groupIds) { (groupNameSugs + Suggestions.default(context, files = files, groupIds = groupIds)).distinct() }
     var asPdf by remember { mutableStateOf<Boolean?>(null) }
     var pdfLayoutKey by remember { mutableStateOf(Settings.pdfLayout(context)) }
     var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
-    var name by remember(files) { mutableStateOf(allSuggestions.firstOrNull() ?: "captures_ocr") }
+    var name by remember(files) { mutableStateOf(groupNameSugs.firstOrNull() ?: allSuggestions.firstOrNull() ?: "captures_ocr") }
     val missingOcr = remember(files) { files.count { ocrTextOf(context, it).isNullOrBlank() } }
     var analyzeMissing by remember { mutableStateOf(true) }
     var analyzing by remember { mutableStateOf(false) }
@@ -1048,7 +1079,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
     ) {
         Column {
             Box {
-                GroupThumb(group, Modifier.fillMaxWidth().height(140.dp), showBadge = !selectionMode, subCount = subCount, crops = crops)
+                GroupThumb(group, Modifier.fillMaxWidth().height(96.dp), showBadge = !selectionMode, subCount = subCount, crops = crops)
                 if (selectionMode) {
                     Checkbox(checked = isChecked, onCheckedChange = { onToggle() },
                         modifier = Modifier.align(Alignment.TopStart).padding(4.dp).semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
@@ -1061,7 +1092,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                 Box(Modifier.align(Alignment.BottomStart).padding(8.dp)) { ExpandChevron(expanded, onOpen) }
                 if (selectionMode) DragHandleIcon(onDragStart, Modifier.align(Alignment.BottomEnd).padding(6.dp))
             }
-            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -1073,51 +1104,6 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
         }
         }
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SuggestNameDialog(
-    title: String,
-    initial: String,
-    suggestions: List<String>,
-    confirmLabel: String,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
-    parentName: String? = null,
-    atRoot: Boolean = false,
-    onAtRootChange: (Boolean) -> Unit = {}
-) {
-    var name by remember(initial) { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (parentName != null && !atRoot) "Sous-groupe de « $parentName »" else title) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    label = { Text("Nom du groupe") },
-                    placeholder = { Text("ex. Devis Dupont") },
-                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
-                if (parentName != null) {
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onAtRootChange(!atRoot) }.padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(checked = atRoot, onCheckedChange = onAtRootChange)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Créer à la racine (sinon dans « $parentName »)", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                                    SuggestionChips(suggestions.distinct(), onPick = { name = it }, modifier = Modifier.fillMaxWidth())
-            }
-        },
-        confirmButton = { TextButton(onClick = { onConfirm(name.trim().ifBlank { initial }) }) { Text(confirmLabel) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
-    )
 }
 
 private sealed class HistEntry { abstract val key: String; abstract val time: Long; abstract val depth: Int }
@@ -1156,6 +1142,7 @@ private fun rememberThumb(context: Context, file: java.io.File, rotation: Int, m
     return state.value
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, onOpenBase: (() -> Unit)? = null, focusName: String? = null) {
     val context = LocalContext.current
@@ -1177,6 +1164,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var groups by remember { mutableStateOf(GroupsStore.list(context)) }
     var activeGroupId by remember { mutableStateOf(GroupsStore.activeGroupId(context)) }
     fun markGroupActive(id: String) {
+        android.util.Log.d("ScantoutGroup", "history markGroupActive id=$id (name=${groups.firstOrNull { it.id == id }?.name ?: "?"})")
         GroupsStore.setActiveGroupId(context, id)
         activeGroupId = id
         GroupsStore.list(context).firstOrNull { it.id == id }?.let { toast(context, "« ${it.name} » = groupe actif caméra") }
@@ -1192,11 +1180,14 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         toast(context, "« ${g.name} » = groupe actif caméra")
     }
     var expandedGroups by remember { mutableStateOf(Settings.expandedGroups(context)) }
+    fun setExpanded(ids: Set<String>) { expandedGroups = ids; Settings.setExpandedGroups(context, ids) }
     var renameGroup by remember { mutableStateOf<CaptureGroup?>(null) }
     var editGroupId by remember { mutableStateOf<String?>(null) }
     var coverGroup by remember { mutableStateOf<CaptureGroup?>(null) }
     var deleteGroup by remember { mutableStateOf<CaptureGroup?>(null) }
     var movePicker by remember { mutableStateOf(false) }
+    var actionsSheetOpen by remember { mutableStateOf(false) }
+    var historyGroupPickerOpen by remember { mutableStateOf(false) }
     var showNewGroupFromSel by remember { mutableStateOf(false) }
     var showNewParentFromSel by remember { mutableStateOf(false) }
     var newSubGroupOf by remember { mutableStateOf<CaptureGroup?>(null) }
@@ -1246,15 +1237,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         groups = GroupsStore.list(context)
         val ids = groups.map { it.id }.toSet()
         if (!ids.containsAll(expandedGroups)) {
-            expandedGroups = expandedGroups.intersect(ids)
-            Settings.setExpandedGroups(context, expandedGroups)
+            setExpanded(expandedGroups.intersect(ids))
         }
     }
     var expandScrollTarget by remember { mutableStateOf<String?>(null) }
     fun toggleExpand(id: String) {
         val expanding = id !in expandedGroups
-        expandedGroups = if (expanding) expandedGroups + id else expandedGroups - id
-        Settings.setExpandedGroups(context, expandedGroups)
+        setExpanded(if (expanding) expandedGroups + id else expandedGroups - id)
         if (expanding) expandScrollTarget = id
     }
 
@@ -1385,7 +1374,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     // drop sur un groupe = toujours imbriquer dedans (option choisie)
                     pendingMove = "Imbriquer « $gdName » dans « ${target.name} » ?" to {
                         if (GroupsStore.setParent(context, gd, target.id)) {
-                            expandedGroups = expandedGroups + target.id
+                            setExpanded(expandedGroups + target.id)
                             toast(context, "« $gdName » imbriqué dans « ${target.name} »")
                         } else {
                             toast(context, "Impossible : cela créerait un cycle")
@@ -1597,7 +1586,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             .toSet()
         if (missing.isNotEmpty()) {
             // Déplie les groupes puis redonne la main ; l'effet sera relancé par le changement d'`entries`
-            expandedGroups = expandedGroups + missing
+            setExpanded(expandedGroups + missing)
             return@LaunchedEffect
         }
         // Laisse la grille/liste se composer après le dépliement avant de défiler (sinon scroll sans effet)
@@ -1622,7 +1611,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             .flatMap { g -> generateSequence(g) { g2 -> g2.parentId?.let { p -> groups.firstOrNull { x -> x.id == p } } }.map { it.id } }
             .filter { it !in expandedGroups }
             .toSet()
-        if (missing.isNotEmpty()) { expandedGroups = expandedGroups + missing; return@LaunchedEffect }
+        if (missing.isNotEmpty()) { setExpanded(expandedGroups + missing); return@LaunchedEffect }
         val idx = entries.indexOfFirst { it is CaptureEntry && it.file.name == name }
         if (idx >= 0) scrollAllTo(idx)
         captures.firstOrNull { it.name == name }?.let { selected = it }
@@ -1717,7 +1706,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         return false
     }
     fun clearSelection() { checked = emptySet(); checkedGroups = emptySet() }
-    var selActionsOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var importPending by remember { mutableStateOf<File?>(null) }
     var importNewGroup by remember { mutableStateOf(false) }
@@ -1857,7 +1845,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     })
                     if (targetId != null) {
                         // Déplie la destination pour montrer le groupe arrivé (session uniquement)
-                        expandedGroups = expandedGroups + targetId
+                        setExpanded(expandedGroups + targetId)
                     }
                     refreshGroups()
                     clearSelection()
@@ -1886,7 +1874,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             if (gid == g.id || isDescendantOf(g.id, gid)) { skipped++; return@forEach }
             if (!GroupsStore.setParent(context, gid, g.id)) skipped++
         }
-        expandedGroups = expandedGroups + g.id
+        setExpanded(expandedGroups + g.id)
         markGroupActive(g.id)
         refreshGroups()
         showNewParentFromSel = false
@@ -1927,7 +1915,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     Icon(Icons.Default.AddPhotoAlternate, modifier = Modifier.size(20.dp), contentDescription = "Importer une image",
                         tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(modifier = Modifier.size(48.dp), onClick = { createAtRoot = false; showNewGroupFromSel = true }) {
+                IconButton(modifier = Modifier.size(48.dp), onClick = { historyGroupPickerOpen = true }) {
                     Icon(Icons.Default.CreateNewFolder, modifier = Modifier.size(20.dp), contentDescription = "Nouveau groupe",
                         tint = MaterialTheme.colorScheme.primary)
                 }
@@ -2028,14 +2016,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 }
             } else {
                 val smallBtn = Modifier.size(48.dp)
-                IconButton(modifier = smallBtn, onClick = { selActionsOpen = true }) {
-                    Icon(Icons.Default.Folder, modifier = Modifier.size(20.dp), contentDescription = "Actions sur la sélection",
-                        tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(modifier = smallBtn, onClick = { confirmDelete = true }) {
-                    Icon(Icons.Default.Delete, modifier = Modifier.size(20.dp), contentDescription = "Supprimer la sélection",
-                        tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
                 IconButton(modifier = smallBtn, onClick = { selectionMode = false; clearSelection() }) {
                     Icon(Icons.Default.Close, modifier = Modifier.size(20.dp), contentDescription = "Quitter la sélection")
                 }
@@ -2171,51 +2151,47 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         }
 
         if (movePicker) {
-            GroupExplorerDialog(
+            GroupPickerSheet(
                 groups = groups,
                 activeGroupId = null,
-                onSelectActive = {},
-                onEdit = {},
-                onDeleteRequest = {},
-                onNewSubgroup = { },
+                onPick = {},
+                onManage = {},
                 onDismiss = { movePicker = false },
                 selectionCount = checked.size + checkedGroups.size,
-                pickTarget = { targetId -> moveSelectionTo(targetId) },
+                pickTarget = { targetId -> movePicker = false; moveSelectionTo(targetId) },
                 onPickNewFolder = { parentId ->
                     movePicker = false
                     newGroupFromPicker = true
                     pickerParentId = parentId
-                    createAtRoot = false
+                    createAtRoot = (parentId == null)
                     showNewGroupFromSel = true
-                }
+                },
+                onNewParent = { movePicker = false; showNewParentFromSel = true },
             )
         }
 
-        if (selActionsOpen) {
-            val hasSel = checked.isNotEmpty() || checkedGroups.isNotEmpty()
-            val hasPages = checked.isNotEmpty()
-            val topGroup = topSelectedGroups().firstOrNull()
-            SelectionActionsDialog(
-                selectionCount = checked.size + checkedGroups.size,
-                hasSel = hasSel,
-                hasPages = hasPages,
-                hasGroups = checkedGroups.isNotEmpty(),
-                topGroupName = topGroup?.name,
-                onShare = { shareFiles(selectedFiles(), checkedGroups.toList()) },
-                onCreateDocument = {
-                    woSourceGroup = topGroup?.id
-                    woDraftId = null
-                    woSource = if (topGroup != null) null else captures.filter { it.absolutePath in selectedPaths() }
-                        .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
-                    docPickerOpen = true
+        if (historyGroupPickerOpen) {
+            GroupPickerSheet(
+                groups = groups,
+                activeGroupId = activeGroupId,
+                onPick = { id ->
+                    if (id != null) {
+                        markGroupActive(id)
+                    } else {
+                        GroupsStore.setActiveGroupId(context, null)
+                        activeGroupId = null
+                        refreshGroups()
+                        toast(context, "Capture sans groupe")
+                    }
+                    historyGroupPickerOpen = false
                 },
-                onMove = { movePicker = true },
-                onNewFolder = { newGroupFromPicker = false; pickerParentId = null; createAtRoot = false; showNewGroupFromSel = true },
-                onNewParent = { showNewParentFromSel = true },
-                onDelete = { confirmDelete = true },
-                onDismiss = { selActionsOpen = false },
+                onManage = { historyGroupPickerOpen = false },
+                onDismiss = { historyGroupPickerOpen = false },
+                onGroupsChanged = { refreshGroups() },
+                showManage = false,
             )
         }
+
 
         if (entries.isEmpty()) {
             EmptyCapturesState()
@@ -2224,7 +2200,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 ViewMode.GRID -> LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Fixed(3),
-                    contentPadding = PaddingValues(8.dp),
+                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = if (selectionMode) 96.dp else 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
@@ -2309,7 +2285,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 }
                 ViewMode.LIST -> LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 12.dp),
+                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = if (selectionMode) 96.dp else 12.dp),
                     modifier = Modifier.weight(1f).navigationBarsPadding()
                 ) {
                     items(entries, key = { it.key }) { entry ->
@@ -2398,7 +2374,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 }
                 ViewMode.COMPACT -> LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = if (selectionMode) 96.dp else 2.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     items(entries, key = { it.key }) { entry ->
@@ -2489,7 +2465,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 }
                 ViewMode.DETAIL -> LazyColumn(
                     state = detailState,
-                    contentPadding = PaddingValues(8.dp),
+                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = if (selectionMode) 96.dp else 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -2548,7 +2524,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         Image(
                                             bitmap = bmp,
                                             contentDescription = file.name,
-                                            modifier = Modifier.fillMaxWidth().height(180.dp)
+                                            modifier = Modifier.fillMaxWidth().height(110.dp)
                                         )
                                     }
                                     if (selectionMode) {
@@ -2601,27 +2577,65 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             }
         }
     }
+        if (selectionMode) {
+            ExtendedFloatingActionButton(
+                onClick = { actionsSheetOpen = true },
+                icon = { Icon(Icons.Default.MoreVert, contentDescription = null) },
+                text = { Text("Actions (${checked.size + checkedGroups.size})") },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 20.dp).navigationBarsPadding()
+            )
+        }
     }
 
-        // Barre basse : uniquement en sélection multiple — petits boutons d'action
-        if (selectionMode) {
-            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-                Row(Modifier.fillMaxWidth().navigationBarsPadding().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-                    SmallIconAction(Icons.Default.Description, "Document") {
-                        val topGroup = topSelectedGroups().firstOrNull()
-                        woSourceGroup = topGroup?.id
-                        woDraftId = null
-                        woSource = if (topGroup != null) null else captures.filter { it.absolutePath in checked }
-                            .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
-                        if (woSource == null && woSourceGroup == null) { toast(context, "Sélectionne des captures ou un groupe") } else docPickerOpen = true
-                    }
-                    SmallIconAction(Icons.Default.Share, "Partager") { shareFiles(selectedFiles(), checkedGroups.toList()) }
-                    SmallIconAction(Icons.Default.Folder, "Déplacer") { movePicker = true }
-                    SmallIconAction(Icons.Default.CreateNewFolder, "Groupe") { newGroupFromPicker = false; pickerParentId = null; createAtRoot = false; showNewGroupFromSel = true }
-                    SmallIconAction(Icons.Default.Delete, "Supprimer", tint = MaterialTheme.colorScheme.error) { confirmDelete = true }
+    if (actionsSheetOpen) {
+        val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { actionsSheetOpen = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 2.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "${checked.size + checkedGroups.size} élément(s) sélectionné(s)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { actionsSheetOpen = false }) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
                 }
+                @Composable
+                fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, sub: String, tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { actionsSheetOpen = false; onClick() }.padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(icon, contentDescription = null, tint = tint)
+                        Column(Modifier.padding(start = 16.dp)) {
+                            Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
+                            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                ActionRow(Icons.Default.Description, "Document", "Générer un document depuis la sélection") {
+                    val topGroup = topSelectedGroups().firstOrNull()
+                    woSourceGroup = topGroup?.id
+                    woDraftId = null
+                    woSource = if (topGroup != null) null else captures.filter { it.absolutePath in checked }
+                        .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
+                    if (woSource == null && woSourceGroup == null) { toast(context, "Sélectionne des captures ou un groupe") } else docPickerOpen = true
+                }
+                ActionRow(Icons.Default.Share, "Partager", "Partager les captures / groupes") { shareFiles(selectedFiles(), checkedGroups.toList()) }
+                ActionRow(Icons.Default.Folder, "Déplacer", "Déplacer vers un groupe…") { movePicker = true }
+                ActionRow(Icons.Default.CreateNewFolder, "Nouveau groupe", "Créer un groupe avec la sélection") { newGroupFromPicker = false; pickerParentId = null; createAtRoot = false; showNewGroupFromSel = true }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                ActionRow(Icons.Default.Delete, "Supprimer", "Supprimer définitivement", tint = MaterialTheme.colorScheme.error) { confirmDelete = true }
             }
         }
+    }
 
     if (docPickerOpen) {
         val docTemplates = com.ric.scantoutv5.wo.TemplateStore.list(context)
@@ -2759,16 +2773,17 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     }
 
     newSubGroupOf?.let { parent ->
+        val subSuggestions = remember(parent.id) { Suggestions.rankedForActiveGroup(context, parent.id) }
         SuggestNameDialog(
             title = "Nouveau sous-groupe de « ${parent.name} »",
             initial = "",
-            suggestions = emptyList(),
+            suggestions = subSuggestions,
             confirmLabel = "Créer",
             onDismiss = { newSubGroupOf = null },
             onConfirm = { name ->
                 val g = GroupsStore.create(context, name, parentId = parent.id)
                 markGroupActive(g.id)
-                expandedGroups = expandedGroups + parent.id
+                setExpanded(expandedGroups + parent.id)
                 refreshGroups()
                 toast(context, "Sous-groupe « $name » créé")
                 newSubGroupOf = null
@@ -2777,10 +2792,12 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     }
 
     if (showNewParentFromSel) {
+        val parentSelFiles = remember(checked) { captures.filter { it.absolutePath in selectedPaths() } }
+        val parentSuggestions = remember(parentSelFiles) { Suggestions.default(context, files = parentSelFiles, includeGlobal = false) }
         SuggestNameDialog(
             title = "Nouveau groupe parent",
             initial = "",
-            suggestions = emptyList(),
+            suggestions = parentSuggestions,
             confirmLabel = "Créer le parent",
             onDismiss = { showNewParentFromSel = false },
             onConfirm = { name -> createParentForSelection(name) }
@@ -2788,7 +2805,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     }
     if (showNewGroupFromSel) {
         val selFiles = captures.filter { it.absolutePath in selectedPaths() }
-        val suggestions = remember(checked) { shareSuggestions(context, selFiles) }
+        val suggestions = remember(checked) { Suggestions.default(context, files = selFiles, includeGlobal = false) }
         val createParentName = if (newGroupFromPicker)
             pickerParentId?.let { pid -> groups.firstOrNull { it.id == pid }?.name }
         else activeGroupForCreate?.name
@@ -2823,7 +2840,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
 
     renameGroup?.let { g ->
         val pages = groupPages(g)
-        val suggestions = remember(g.id, pages.size) { shareSuggestions(context, pages, groupIds = listOf(g.id)) }
+        val suggestions = remember(g.id, pages.size) { Suggestions.default(context, files = pages, groupIds = listOf(g.id), includeGlobal = false) }
         SuggestNameDialog(
             title = "Renommer le groupe",
             initial = g.name,
@@ -2842,7 +2859,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         AlertDialog(
             onDismissRequest = { deleteGroup = null },
             title = { Text("Supprimer « ${g.name} » ?") },
-            text = { Text("${g.pages.size} page(s) concernée(s). Dégrouper conserve les photos ; le groupe disparaît.") },
+            text = { Text("${g.pages.size} page(s) à la racine de ce groupe. Les sous-groupes ET leurs photos seront aussi supprimés définitivement. « Dégrouper seulement » conserve tout.") },
             confirmButton = {
                 TextButton(onClick = {
                     GroupsStore.delete(context, g.id, true)
@@ -2854,7 +2871,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             },
             dismissButton = {
                 TextButton(onClick = {
-                    GroupsStore.delete(context, g.id, false)
+                    GroupsStore.ungroup(context, g.id)
                     refreshGroups()
                     toast(context, "Groupe dégroupé, photos conservées")
                     deleteGroup = null
@@ -2894,10 +2911,11 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
 
     if (importNewGroup) {
         val imported = importPending
+        val importSuggestions = remember(imported) { imported?.let { Suggestions.default(context, files = listOf(it), includeGlobal = false) } ?: emptyList() }
         SuggestNameDialog(
             title = "Nouveau groupe",
             initial = "",
-            suggestions = emptyList(),
+            suggestions = importSuggestions,
             confirmLabel = "Créer",
             onDismiss = { importNewGroup = false },
             parentName = activeGroupForCreate?.name,
@@ -3602,8 +3620,8 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
         val groupForFile = GroupsStore.groupsOf(context, file.name).firstOrNull()
         RenameCaptureDialog(
             file = file,
-            suggestions = shareSuggestions(context, listOf(file), groupIds = listOfNotNull(groupForFile?.id), anchor = file),
-            refreshSuggestions = { shareSuggestions(context, listOf(file), groupIds = listOfNotNull(groupForFile?.id), anchor = file) },
+            suggestions = Suggestions.default(context, anchor = file, files = listOf(file), groupIds = listOfNotNull(groupForFile?.id)),
+            refreshSuggestions = { Suggestions.default(context, anchor = file, files = listOf(file), groupIds = listOfNotNull(groupForFile?.id)) },
             onDismiss = { renameDialog = false },
             onRenamed = { newFile -> renameDialog = false; onRenamed(newFile) }
         )
@@ -3766,21 +3784,6 @@ private fun ImportTargetDialog(
 
 
 @Composable
-private fun SmallIconAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: androidx.compose.ui.graphics.Color = androidx.compose.material3.LocalContentColor.current, onClick: () -> Unit) {
-    val c = if (tint == androidx.compose.material3.LocalContentColor.current) MaterialTheme.colorScheme.onSurface else tint
-    androidx.compose.foundation.layout.Column(
-        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-        modifier = Modifier
-            .widthIn(min = 56.dp)
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-    ) {
-        Icon(icon, contentDescription = label, tint = c, modifier = Modifier.size(22.dp))
-        Text(label, fontSize = 10.sp, color = c, maxLines = 1, softWrap = false)
-    }
-}
-@Composable
 private fun EmptyCapturesState() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -3794,57 +3797,6 @@ private fun EmptyCapturesState() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
         }
     }
-}
-
-@Composable
-private fun SelectionActionsDialog(
-    selectionCount: Int,
-    hasSel: Boolean,
-    hasPages: Boolean,
-    hasGroups: Boolean,
-    topGroupName: String?,
-    onShare: () -> Unit,
-    onCreateDocument: () -> Unit,
-    onMove: () -> Unit,
-    onNewFolder: () -> Unit,
-    onNewParent: () -> Unit,
-    onDelete: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    @Composable fun actionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean = hasSel, danger: Boolean = false, action: () -> Unit) {
-        TextButton(
-            onClick = { onDismiss(); action() },
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Icon(icon, contentDescription = null,
-                    tint = if (!enabled) MaterialTheme.colorScheme.onSurfaceVariant
-                        else if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(12.dp))
-                Text(label, color = if (!enabled) MaterialTheme.colorScheme.onSurfaceVariant
-                    else if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f))
-            }
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Actions — $selectionCount élément(s)") },
-        text = {
-            Column {
-                actionRow(Icons.Default.Share, "Partager la sélection") { onShare() }
-                actionRow(Icons.Default.Description,
-                    if (topGroupName != null) "Créer un document depuis « $topGroupName »…" else "Créer un document (cliché le plus ancien)…",
-                    enabled = hasPages || hasGroups) { onCreateDocument() }
-                actionRow(Icons.Default.Folder, "Déplacer vers un groupe…") { onMove() }
-                actionRow(Icons.Default.CreateNewFolder, "Nouveau dossier avec la sélection…") { onNewFolder() }
-                actionRow(Icons.Default.CreateNewFolder, "Créer un groupe parent…") { onNewParent() }
-                actionRow(Icons.Default.Delete, "Supprimer la sélection", danger = true) { onDelete() }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } }
-    )
 }
 
 @Composable
