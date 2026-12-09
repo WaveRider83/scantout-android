@@ -101,7 +101,12 @@ fun GroupEditScreen(
         var neverAnalyzed by remember { mutableIntStateOf(0) }
         var ocrTexts by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
         var calcLoading by remember { mutableStateOf(true) }
-        LaunchedEffect(group.id, group.pages, reload) {
+        // Recalcul des suggestions : la clé porte sur les VALEURS RELUES DU STORE (group.id +
+        // nom + notes + pages) et sur `reload`, incrémenté à CHAQUE écriture qui peut changer
+        // les sources (OCR, renommage auto des pages, enregistrement auto du nom/notes). Sans
+        // ça, la liste restait celle du premier calcul — « figée » — alors que l'OCR et les
+        // taps sur les chips modifiaient justement ses entrées (texte des pages, notes).
+        LaunchedEffect(group.id, group.name, group.notes, group.pages, reload) {
             calcLoading = true
             val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val caps = group.pages.map { java.io.File(scansDir, it) }.filter { it.exists() }
@@ -124,7 +129,7 @@ fun GroupEditScreen(
         }
         var batchRunning by remember { mutableStateOf(false) }
         var batchMode by remember { mutableStateOf("all") }
-        var bannerDismissed by remember(reload) { mutableStateOf(false) }
+        var bannerDismissed by remember { mutableStateOf(false) }
         var batchProgress by remember { mutableStateOf("") }
         val batchScope = androidx.compose.runtime.rememberCoroutineScope()
         var coverSel by remember { mutableStateOf(group.cover) }
@@ -139,7 +144,13 @@ fun GroupEditScreen(
             val cleanName = name.trim()
             if (cleanName.isNotEmpty() && cleanName != cur.name) { GroupsStore.rename(context, group.id, cleanName); changed = true }
             if (notes != cur.notes) { GroupsStore.setNotes(context, group.id, notes); changed = true }
-            if (changed && showToast) AppToast.post("Enregistrement auto", saveIcon = true)
+            if (changed) {
+                if (showToast) AppToast.post("Enregistrement auto", saveIcon = true)
+                // Les noms/notes sont une SOURCE des suggestions : on force la relecture du
+                // groupe depuis le store et le recalcul de la liste (sinon elle reste figée
+                // après un tap sur une chip, qui n'écrit que dans les notes).
+                reload++
+            }
             return changed
         }
         LaunchedEffect(name, notes) {
