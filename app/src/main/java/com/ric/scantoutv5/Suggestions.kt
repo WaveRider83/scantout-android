@@ -211,4 +211,7 @@ object Suggestions {
         val seen = HashSet<String>()
         return out.filter { seen.add(it.uppercase()) }
     }
+
+    /** Alias explicite : suggestions pour une branche de groupe (le groupe actif dans les usages courants). */
+    fun rankedForGroup(context: Context, groupId: String): List<String> = rankedForActiveGroup(context, groupId)
 }
