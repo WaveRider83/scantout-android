@@ -459,6 +459,7 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
                 type = "application/pdf"
                 putExtra(Intent.EXTRA_STREAM, pdfUri)
                 if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
+                if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, if (files.isEmpty()) "Partager le groupe" else "Partager ${files.size} capture(s) en PDF"))
@@ -469,6 +470,7 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, plainText)
+            if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
         }
         context.startActivity(Intent.createChooser(intent, "Partager le groupe"))
         return
@@ -487,6 +489,7 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         type = "image/jpeg"
         putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
         if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
+        if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
         clipData = android.content.ClipData.newUri(context.contentResolver, "captures", uris.first()).apply {
             uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) }
         }
