@@ -17,11 +17,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,7 +53,8 @@ import androidx.compose.ui.unit.sp
  * (◆ OCR / ■ groupe / ● récent). Au-delà de 8 entrées la tuile « +N » ferme le flux : un tap
  * déplie la liste complète (défilement vertical), un tap sur « réduire » replie.
  * Sélecteur segmenté Pertinence · A→Z · Récent · Branche, mémorisé par contexte de champ
- * ([rememberKey]). Tap = appliquer, appui long = copier dans le presse-papier.
+ * ([rememberKey]). Tap = appliquer, appui long = copier dans le presse-papier ; l'icône
+ * presse-papier en bout de chaque tuile copie aussi (choix explicite : le bouton reste visible).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -192,7 +197,25 @@ private fun SuggestionTile(s: Suggestion, onPick: (String) -> Unit, maxWidth: Dp
             overflow = TextOverflow.Ellipsis,
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurface,
+            // poids SANS remplissage : le libellé cède la place à l'icône copier, qui reste
+            // toujours visible en bout de tuile (choix explicite de Ric, en plus de l'appui long).
+            modifier = Modifier.weight(1f, fill = false),
         )
+        Spacer(Modifier.width(3.dp))
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable { copyToClipboard(context, s.text) },
+        ) {
+            Icon(
+                Icons.Default.ContentCopy,
+                contentDescription = "Copier ${s.text}",
+                modifier = Modifier.size(13.dp),
+                tint = tint.copy(alpha = 0.8f),
+            )
+        }
     }
 }
 
