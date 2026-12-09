@@ -24,6 +24,32 @@ object Suggestions {
      *     l'ordre du groupe, croissant = plus ancien ; derniere occurrence = plus récent) ;
      *  3. puis longueur croissante (tokens courts = souvent plus parlants).
      */
+    /** Mots "lisibles" du texte OCR (hors stopwords), triés par fréquence décroissante. Pour nommer depuis le contenu réel de la capture. */
+    private val stopwords = setOf(
+        "dans","avec","pour","plus","moins","tres","tous","tout","toute","toutes","mais","donc","ainsi","entre","apres","avant","sans","etre","etre","sont","est","les","des","une","les","aux","nos","vos","leur","leurs","cette","cette","celle","celui","comme","lors","cette","sous","sur","par","est","sont",
+        "this","that","these","those","with","without","from","into","over","under","been","being","were","they","them","their","there","here","than","then","when","where","which","while","also","each","such","only","other","some","such","have","has","had","not",
+        "scan","photo","image","img"
+    )
+    private val wordRegex = Regex("[\\p{L}][\\p{L}0-9'’-]{3,}")
+
+    fun ocrWords(text: String?, limit: Int = 10): List<String> {
+        if (text.isNullOrBlank()) return emptyList()
+        val freq = LinkedHashMap<String, Int>()
+        val canon = LinkedHashMap<String, String>()
+        for (m in wordRegex.findAll(text)) {
+            val w = m.value.trim('-', '\'', '’').trim()
+            if (w.length < 4) continue
+            val lw = w.lowercase()
+            if (lw in stopwords || lw.all { it.isDigit() }) continue
+            freq[lw] = (freq[lw] ?: 0) + 1
+            canon.putIfAbsent(lw, w)
+        }
+        return freq.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key.length })
+            .take(limit)
+            .map { canon[it.key]!! }
+    }
+
     private fun tokensOf(context: Context, pageNames: List<String>): List<String> {
         val freq = HashMap<String, Int>()
         val lastSeen = HashMap<String, Int>()
@@ -98,8 +124,10 @@ object Suggestions {
                 ?: GroupsStore.groupsOf(context, anchor.name).firstOrNull()
             val near = groupOfAnchor?.let { nearestPages(it, anchor.name).drop(1).take(6) } ?: emptyList()
             addAll(tokensOf(context, near))
+            addAll(ocrWords(OcrSelectionStore.loadText(context, anchor.name), 12))
         } else {
             addAll(tokensOf(context, files.map { it.name }))
+            for (f in files.take(4)) addAll(ocrWords(OcrSelectionStore.loadText(context, f.name), 6))
         }
 
         // 2. Direct : éléments choisis (groupes explicites) — nom, notes, pages propres
