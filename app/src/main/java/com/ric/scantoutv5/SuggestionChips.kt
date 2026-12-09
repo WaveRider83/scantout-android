@@ -7,7 +7,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,16 +39,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Suggestions de nommage : grille 4 colonnes × 2 lignes max (gap 6dp), une tuile par suggestion
- * avec icône de source à gauche (◆ OCR / ■ groupe / ● récent). Au-delà de 8 entrées la dernière
- * cellule devient « +N » : un tap déplie la liste complète (défilement vertical), un second replie.
+ * Suggestions de nommage : flux de tuiles (FlowRow, gap 6dp) dont la largeur suit le contenu —
+ * un identifiant OCR de 15-17 caractères n'est jamais coupé — avec icône de source à gauche
+ * (◆ OCR / ■ groupe / ● récent). Au-delà de 8 entrées la tuile « +N » ferme le flux : un tap
+ * déplie la liste complète (défilement vertical), un tap sur « réduire » replie.
  * Sélecteur segmenté Pertinence · A→Z · Récent · Branche, mémorisé par contexte de champ
  * ([rememberKey]). Tap = appliquer, appui long = copier dans le presse-papier.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SuggestionChips(
     suggestions: List<Suggestion>,
@@ -67,23 +74,16 @@ fun SuggestionChips(
             else -> suggestions
         }
     }
-    if (shown.isEmpty()) {
-        Text(
-            "Aucune suggestion de branche",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
-        )
-        return
-    }
-
     val collapsedMax = 8
-    val cells: List<Cell> = if (!expanded && shown.size > collapsedMax) {
-        shown.take(collapsedMax - 1).map { Cell.Item(it) } + Cell.More(shown.size - (collapsedMax - 1))
-    } else if (expanded) {
-        shown.map { Cell.Item(it) } + Cell.Less
-    } else {
-        shown.map { Cell.Item(it) }
+    val cells: List<Cell> = when {
+        expanded && shown.size > collapsedMax ->
+            // « réduire » reste à la place de la tuile « +N » : second tap = repli, sans défiler
+            shown.take(collapsedMax - 1).map { Cell.Item(it) } + Cell.Less +
+                shown.drop(collapsedMax - 1).map { Cell.Item(it) }
+        expanded -> shown.map { Cell.Item(it) }
+        shown.size > collapsedMax ->
+            shown.take(collapsedMax - 1).map { Cell.Item(it) } + Cell.More(shown.size - (collapsedMax - 1))
+        else -> shown.map { Cell.Item(it) }
     }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -97,29 +97,34 @@ fun SuggestionChips(
             )
             ModeSelector(selected = modeIdx, onSelect = { modeIdx = it })
         }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (expanded) Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()) else Modifier),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            cells.chunked(4).forEach { row ->
-                Row(
+        // Le sélecteur reste rendu même si le mode courant ne remonte rien : sinon « Branche »
+        // sur une liste 100 % récente laisserait l'utilisateur coincé sans moyen de revenir.
+        if (shown.isEmpty()) {
+            Text(
+                "Aucune suggestion de branche",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            )
+        } else {
+            // Flux de tuiles : chaque tuile prend la largeur de son contenu (les identifiants
+            // OCR de 15-17 caractères ne doivent jamais être coupés), ellipsis au-delà du max.
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val maxTileWidth = maxWidth
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (expanded) Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()) else Modifier),
                 ) {
-                    row.forEach { cell ->
-                        Box(Modifier.weight(1f)) {
-                            when (cell) {
-                                is Cell.Item -> SuggestionTile(cell.value, onPick)
-                                is Cell.More -> MoreTile("+${cell.count}") { expanded = true }
-                                Cell.Less -> MoreTile("réduire ▴") { expanded = false }
-                            }
+                    cells.forEach { cell ->
+                        when (cell) {
+                            is Cell.Item -> SuggestionTile(cell.value, onPick, maxTileWidth)
+                            is Cell.More -> MoreTile("+${cell.count}", maxTileWidth) { expanded = true }
+                            Cell.Less -> MoreTile("réduire ▴", maxTileWidth) { expanded = false }
                         }
                     }
-                    // colonnes manquantes sur la dernière ligne : garder la trame 4 colonnes
-                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -149,7 +154,7 @@ private sealed interface Cell {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SuggestionTile(s: Suggestion, onPick: (String) -> Unit) {
+private fun SuggestionTile(s: Suggestion, onPick: (String) -> Unit, maxWidth: Dp) {
     val context = LocalContext.current
     val tint = when (s.source) {
         SuggestionSource.OCR -> MaterialTheme.colorScheme.primary
@@ -159,7 +164,7 @@ private fun SuggestionTile(s: Suggestion, onPick: (String) -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .fillMaxWidth()
+            .widthIn(min = 44.dp, max = maxWidth)
             .height(38.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -192,11 +197,11 @@ private fun SuggestionTile(s: Suggestion, onPick: (String) -> Unit) {
 }
 
 @Composable
-private fun MoreTile(label: String, onClick: () -> Unit) {
+private fun MoreTile(label: String, maxWidth: Dp, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .fillMaxWidth()
+            .widthIn(min = 44.dp, max = maxWidth)
             .height(38.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(MaterialTheme.colorScheme.surface)
