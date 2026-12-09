@@ -32,6 +32,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.widget.Toast
 import kotlinx.coroutines.launch
@@ -93,7 +97,7 @@ fun GroupEditScreen(
         // l'UI s'affiche immédiatement, l'état se remplit dès que l'IO a fini.
         var captures by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
         var validated by remember { mutableStateOf<List<Pair<java.io.File, String>>>(emptyList()) }
-        var allSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+        var allSuggestions by remember { mutableStateOf<List<Suggestion>>(emptyList()) }
         var neverAnalyzed by remember { mutableIntStateOf(0) }
         var ocrTexts by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
         var calcLoading by remember { mutableStateOf(true) }
@@ -107,7 +111,7 @@ fun GroupEditScreen(
                     texts[f.name]?.takeIf { it.isNotBlank() }?.let { f to it }
                 }
                 val sugg = Suggestions.default(context, files = caps, groupIds = listOf(group.id), includeGlobal = false)
-                    .distinctBy { it.uppercase() }
+                    .distinctBy { it.text.uppercase() }
                 val na = caps.count { texts[it.name] == null && OcrSelectionStore.load(context, it.name).isEmpty() }
                 Triple(caps, val_, Triple(texts, sugg, na))
             }
@@ -179,7 +183,7 @@ fun GroupEditScreen(
                     placeholder = { Text("Ex. machine, client, consignes…") },
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Notes" }, minLines = 5, maxLines = 12,
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), notes) })
-                if (calcLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else SuggestionChips(allSuggestions, modifier = Modifier.fillMaxWidth(), onPick = { tok ->
+                if (calcLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else SuggestionChips(allSuggestions, modifier = Modifier.fillMaxWidth(), rememberKey = "notes", onPick = { tok ->
                     notes = if (notes.isBlank()) tok else if (notes.contains(tok)) notes else notes.trimEnd() + "\n" + tok
                 })
                 Text(
@@ -333,17 +337,38 @@ fun GroupEditScreen(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    // En-tête compact : une seule ligne, jamais de retour à la ligne
                     Text(
-                        "Captures du groupe (${captures.size}) — ${validated.size} validé(s)",
-                        style = MaterialTheme.typography.titleSmall,
+                        buildAnnotatedString {
+                            append("Captures ")
+                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("${captures.size}") }
+                            append(" · ")
+                            withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)) {
+                                append("${validated.size} validées")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(enabled = !batchRunning && neverAnalyzed > 0, onClick = startOnlyNewBatch) {
-                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (batchRunning && batchMode == "onlyNew") (batchProgress.ifBlank { "OCR…" }) else "Non analysées ($neverAnalyzed)", style = MaterialTheme.typography.labelMedium)
+                    TextButton(
+                        enabled = !batchRunning && neverAnalyzed > 0,
+                        onClick = startOnlyNewBatch,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text(
+                            if (batchRunning && batchMode == "onlyNew") (batchProgress.ifBlank { "OCR…" }) else "Non analysées ($neverAnalyzed)",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
-                    TextButton(enabled = !batchRunning && captures.isNotEmpty(), onClick = {
+                    TextButton(
+                        enabled = !batchRunning && captures.isNotEmpty(),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        onClick = {
                         batchMode = "all"
                         batchRunning = true
                         batchScope.launch {
@@ -377,7 +402,12 @@ fun GroupEditScreen(
                             AppToast.post("OCR auto : $done capture(s) traitée(s)")
                         }
                     }) {
-                        Text(if (batchRunning && batchMode == "all") (batchProgress.ifBlank { "OCR…" }) else "Tout valider auto", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            if (batchRunning && batchMode == "all") (batchProgress.ifBlank { "OCR…" }) else "Tout valider",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
                 if (batchRunning) LinearProgressIndicator(Modifier.fillMaxWidth())
