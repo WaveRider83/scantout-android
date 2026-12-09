@@ -584,7 +584,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // croisée avec la netteté globale de l'image (analyse OCV en cours). true si stable, false si timeout.
     suspend fun awaitStableWindow(timeoutMs: Long, updateUi: Boolean): Boolean {
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        // Gyro : plus d'abonnement propre (P1.1) — on consomme le flux unique d'ImuSource.
+        val imu = ImuSource.get(context)
+        val gyro = if (imu.available) imu else null
         val linAcc = sm?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
         val acc = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         if (gyro == null && linAcc == null && acc == null) return true
@@ -604,41 +606,49 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val sh = docFrameState.value?.sharpness ?: return true  // pas d'image analysée : ne bloque pas
             return sh.isNaN() || sh >= AF_SHARP_SKIP * 0.6f
         }
+        fun onSample() {
+            val now = System.currentTimeMillis()
+            val motionScore = if (gyro != null) ((0.9f - gyroMag) / 0.9f).coerceIn(0f, 1f) else 1f
+            val target = if (imageOk()) motionScore else motionScore * 0.5f
+            if (updateUi) {
+                if (kotlin.math.abs(target - stabQuality) > 0.05f) stabQuality = target
+                val tier = (target * 4f).toInt().coerceIn(0, 4)
+                if (tier > lastTier && tier >= 2) {
+                    CamHaptics.play(context, CamHaptics.TICK)
+                    lastTier = tier
+                } else if (tier < lastTier) lastTier = tier
+            }
+            if (motionOk() && imageOk()) {
+                if (stableSince == 0L) stableSince = now
+                if (now - stableSince >= 350L) stableAt.complete(Unit)
+            } else stableSince = 0L
+        }
         val listener = object : SensorEventListener {
             override fun onSensorChanged(e: SensorEvent) {
                 when (e.sensor.type) {
-                    Sensor.TYPE_GYROSCOPE -> gyroMag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
                     Sensor.TYPE_LINEAR_ACCELERATION -> linMag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
                     Sensor.TYPE_ACCELEROMETER -> {
                         val m = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
                         accDev = kotlin.math.abs(m - SensorManager.GRAVITY_EARTH)
                     }
+                    else -> return
                 }
-                val now = System.currentTimeMillis()
-                val motionScore = if (gyro != null) ((0.9f - gyroMag) / 0.9f).coerceIn(0f, 1f) else 1f
-                val target = if (imageOk()) motionScore else motionScore * 0.5f
-                if (updateUi) {
-                    if (kotlin.math.abs(target - stabQuality) > 0.05f) stabQuality = target
-                    val tier = (target * 4f).toInt().coerceIn(0, 4)
-                    if (tier > lastTier && tier >= 2) {
-                        CamHaptics.play(context, CamHaptics.TICK)
-                        lastTier = tier
-                    } else if (tier < lastTier) lastTier = tier
-                }
-                if (motionOk() && imageOk()) {
-                    if (stableSince == 0L) stableSince = now
-                    if (now - stableSince >= 350L) stableAt.complete(Unit)
-                } else stableSince = 0L
+                onSample()
             }
             override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
         }
-        gyro?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
-        linAcc?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
-        if (linAcc == null) acc?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        val gyroConsumer: (Long, Float, Float, Float) -> Unit = { _, wx, wy, wz ->
+            gyroMag = sqrt(wx * wx + wy * wy + wz * wz)
+            onSample()
+        }
+        if (gyro != null) gyro.addListener(gyroConsumer)
+        linAcc?.let { sm?.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        if (linAcc == null) acc?.let { sm?.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
         return try {
             kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { stableAt.await() } != null
         } finally {
-            sm.unregisterListener(listener)
+            gyro?.removeListener(gyroConsumer)
+            sm?.unregisterListener(listener)
         }
     }
 
@@ -1078,24 +1088,21 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // (verrou, contour ancré, traits) en silence — l'overlay qui part est le feedback.
         // 3 rad/s (172 °/s) était atteint en ré-aimant normalement ; plus de toast « accroche perdue ».
         DisposableEffect(Unit) {
-            val sm2 = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-            val gyro = sm2?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            // Gyro : consommateur du flux unique ImuSource (P1.1) — plus d'abonnement dédié.
+            val imu = ImuSource.get(context)
             var lastUnlock = 0L
-            val l = object : SensorEventListener {
-                override fun onSensorChanged(e: SensorEvent) {
-                    val mag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
-                    if (mag > 4.5f) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastUnlock > 1500L) {
-                            lastUnlock = now
-                            docAnalyzer.requestUnlock()
-                        }
+            val consumer: (Long, Float, Float, Float) -> Unit = { _, wx, wy, wz ->
+                val mag = sqrt(wx * wx + wy * wy + wz * wz)
+                if (mag > 4.5f) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastUnlock > 1500L) {
+                        lastUnlock = now
+                        docAnalyzer.requestUnlock()
                     }
                 }
-                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
             }
-            gyro?.let { sm2.registerListener(l, it, SensorManager.SENSOR_DELAY_GAME) }
-            onDispose { sm2?.unregisterListener(l) }
+            if (imu.available) imu.addListener(consumer)
+            onDispose { imu.removeListener(consumer) }
         }
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
@@ -2023,6 +2030,101 @@ private fun logVideoStabilizationModesOnce(ctx: android.content.Context) {
 }
 
 /**
+ * Pont entre le gyroscope et l'overlay (P1.3) : implémente les deux contrats attendus par
+ * [OverlayTracker] et concentre TOUT le remap de repères :
+ *
+ *  - [rotationBetween] : rotation accumulée (repère capteur `SensorManager`) → vecteur rotation
+ *    dans le repère **image brut camera2** (`GyroProjector.deviceToRaw`, via `SENSOR_ORIENTATION`).
+ *  - [project] : quad px ÉCRAN → px image redressée (inverse du cadrage FILL_CENTER, réutilise
+ *    `DocGeometry`) → `K·ΔR·K⁻¹` en px image (`GyroProjector.project`) → px écran. Ce remap
+ *    `brut → redressé` de la ROTATION utilise `rotationDegrees` de la frame ([rotDeg]), donc
+ *    portrait et paysage passent par le même chemin : rien n'est calculé deux fois, rien n'est
+ *    recalculé par coin.
+ *
+ * État de frame (dimensions image/vue, rotation) posé par la boucle de dessin : mono-thread, pas
+ * de synchronisation nécessaire.
+ */
+private class OverlayRotator(context: android.content.Context) :
+    RotationSource, QuadProjector {
+
+    private val imu = ImuSource.get(context)
+    private var sensorOrientation = 90
+    private var focalRatio = GyroProjector.FALLBACK_FOCAL_RATIO
+    private val imgBuf = FloatArray(8)
+    private val outBuf = FloatArray(8)
+
+    var rotDeg = 0
+        set(v) { field = ((v % 360) + 360) % 360 }
+    var imgW = 0
+    var imgH = 0
+    var viewW = 0f
+    var viewH = 0f
+
+    init {
+        loadCharacteristics(context)
+    }
+
+    /** Vrai si la chaîne gyro est utilisable (capteur présent + géométrie connue). */
+    val enabled: Boolean get() = imu.available && imgW > 0 && imgH > 0 && viewW > 0f && viewH > 0f
+
+    private fun loadCharacteristics(ctx: android.content.Context) {
+        try {
+            val cm = ctx.getSystemService(android.content.Context.CAMERA_SERVICE)
+                as? android.hardware.camera2.CameraManager ?: return
+            val id = cm.cameraIdList.firstOrNull { cid ->
+                cm.getCameraCharacteristics(cid)
+                    .get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ==
+                    android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+            } ?: return
+            val c = cm.getCameraCharacteristics(id)
+            sensorOrientation = c.get(android.hardware.camera2.CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            val f = c.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull()
+            val ps = c.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            if (f != null && ps != null && f > 0.1f && ps.width > 0.1f) focalRatio = f / ps.width
+            android.util.Log.i(
+                "ScantoutDoc",
+                String.format(
+                    java.util.Locale.US,
+                    "gyro-proj: sensorOrientation=%d° focalRatio=%.3f (f=%s mm / largeur=%s mm)",
+                    sensorOrientation, focalRatio, f, ps?.width
+                )
+            )
+        } catch (t: Throwable) {
+            android.util.Log.w("ScantoutDoc", "caractéristiques caméra indisponibles : ${t.message}")
+        }
+    }
+
+    override fun rotationBetween(fromNs: Long, toNs: Long): FloatArray? {
+        val rv = imu.rotationBetween(fromNs, toNs) ?: return null
+        return GyroProjector.deviceToRaw(rv, sensorOrientation)
+    }
+
+    override fun project(quadScreen: FloatArray, rvRaw: FloatArray): FloatArray? {
+        val w = imgW; val h = imgH
+        if (w <= 0 || h <= 0 || viewW <= 0f || viewH <= 0f) return null
+        val rvUp = GyroProjector.rawToUpright(rvRaw, rotDeg)
+        // Focale de l'image : px le long de l'axe x du CAPTEUR (pixels carrés ⇒ identique en y).
+        val sensorWidthPx = if (rotDeg == 90 || rotDeg == 270) h else w
+        val k = GyroProjector.intrinsics(GyroProjector.focalPx(focalRatio, sensorWidthPx), w, h)
+        for (i in 0 until 4) {
+            val p = DocGeometry.unmapFromView(
+                Pt(quadScreen[i * 2], quadScreen[i * 2 + 1]), w, h, viewW, viewH
+            ) ?: return null
+            imgBuf[i * 2] = p.x
+            imgBuf[i * 2 + 1] = p.y
+        }
+        val proj = GyroProjector.project(imgBuf, w, h, k, rvUp) ?: return null
+        val vp = DocGeometry.mapToView(List(4) { Pt(proj[it * 2], proj[it * 2 + 1]) }, w, h, viewW, viewH)
+        if (vp.size != 4) return null
+        for (i in 0 until 4) {
+            outBuf[i * 2] = vp[i].x
+            outBuf[i * 2 + 1] = vp[i].y
+        }
+        return outBuf
+    }
+}
+
+/**
  * Overlay « détection document » : projette le quad analysé dans la vue (cadrage FILL_CENTER,
  * identique à la preview) et le trace en cyan, ou en vert quand le document est aligné.
  * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
@@ -2032,6 +2134,23 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
+    // Couche gyro (P1) : source unique [ImuSource] + projection K·ΔR·K⁻¹. Sans gyroscope (ou sans
+    // géométrie connue), `project` renvoie null et le tracker se comporte EXACTEMENT comme avant.
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val rotator = remember { OverlayRotator(ctx) }
+    val imu = remember { ImuSource.get(ctx) }
+    DisposableEffect(imu) {
+        imu.retain()
+        onDispose {
+            imu.release()
+            tracker.rotationSource = null
+            tracker.projector = null
+        }
+    }
+    LaunchedEffect(rotator) {
+        tracker.rotationSource = rotator
+        tracker.projector = rotator
+    }
     // Taille de la vue : le tracker travaille en px ÉCRAN (contrat de OverlayTracker) → on lui passe
     // le quad déjà projeté (mapToView), et le dessin n'applique plus aucune projection.
     val viewSize = remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
@@ -2059,6 +2178,14 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                 val drawNs = android.os.SystemClock.elapsedRealtimeNanos()
                 // Latence image → premier dessin (M1/M6) : une mesure par nouvelle frame.
                 val pub = meta.value
+                // Géométrie de la projection gyro pour CETTE frame (image redressée + vue + rotation).
+                if (pub != null) {
+                    rotator.imgW = pub.width
+                    rotator.imgH = pub.height
+                    rotator.rotDeg = pub.rotDeg
+                    rotator.viewW = viewSize.value.width.toFloat()
+                    rotator.viewH = viewSize.value.height.toFloat()
+                }
                 if (pub != null && pub.postNs != 0L && pub.postNs != lastDrawnPostNs[0]) {
                     lastDrawnPostNs[0] = pub.postNs
                     DocLatency.add(DocLatency.K.DRAW, pub.postNs, drawNs)
