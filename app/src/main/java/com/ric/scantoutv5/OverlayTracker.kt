@@ -174,8 +174,13 @@ class OverlayTracker {
     private var errIdx = 0
     private var rejectStreak = 0
 
-    /** Quadri interpolé vers la détection courante, null si rien n'a jamais été vu. */
-    fun onFrame(quad: FloatArray?, nowNs: Long) {
+    /**
+     * Quadri interpolé vers la détection courante, null si rien n'a jamais été vu.
+     *
+     * @param cornerConf confiance par coin (P3) de CETTE mesure, même ordre que [quad] ; null ou
+     *   tableau de zéros = inconnue (poids neutres). N'est utilisée que si [rigidPrior] est actif.
+     */
+    fun onFrame(quad: FloatArray?, nowNs: Long, cornerConf: FloatArray? = null) {
         if (quad == null) {
             if (lostNs < 0L) lostNs = nowNs
             return
@@ -210,11 +215,7 @@ class OverlayTracker {
             }
         }
         updateGains()
-        if (hasTarget) {
-            for (i in 0 until 8) target[i] = gainEma * quad[i] + (1f - gainEma) * target[i]
-        } else {
-            quad.copyInto(target)
-        }
+        updateTarget(quad, cornerConf)
         quad.copyInto(prevDet)
         prevDetValid = true
         hasTarget = true
@@ -300,6 +301,112 @@ class OverlayTracker {
         val kSpring = if (boost) BOOST_K else baseK
         gainEma += (kTarget - gainEma) * GAIN_SMOOTH
         gainK += (kSpring - gainK) * GAIN_SMOOTH
+    }
+
+    // --- Prior de forme rigide (P3) --------------------------------------------------------------
+    /**
+     * Prior de forme rigide, **derrière le flag Settings `overlay_rigid_prior`** (OFF par défaut :
+     * le comportement est alors strictement celui d'avant P3, ce que vérifient
+     * `OverlayTrackerTest` et `OverlayTrackerRigidTest."flag off - la confiance transmise est ignoree"`.
+     *
+     * Le tracker historique traite les 8 coordonnées comme huit axes indépendants : chaque coin
+     * « respire » avec son propre bruit de contour, et l'œil lit ce frémissement comme un cadre
+     * instable. Avec le flag ON, la mesure est décomposée en POSE (centre, angle, échelle — 4 DDL,
+     * qui suivent la main) et en FORME canonique (4 DDL restants : rapport de côtés, cisaillement,
+     * perspective). La cible rendue au ressort est recomposée depuis la pose filtrée et la forme
+     * apprise : les coins cessent d'être indépendants, sans être figés sur un rectangle parfait
+     * (un document bombé ou vu en perspective reste exprimable — c'est le risque assumé de P3).
+     *
+     * Poids par coin : la mise à jour de FORME est pondérée par la confiance de coin transmise avec
+     * la mesure ([DocFrame.conf]). Coin bien contraint ⇒ suit la mesure ; coin faible/occulté ⇒
+     * tiré vers la prédiction rigide (poids plancher [CONF_MIN_W], jamais zéro, sinon un coin
+     * durablement occulté gèlerait définitivement la forme).
+     */
+    @Volatile var rigidPrior = false
+        /**
+         * Couper le flag repart d'une forme NEUVE : sans cela, une réactivation repartirait de la
+         * forme apprise pendant la session précédente au lieu de se recaler sur la mesure courante.
+         * Écrit depuis le thread UI (recomposition) comme [onFrame]/[sample] : pas de course.
+         */
+        set(value) {
+            if (!value) rigidInit = false
+            field = value
+        }
+
+    private val rigidShape = FloatArray(8)
+    private val rigidPose = FloatArray(4)
+    private val measShape = FloatArray(8)
+    private val measPose = FloatArray(4)
+    private val confW = FloatArray(4) { 1f }
+    private var rigidInit = false
+
+    /** Constante de temps de la forme (par mesure) : lente, c'est elle qui « rigidifie ». */
+    private val SHAPE_EMA = 0.15f
+    /** Poids plancher d'un coin à confiance nulle (la forme n'est jamais totalement gelée). */
+    private val CONF_MIN_W = 0.10f
+
+    /**
+     * Mise à jour de la CIBLE depuis la mesure [quad] et, si connue, la confiance par coin.
+     * Flag OFF ⇒ EMA par axe historique ; flag ON ⇒ recomposition pose/forme (voir [rigidPrior]).
+     */
+    private fun updateTarget(quad: FloatArray, cornerConf: FloatArray?) {
+        if (!rigidPrior) {
+            if (hasTarget) {
+                for (i in 0 until 8) target[i] = gainEma * quad[i] + (1f - gainEma) * target[i]
+            } else {
+                quad.copyInto(target)
+            }
+            return
+        }
+        QuadPose.pose(quad, measPose)
+        QuadPose.shape(quad, measPose, measShape)
+        if (!rigidInit || !hasTarget) {
+            measShape.copyInto(rigidShape)
+            measPose.copyInto(rigidPose)
+            rigidInit = true
+            QuadPose.compose(rigidShape, rigidPose, target)
+            return
+        }
+        // Pose : même gain adaptatif que l'ancien EMA par axe (nerveux en mouvement, amorti à
+        // l'arrêt) ; en boost (tel droit + objet centré) la pose se recale d'un coup.
+        QuadPose.blendPose(rigidPose, measPose, if (boost) BOOST_EMA else gainEma, rigidPose)
+        // Forme : lente et pondérée par coin. Le boost ne l'accélère PAS : son rôle (aimanter le
+        // cadre) est un rôle de POSE ; une forme qui suit la mesure à 50 % par frame pendant que
+        // l'utilisateur tient le téléphone droit réintroduirait exactement le frémissement que le
+        // prior doit supprimer (mesuré : 2,8× plus de respiration de forme qu'avec 0,15).
+        confWeights(cornerConf)
+        for (i in 0 until 4) {
+            val w = SHAPE_EMA * confW[i]
+            for (k in 0 until 2) {
+                val idx = i * 2 + k
+                rigidShape[idx] += w * (measShape[idx] - rigidShape[idx])
+            }
+        }
+        QuadPose.compose(rigidShape, rigidPose, target)
+    }
+
+    /**
+     * Poids par coin ∈ [[CONF_MIN_W], 1]. Une confiance INCONNUE (null, ou tableau de zéros — la
+     * sémantique de [DocFrame.conf]) vaut neutre : tous les coins à 1, sinon un producteur muet
+     * (ML Kit) gèlerait la forme.
+     */
+    private fun confWeights(conf: FloatArray?) {
+        val unknown = conf == null || conf.size < 4 ||
+            (conf[0] <= 0f && conf[1] <= 0f && conf[2] <= 0f && conf[3] <= 0f)
+        if (unknown) {
+            confW.fill(1f)
+            return
+        }
+        for (i in 0 until 4) confW[i] = CONF_MIN_W + (1f - CONF_MIN_W) * conf[i].coerceIn(0f, 1f)
+    }
+
+    /**
+     * Instantané de la cible (géométrie LISSÉE, avant le ressort d'affichage). Exposé `internal`
+     * pour les tests : c'est la sortie du filtre de forme (P3) qu'ils doivent mesurer, le ressort
+     * d'affichage et sa zone morte étant déjà couverts par les tests P2.
+     */
+    internal fun targetSnapshot(out: FloatArray) {
+        target.copyInto(out)
     }
 
     fun sample(nowNs: Long): Out? {
@@ -420,6 +527,13 @@ class OverlayTracker {
         // La cible EST le quad affiché : sinon la mesure précédente (éventuellement à des dizaines
         // de px) continuerait de tirer le cadre juste après le geste — exactement le défaut §9.6.
         disp.copyInto(target)
+        // Prior rigide (P3) : la forme ET la pose apprises repartent du quad affiché, sinon la
+        // prochaine mesure serait recomposée depuis une forme/pose antérieure au geste.
+        if (rigidPrior) {
+            QuadPose.pose(disp, rigidPose)
+            QuadPose.shape(disp, rigidPose, rigidShape)
+            rigidInit = true
+        }
         for (i in 0 until 8) dispVel[i] = 0f
         vel.fill(0f)
         prevDetValid = false
@@ -448,6 +562,7 @@ class OverlayTracker {
         boost = false
         prevDetValid = false
         residual.fill(0f); errHist.fill(0f); errN = 0; errIdx = 0; rejectStreak = 0
+        rigidInit = false; rigidShape.fill(0f); rigidPose.fill(0f); confW.fill(1f)
         target.fill(0f); vel.fill(0f); prevDet.fill(0f); disp.fill(0f); dispVel.fill(0f)
     }
 }

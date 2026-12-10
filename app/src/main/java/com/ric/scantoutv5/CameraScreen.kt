@@ -66,6 +66,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material.icons.filled.LinearScale
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material3.*
@@ -298,6 +299,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Les deux analyseurs partagent l'executor « doc-detect » et UN SEUL est attaché à la fois.
     var docMode by remember { mutableStateOf(Settings.docDetectMode(context)) }
     var sensitivity by remember { mutableStateOf(Settings.ocvSensitivity(context)) }
+    // Flag de terrain P3 (prior de forme rigide de l'overlay) : OFF par défaut.
+    var overlayRigid by remember { mutableStateOf(Settings.overlayRigidPrior(context)) }
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
     // Trait ancré (double tap sur un long bord) : overlay + pastille dédiés.
     val docLineState = remember { mutableStateOf<List<LineAnchorFrame>>(emptyList()) }
@@ -1124,7 +1127,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
-        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad)
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, rigidPrior = overlayRigid, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad)
         // Trait ancré : surlignage au-dessus du cadre OCV (ambre), visible même sans quad.
         LineAnchorOverlay(docLineState, niveauLevel)
         DisposableEffect(Unit) {
@@ -1759,6 +1762,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 Settings.setOcvSensitivity(context, sensitivity)
                             }
                         )
+                        // P3 — flag de terrain (retiré après validation S22/S25) : prior de forme
+                        // rigide de l'overlay, OFF par défaut.
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.OpenWith, contentDescription = null) },
+                            text = { Text(if (overlayRigid) "Prior rigide : ON" else "Prior rigide : OFF") },
+                            onClick = {
+                                overlayRigid = !overlayRigid
+                                Settings.setOverlayRigidPrior(context, overlayRigid)
+                            }
+                        )
                     }
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Brightness6, contentDescription = null) },
@@ -2140,10 +2153,13 @@ private class OverlayRotator(context: android.content.Context) :
  * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
  */
 @Composable
-private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null) {
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, rigidPrior: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null) {
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
+    // P3 : prior de forme rigide, piloté par le flag Settings (OFF par défaut). Affectation à
+    // chaque recomposition : un basculement du menu prend effet sur la mesure suivante.
+    tracker.rigidPrior = rigidPrior
     // Couche gyro (P1) : source unique [ImuSource] + projection K·ΔR·K⁻¹. Sans gyroscope (ou sans
     // géométrie connue), `project` renvoie null et le tracker se comporte EXACTEMENT comme avant.
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -2229,7 +2245,10 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                             // Heure de PRISE DE VUE de l'image mesurée (base elapsedRealtimeNanos) :
                             // les vitesses du tracker sont alors des px/s réels. Repli sur l'instant
                             // de dessin si le producteur n'horodate pas son image (ML Kit).
-                            if (pub.imageNs != 0L) pub.imageNs else drawNs
+                            if (pub.imageNs != 0L) pub.imageNs else drawNs,
+                            // P3 : confiance par coin de la mesure (même ordre que le quad, la
+                            // projection mapToView ne réordonne rien). Zéros = inconnue (ML Kit).
+                            pub.conf
                         )
                     }
                 }

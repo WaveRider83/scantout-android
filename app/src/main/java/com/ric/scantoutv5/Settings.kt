@@ -42,6 +42,7 @@ object Settings {
     private const val KEY_DOC_DETECT_MODE = "doc_detect_mode"
     private const val KEY_DOC_DETECT_MODE_MIGRATED = "doc_detect_mode_migrated_v1"
     private const val KEY_OCV_SENSITIVITY = "ocv_contour_sensitivity"
+    private const val KEY_OVERLAY_RIGID = "overlay_rigid_prior"
 
     /** Détection document : 0 = OFF (défaut), 1 = OpenCV, 2 = ML Kit. */
     const val DOC_DETECT_OFF = 0
@@ -307,6 +308,17 @@ object Settings {
 
     fun setOcvSensitivity(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OCV_SENSITIVITY, value.coerceIn(0, 2)).apply()
+
+    /**
+     * Prior de forme rigide de l'overlay (P3) — **flag de terrain, OFF par défaut** : le tracker
+     * reste alors exactement celui validé en P2. À retirer du code après la session S22/S25
+     * (décision Ric, plan #198).
+     */
+    fun overlayRigidPrior(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_OVERLAY_RIGID, false)
+
+    fun setOverlayRigidPrior(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_OVERLAY_RIGID, value).apply()
 
     fun barcodesEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARCODES, true)
