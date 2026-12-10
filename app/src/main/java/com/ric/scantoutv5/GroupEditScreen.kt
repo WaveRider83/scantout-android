@@ -88,7 +88,9 @@ fun GroupEditScreen(
     }
     if (showFiche) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            com.ric.scantoutv5.receipt.TicketFicheScreen(groupId = groupId, onClose = { showFiche = false })
+            // Fiche NDF du groupe (NDF 10) : totaux, récap groupé par mois et renommage en lot
+            // PROPOSÉ — l'édition des fiches se fait via son crayon (TicketFicheScreen groupId).
+            com.ric.scantoutv5.receipt.FicheGroupeNdfScreen(groupId = groupId, onClose = { showFiche = false; reload++ })
         }
         return
     }
