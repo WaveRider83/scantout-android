@@ -205,5 +205,8 @@ object CapturesStore {
     fun deleteScan(context: Context, file: File) {
         file.delete()
         optFile(context, file).delete()
+        // Hook NDF : suppression d'une capture = suppression de sa fiche (y compris via la
+        // cascade de GroupsStore.delete, qui passe par ici pour chaque page).
+        TicketsStore.remove(context, file.name)
     }
 }
