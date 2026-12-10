@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.launch
 import com.ric.scantoutv5.theme.NeonPalette
 import com.ric.scantoutv5.theme.ScantoutTheme
 import com.ric.scantoutv5.theme.HudThemeConfig
@@ -61,6 +62,12 @@ fun App() {
         androidx.compose.material3.Surface(color = scheme.background, contentColor = scheme.onBackground) {
         var screen by rememberSaveable { mutableStateOf(Screen.Camera) }
         androidx.compose.runtime.LaunchedEffect(screen) { if (screen != Screen.Camera) TorchController.off() }
+        // Migration unique NDF 4 → création automatique : les détections qui attendaient une
+        // confirmation deviennent des fiches « en cours ». Thread de fond NDF, sans effet en mode OFF.
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            val appCtx = context.applicationContext
+            NdfAuto.detectionScope.launch { runCatching { NdfAuto.migrerPropositions(appCtx) } }
+        }
         var capturesFocus by remember { mutableStateOf<String?>(null) }
         BackHandler(enabled = screen != Screen.Camera) { screen = Screen.Camera }
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {

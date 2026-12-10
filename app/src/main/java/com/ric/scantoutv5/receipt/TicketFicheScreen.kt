@@ -65,9 +65,15 @@ import java.util.Locale
  * Affiche les champs de la fiche, les **totaux calculés** ([totauxTickets]) et une section
  * **notes dynamiques** (ajout/suppression de lignes, nom facultatif = [TicketChamp]).
  *
+ * - Création : la fiche est écrite **automatiquement** par la détection post-capture
+ *   ([NdfAuto]) avec le statut [`StatutFiche.EN_COURS`] ; cet écran ne sert plus à confirmer.
+ * - Statut : affiché par fiche (« en cours » / « dispo ») ; fermer l'écran passe les fiches
+ *   affichées à [`StatutFiche.DISPO`] ([NdfAuto.marquerDispo]) — c'est le contrôle humain.
  * - Pré-remplissage : si aucune fiche n'existe encore, elle est construite depuis l'OCR déjà
  *   stocké via [ticketFromRecord] ; jamais depuis un modèle de vision.
  * - Persistance : [TicketsStore] (atomique, clé = nom de fichier de la capture).
+ * - Refus : la corbeille d'une fiche la supprime ([NdfAuto.refuser]) — la détection ne la
+ *   recréera plus pour cette capture.
  * - **Aucun renommage** : cette fiche ne touche jamais au nom du fichier de capture.
  */
 @Composable
@@ -109,15 +115,13 @@ fun TicketFicheScreen(
                     out[name] = existing
                     return@forEach
                 }
-                // Fiche pré-remplie en ARRIÈRE-PLAN par la détection post-capture (NdfAuto).
+                // Détection héritée de NDF 4 (avant la création automatique) : on l'affiche, elle
+                // sera écrite en « en cours » à la première sauvegarde/fermeture.
                 val proposition = etats[name]?.takeIf { it.statut == StatutNdf.PROPOSITION }?.fiche
                 val texte = textes[name]
                 val record = texte?.takeIf { it.isNotBlank() }?.let { ReceiptParser.parse(it) }
                 if (proposition != null) {
                     out[name] = proposition
-                    // Ouverture de la fiche = confirmation humaine : c'est le seul chemin qui
-                    // écrit dans tickets.json (une détection refusée n'écrit jamais rien).
-                    if (captureName != null) NdfAuto.confirmer(context, name)
                 } else if (captureName != null || (record != null && record.categorie != Categorie.A_CLASSER)) {
                     // En mode groupe, on ne garde que les captures réellement NDF ; en mode
                     // capture on affiche toujours la fiche demandée (l'entrée n'est visible que
@@ -143,8 +147,13 @@ fun TicketFicheScreen(
         dirty = false
     }
 
+    /**
+     * Fermeture = contrôle humain : les fiches affichées passent « en cours » → « dispo » (aucune
+     * écriture pour une capture qui n'a pas de fiche). Aucune création de fiche ici.
+     */
     fun close() {
         if (dirty && fiches.isNotEmpty()) persist()
+        names.forEach { name -> runCatching { NdfAuto.marquerDispo(context, name) } }
         onClose()
     }
 
@@ -216,6 +225,31 @@ fun TicketFicheScreen(
                                 fiche.ttc?.let { String.format(Locale.FRANCE, "%.2f €", it) } ?: "montant ?",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            // Statut de la fiche : « en cours » (créée automatiquement, pas encore
+                            // relue) → « dispo » (relue, prête pour la note de frais).
+                            Text(
+                                if (fiche.statut == StatutFiche.EN_COURS) "en cours" else "dispo",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (fiche.statut == StatutFiche.EN_COURS) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                            )
+                        }
+                        // Refus manuel = suppression de la fiche : elle sort de `tickets.json` et la
+                        // détection ne la recréera plus (mémorisé en REFUS par NdfAuto).
+                        IconButton(onClick = {
+                            fiches = fiches - name
+                            NdfAuto.refuser(context, name)
+                            if (expanded == name) expanded = null
+                        }) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "Supprimer la fiche (refus)",
+                                tint = MaterialTheme.colorScheme.error,
                             )
                         }
                         if (names.size > 1) {

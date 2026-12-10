@@ -7,10 +7,14 @@ import java.io.File
 
 /** État d'une détection NDF post-capture, indépendant de `tickets.json`. */
 enum class StatutNdf {
-    /** Détection automatique : fiche pré-remplie en attente de confirmation humaine. */
+    /**
+     * **Hérité de NDF 4** : détection en attente de confirmation humaine. Le flux courant n'en
+     * écrit plus (la fiche est créée directement dans `tickets.json`, statut « en cours ») ;
+     * la valeur reste lisible pour migrer les fichiers existants ([com.ric.scantoutv5.NdfAuto.migrerPropositions]).
+     */
     PROPOSITION,
 
-    /** L'utilisateur a refusé la fiche : plus aucun badge, jamais d'écriture dans tickets.json. */
+    /** L'utilisateur a refusé/supprimé la fiche : plus aucun badge, aucune recréation automatique. */
     REFUS,
 }
 

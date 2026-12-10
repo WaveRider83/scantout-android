@@ -1159,15 +1159,15 @@ private fun CropBadge(modifier: Modifier = Modifier, sizeDp: Int = 16, tint: Col
     )
 }
 
-/** Badge discret « fiche NDF » : proposition (à confirmer, teinte tertiaire) ou fiche confirmée. */
+/** Badge discret « fiche NDF » : fiche en cours (créée automatiquement, teinte tertiaire) ou dispo. */
 @Composable
 internal fun NdfBadge(badge: BadgeNdf, modifier: Modifier = Modifier, sizeDp: Int = 16) {
-    val propose = badge == BadgeNdf.PROPOSITION
+    val enCours = badge == BadgeNdf.EN_COURS
     Icon(
         Icons.Default.Description,
-        contentDescription = if (propose) "Fiche NDF proposée (à confirmer)" else "Fiche NDF",
+        contentDescription = if (enCours) "Fiche NDF en cours" else "Fiche NDF disponible",
         modifier = modifier.size(sizeDp.dp),
-        tint = if (propose) MaterialTheme.colorScheme.tertiary else Color(0xFF00E5FF),
+        tint = if (enCours) MaterialTheme.colorScheme.tertiary else Color(0xFF00E5FF),
     )
 }
 
@@ -2425,9 +2425,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         NdfBadge(badge, sizeDp = 12)
                                         Spacer(Modifier.width(3.dp))
                                         Text(
-                                            if (badge == BadgeNdf.PROPOSITION) "NDF proposée" else "NDF",
+                                            if (badge == BadgeNdf.EN_COURS) "NDF en cours" else "NDF dispo",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (badge == BadgeNdf.PROPOSITION) MaterialTheme.colorScheme.tertiary else Color(0xFF00E5FF),
+                                            color = if (badge == BadgeNdf.EN_COURS) MaterialTheme.colorScheme.tertiary else Color(0xFF00E5FF),
                                             maxLines = 1
                                         )
                                     }
@@ -2524,9 +2524,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                             NdfBadge(badge, sizeDp = 12)
                                             Spacer(Modifier.width(3.dp))
                                             Text(
-                                                if (badge == BadgeNdf.PROPOSITION) "NDF proposée" else "NDF",
+                                                if (badge == BadgeNdf.EN_COURS) "NDF en cours" else "NDF dispo",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (badge == BadgeNdf.PROPOSITION) MaterialTheme.colorScheme.tertiary else Color(0xFF00E5FF),
+                                                color = if (badge == BadgeNdf.EN_COURS) MaterialTheme.colorScheme.tertiary else Color(0xFF00E5FF),
                                                 maxLines = 1
                                             )
                                         }
@@ -3058,8 +3058,8 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     var reanalyzeConfirm by remember { mutableStateOf(false) }
     var deleteConfirm by remember { mutableStateOf(false) }
     // Fiche NDF : point d'entrée visible uniquement si la capture est reconnue comme note de frais
-    // (fiche enregistrée, proposition générée en arrière-plan, ou OCR classé en ticket). Aucune
-    // analyse n'est relancée ici.
+    // (fiche créée automatiquement, en cours ou dispo, ou OCR classé en ticket). Aucune analyse
+    // n'est relancée ici.
     var showFiche by remember { mutableStateOf(false) }
     var badgeNdf by remember(file.name) {
         mutableStateOf(NdfAuto.badge(context, file.name, OcrSelectionStore.textOf(context, file.name)))
@@ -3291,7 +3291,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     if (showFiche) {
         com.ric.scantoutv5.receipt.TicketFicheScreen(captureName = file.name, onClose = {
             showFiche = false
-            // Ouverture de la fiche = confirmation humaine : le badge passe à « fiche enregistrée ».
+            // Fermeture de l'écran fiche = contrôle humain : la fiche passe « en cours » → « dispo ».
             badgeNdf = NdfAuto.badge(context, file.name)
         })
         return
@@ -3337,21 +3337,21 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
 
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         // Contrôle manuel NDF (post-capture) : forcer une fiche quand la détection n'a rien vu,
-        // ouvrir la proposition, ou la refuser — un refus n'écrit jamais dans tickets.json.
+        // ouvrir la fiche (en cours ou dispo), ou la supprimer — un refus ne laisse aucune fiche.
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 when (badgeNdf) {
-                    BadgeNdf.FICHE -> "Fiche NDF enregistrée"
-                    BadgeNdf.PROPOSITION -> "Fiche NDF proposée (générée en arrière-plan, à confirmer)"
+                    BadgeNdf.DISPO -> "Fiche NDF dispo"
+                    BadgeNdf.EN_COURS -> "Fiche NDF en cours (créée automatiquement)"
                     BadgeNdf.AUCUN -> "Pas de fiche NDF"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = when (badgeNdf) {
-                    BadgeNdf.FICHE -> MaterialTheme.colorScheme.onSurface
-                    BadgeNdf.PROPOSITION -> MaterialTheme.colorScheme.tertiary
+                    BadgeNdf.DISPO -> MaterialTheme.colorScheme.onSurface
+                    BadgeNdf.EN_COURS -> MaterialTheme.colorScheme.tertiary
                     BadgeNdf.AUCUN -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 modifier = Modifier.weight(1f)
@@ -3365,7 +3365,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                     }
                 }) { Text("Forcer NDF") }
             }
-            if (badgeNdf == BadgeNdf.PROPOSITION) {
+            if (badgeNdf != BadgeNdf.AUCUN) {
                 TextButton(onClick = {
                     if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
                     showFiche = true
@@ -3373,7 +3373,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 TextButton(onClick = {
                     NdfAuto.refuser(context, file.name)
                     badgeNdf = NdfAuto.badge(context, file.name)
-                }) { Text("Refuser") }
+                }) { Text("Supprimer la fiche") }
             }
         }
         val curBitmap = viewBitmap

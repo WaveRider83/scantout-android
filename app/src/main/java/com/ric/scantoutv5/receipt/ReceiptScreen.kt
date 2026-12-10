@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.ric.scantoutv5.CapturesStore
 import com.ric.scantoutv5.OcrEngine
 import com.ric.scantoutv5.OcrSelectionStore
+import com.ric.scantoutv5.TicketsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,16 +66,19 @@ fun ReceiptScreen(onClose: () -> Unit) {
     var analyseEnCours by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<LigneNdf?>(null) }
 
-    suspend fun charger(f: File): LigneNdf {
+    suspend fun charger(f: File, fiche: TicketFiche?): LigneNdf {
         val texte = OcrSelectionStore.textOf(context, f.name)?.takeIf { it.isNotBlank() }
-        return LigneNdf(f, f.name, texte?.let { ReceiptParser.parse(it) }, texte)
+        return LigneNdf(f, f.name, texte?.let { ReceiptParser.parse(it) }, texte, fiche)
     }
 
     LaunchedEffect(Unit) {
-        val fichiers = withContext(Dispatchers.IO) {
-            CapturesStore.list(context).sortedByDescending { CapturesStore.photoTime(it) }
+        // Une seule lecture de `tickets.json` pour tout l'écran (jamais une lecture par ligne) :
+        // chaque ligne affiche le statut de sa fiche NDF (« en cours » / « dispo »).
+        val paires = withContext(Dispatchers.IO) {
+            CapturesStore.list(context).sortedByDescending { CapturesStore.photoTime(it) } to TicketsStore.load(context)
         }
-        lignes = fichiers.map { f -> withContext(Dispatchers.Default) { charger(f) } }
+        val (fichiers, fiches) = paires
+        lignes = fichiers.map { f -> withContext(Dispatchers.Default) { charger(f, fiches[f.name]) } }
         chargement = false
     }
 
@@ -118,7 +122,7 @@ fun ReceiptScreen(onClose: () -> Unit) {
                         onAnalyser = {
                             analyseEnCours = ligne.nom
                             scope.launch {
-                                val maj = withContext(Dispatchers.IO) { ocrEtParse(context, ligne.fichier) }
+                                val maj = withContext(Dispatchers.IO) { ocrEtParse(context, ligne.fichier, ligne.fiche) }
                                 analyseEnCours = null
                                 if (maj != null) {
                                     lignes = lignes.map { if (it.nom == maj.nom) maj else it }
@@ -147,17 +151,23 @@ fun ReceiptScreen(onClose: () -> Unit) {
     }
 }
 
-/** Une capture + son résultat de parsing (`null` = pas encore d'OCR). */
-private data class LigneNdf(val fichier: File, val nom: String, val record: ReceiptRecord?, val texte: String?)
+/** Une capture + son résultat de parsing (`null` = pas encore d'OCR) + sa fiche NDF éventuelle. */
+private data class LigneNdf(
+    val fichier: File,
+    val nom: String,
+    val record: ReceiptRecord?,
+    val texte: String?,
+    val fiche: TicketFiche?,
+)
 
 /** OCR à la volée (même moteur que le reste de l'app), puis parse. Retourne null si illisible. */
-private suspend fun ocrEtParse(context: android.content.Context, f: File): LigneNdf? {
+private suspend fun ocrEtParse(context: android.content.Context, f: File, fiche: TicketFiche?): LigneNdf? {
     val bmp = withContext(Dispatchers.IO) { bitmapRedresse(context, f) } ?: return null
     val zones = OcrEngine.recognize(bmp, withBarcodes = false)
     val texte = zones.joinToString("\n") { it.text }.trim()
     if (texte.isBlank()) return null
     OcrSelectionStore.saveText(context, f.name, texte)
-    return LigneNdf(f, f.name, ReceiptParser.parse(texte), texte)
+    return LigneNdf(f, f.name, ReceiptParser.parse(texte), texte, fiche)
 }
 
 private fun bitmapRedresse(context: android.content.Context, f: File): android.graphics.Bitmap? {
@@ -201,6 +211,16 @@ private fun LigneRow(
             )
         }
         Spacer(Modifier.width(8.dp))
+        // Statut de la fiche NDF de cette capture (« en cours » : créée automatiquement, pas encore
+        // relue ; « dispo » : relue). Absent = aucune fiche.
+        ligne.fiche?.let { f ->
+            Text(
+                if (f.statut == StatutFiche.EN_COURS) "NDF en cours" else "NDF dispo",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (f.statut == StatutFiche.EN_COURS) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+            )
+            Spacer(Modifier.width(6.dp))
+        }
         when {
             analyseEnCours -> CircularProgressIndicator(Modifier.width(18.dp), strokeWidth = 2.dp)
             r == null -> TextButton(onClick = onAnalyser) { Text("Analyser") }
