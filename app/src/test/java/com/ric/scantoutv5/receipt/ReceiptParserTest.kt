@@ -274,7 +274,7 @@ class ReceiptParserTest {
         val dir = dossiers.firstOrNull { it.isDirectory } ?: throw AssertionError("package receipt introuvable")
         // Les écrans Compose sont les seules pièces Android du package : elles ne sont pas du parsing.
         // Tout le reste (modèles, parseur, lieux, pré-remplissage OCR) doit rester du Kotlin pur.
-        val ecransAndroid = setOf("ReceiptScreen.kt", "TicketFicheScreen.kt")
+        val ecransAndroid = setOf("ReceiptScreen.kt", "TicketFicheScreen.kt", "RecapNdfScreen.kt")
         val sources = dir.listFiles { f -> f.name.endsWith(".kt") && f.name !in ecransAndroid }.orEmpty()
         assertTrue("aucune source trouvée dans $dir", sources.isNotEmpty())
         sources.forEach { f ->
