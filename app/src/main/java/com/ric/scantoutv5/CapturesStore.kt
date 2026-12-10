@@ -88,9 +88,18 @@ object CapturesStore {
         return if (max == Long.MIN_VALUE) fallback else max
     }
 
-    fun deleteAll(context: Context) {
-        scansDir(context).listFiles()?.forEach { it.delete() }
-        optDir(context).listFiles()?.forEach { it.delete() }
+    fun deleteAll(context: Context) = deleteAll(context.filesDir)
+
+    /**
+     * « Effacer l'historique » : supprime scans + dérivés et purge `tickets.json`.
+     * Cœur sur [File] pour être testable en JVM sans `Context`. Si on ne purgéait pas les fiches,
+     * elles resteraient orphelines (comptées dans les totaux) et une recapture réutilisant le même
+     * nom hériterait d'une fiche fantôme.
+     */
+    internal fun deleteAll(filesDir: File) {
+        File(filesDir, "scans").listFiles()?.forEach { it.delete() }
+        File(filesDir, "scans_opt").listFiles()?.forEach { it.delete() }
+        TicketsStore.clear(File(filesDir, TicketsStore.FILE_NAME))
     }
 
     /** Copie une image choisie (URI) dans le dossier des scans. Retourne le fichier créé. */
