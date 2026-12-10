@@ -488,6 +488,19 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // Le recadrage ne doit jamais empêcher l'assignation au groupe actif
         if (pv != null) runCatching { cropToPreviewView(out, pv.width, pv.height) }
             .onFailure { android.util.Log.w("ScantoutCam", "cropToPreviewView a échoué: ${it.message}", it) }
+        // NDF 7a — quad de recadrage mémorisé en paramètre RÉVERSIBLE (aucun warp cuit dans le JPEG).
+        // Coordonnées normalisées dans la photo enregistrée : même fenêtre que cropToPreviewView
+        // (FILL_CENTER ; analyse et capture sont toutes deux en 16:9), donc les proportions de la
+        // vue SONT celles du fichier écrit. Gate Ric : LOCKED && !approx (support ≥ 0,75 déjà
+        // appliqué en amont par SUPPORT_MIN_RATIO). Le quad est lu juste après la prise et un verrou
+        // LOCKED est stable (≥ 500 ms) : la latence d'une frame ne déplace pas le cadre.
+        if (pv != null) runCatching {
+            val f = docFrameState.value
+            if (f != null && QuadMapping.fiable(f.lockState, f.approx)) {
+                QuadMapping.toVisibleNormalized(f.quad, f.width, f.height, pv.width, pv.height)
+                    ?.let { q -> OcrSelectionStore.saveQuad(context, out.name, q) }
+            }
+        }.onFailure { android.util.Log.w("ScantoutDoc", "quad non mémorisé: ${it.message}", it) }
         if (Settings.autoCompress(context)) {
             BackgroundWork.submit("compress") { CapturesStore.ensureCompressed(context, out) }
         }
