@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.*
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import com.ric.scantoutv5.receipt.NotesCapture
 import java.io.File
 import java.io.FileInputStream
 
@@ -165,11 +166,15 @@ object ExportOneDrive {
     private fun ficheFingerprint(context: Context, groups: List<GroupExport>): String {
         val md = java.security.MessageDigest.getInstance("SHA-256")
         fun upd(s: String) = md.update(s.toByteArray())
+        // Notes dynamiques des captures : lues une seule fois (elles font partie du contenu exporté).
+        val notes = runCatching { CaptureNotes.loadAll(context) }.getOrDefault(emptyMap())
         for (g in groups) {
             upd("G:${g.path}|${g.notes ?: ""}\n")
             for (cap in g.captures) {
                 upd("C:${cap.name}|${cap.length()}|${cap.lastModified()}\n")
                 md.update((OcrSelectionStore.loadText(context, cap.name) ?: "").toByteArray())
+                // Une note modifiée doit déclencher une nouvelle sauvegarde : elle est du contenu.
+                md.update((NotesCapture.texte(notes[cap.name].orEmpty()) ?: "").toByteArray())
             }
         }
         return md.digest().joinToString("") { "%02x".format(it) }
@@ -305,6 +310,8 @@ object ExportOneDrive {
         val cols = ((pageW - 2 * margin + gap) / (thumbW + gap)).toInt().coerceAtLeast(1)
         // recadrages mémorisés (proportions sur l'image après rotation), lus une seule fois
         val crops = OcrSelectionStore.loadAllCrops(context)
+        // notes dynamiques des captures, lues une seule fois pour tout le document
+        val notesCaptures = runCatching { CaptureNotes.loadAll(context) }.getOrDefault(emptyMap())
 
         for (g in groups) {
             // en-tête de groupe
@@ -347,6 +354,22 @@ object ExportOneDrive {
                 if (col >= cols) { col = 0; y = rowTop + thumbH + capH + 14f }
             }
             if (col != 0) y = rowTop + thumbH + capH + 14f
+            // Notes dynamiques des captures du groupe : elles font partie de l'export.
+            val notesGroupe = g.captures.mapNotNull { f ->
+                NotesCapture.texte(notesCaptures[f.name].orEmpty())
+                    ?.lines()?.joinToString(" · ")
+                    ?.let { f.name to it }
+            }
+            if (notesGroupe.isNotEmpty()) {
+                val notesPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9f; color = Color.rgb(70, 76, 92) }
+                for ((nom, note) in notesGroupe) {
+                    val ligne = "Note — ${nom.take(28)} : $note"
+                    val lines = PdfKit.wrapText(notesPaint, ligne, pageW - 2 * margin - 10f)
+                    ensure(lines.size * 12f + 4f)
+                    for (l in lines) { canvas!!.drawText(l, margin + 6f, y + 9f, notesPaint); y += 12f }
+                }
+                y += 4f
+            }
             y += 8f
         }
         if (groups.isEmpty()) {

@@ -52,6 +52,8 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.automirrored.filled.StickyNote2
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -131,6 +133,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.ric.scantoutv5.receipt.NotesCapture
+import com.ric.scantoutv5.receipt.TicketChamp
 import java.io.File
 
 private fun ocrTextOf(context: android.content.Context, f: File): String? =
@@ -146,9 +150,13 @@ private fun groupsShareText(context: android.content.Context, sections: List<Sha
     }
 
 private fun sharePlainText(context: android.content.Context, files: List<File>, sections: List<ShareSection>? = null): String {
+    // Notes dynamiques de TOUTES les captures en une seule lecture (clé = nom de fichier).
+    val notes = runCatching { CaptureNotes.loadAll(context) }.getOrDefault(emptyMap())
+    fun noteOf(f: File): String? = NotesCapture.texte(notes[f.name].orEmpty())
     fun block(f: File): String = buildString {
         append("— ").append(f.name).append(" —\n")
         append(ocrTextOf(context, f)?.trim()?.takeIf { it.isNotEmpty() } ?: "(pas d'OCR)")
+        noteOf(f)?.let { append("\nNotes :\n").append(it) }
     }
     if (sections != null) {
         return sections.joinToString("\n\n") { sec ->
@@ -266,6 +274,8 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     val doc = android.graphics.pdf.PdfDocument()
     // recadrages mémorisés, lus une seule fois pour tout le document
     val crops = OcrSelectionStore.loadAllCrops(context)
+    // notes dynamiques des captures, lues une seule fois pour tout le document
+    val notesCaptures = runCatching { CaptureNotes.loadAll(context) }.getOrDefault(emptyMap())
     val pageW = PdfKit.PAGE_W; val pageH = PdfKit.PAGE_H; val margin = PdfKit.MARGIN
     val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     val bandPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(24, 28, 38) }
@@ -382,9 +392,13 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
             var rowStart = 0
             while (rowStart < chunk.size) {
                 val rowItems = chunk.subList(rowStart, minOf(rowStart + layout.cols, chunk.size))
-                // Pré-calcul OCR par cellule de la rangée
+                // Pré-calcul OCR par cellule de la rangée (texte OCR + notes dynamiques de la
+                // capture : la note suit la capture dans tout export, jamais oubliée).
                 val cellOcr = rowItems.map { f ->
-                    ocrTextOf(context, f)?.takeIf { it.isNotBlank() }
+                    val ocr = ocrTextOf(context, f)?.takeIf { it.isNotBlank() }
+                    val note = NotesCapture.texte(notesCaptures[f.name].orEmpty())
+                        ?.lines()?.joinToString("\n") { "• $it" }
+                    listOfNotNull(ocr, note).joinToString("\n").takeIf { it.isNotBlank() }
                         ?.let { PdfKit.wrapText(ocrPaint, it, cellW) } ?: emptyList()
                 }
                 val maxLines = cellOcr.maxOf { it.size }
@@ -1159,6 +1173,17 @@ private fun CropBadge(modifier: Modifier = Modifier, sizeDp: Int = 16, tint: Col
     )
 }
 
+/** Badge discret « note » : la capture porte une note dynamique (stockée avec son OCR). */
+@Composable
+private fun NoteBadge(modifier: Modifier = Modifier, sizeDp: Int = 16) {
+    Icon(
+        Icons.AutoMirrored.Filled.StickyNote2,
+        contentDescription = "Note",
+        modifier = modifier.size(sizeDp.dp),
+        tint = Color(0xFFFFC857)
+    )
+}
+
 /** Badge discret « fiche NDF » : fiche en cours (créée automatiquement, teinte tertiaire) ou dispo. */
 @Composable
 internal fun NdfBadge(badge: BadgeNdf, modifier: Modifier = Modifier, sizeDp: Int = 16) {
@@ -1572,6 +1597,10 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     // arrive en arrière-plan ou change d'état (confirmation / refus).
     val ndfBadgesBruts = NdfAuto.rememberBadges(context, captures.map { it.name }, version = ocrGen)
     val ndfBadges = remember(ndfBadgesBruts) { ndfBadgesBruts.filterValues { it != BadgeNdf.AUCUN } }
+    // Captures qui portent une note dynamique : lecture + parse de `ocr_selection.json` hors du
+    // thread principal (même patron que les badges NDF). `ocrGen` force le recalcul au retour
+    // d'une capture (note éditée dans la fiche capture ou la fiche NDF).
+    val capturesAvecNote = CaptureNotes.rememberNamesWithNote(context, captures.map { it.name }, version = ocrGen)
     var selected by remember { mutableStateOf<File?>(null) }
     // Capture ouverte = priorité utilisateur : le fond (NDF, BackgroundWork) se met en pause.
     ForegroundPriority("vue-capture", enabled = selected != null)
@@ -2328,6 +2357,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 ndfBadges[file.name]?.let { badge ->
                                     NdfBadge(badge, Modifier.align(Alignment.TopStart).padding(2.dp), 18)
                                 }
+                                if (file.name in capturesAvecNote) {
+                                    NoteBadge(Modifier.align(Alignment.BottomEnd).padding(3.dp), 14)
+                                }
                                 if (cropMap[file.name] != null) {
                                     CropBadge(Modifier.align(Alignment.BottomStart).padding(3.dp))
                                 }
@@ -2418,6 +2450,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         CropBadge(sizeDp = 12)
                                         Spacer(Modifier.width(3.dp))
                                         Text("recadrée", style = MaterialTheme.typography.labelSmall, color = Color(0xFF00E5FF), maxLines = 1)
+                                    }
+                                }
+                                if (file.name in capturesAvecNote) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        NoteBadge(sizeDp = 12)
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("note", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFC857), maxLines = 1)
                                     }
                                 }
                                 ndfBadges[file.name]?.let { badge ->
@@ -2519,6 +2558,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                             Text("recadrée", style = MaterialTheme.typography.labelSmall, color = Color(0xFF00E5FF), maxLines = 1)
                                         }
                                     }
+                                    if (file.name in capturesAvecNote) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            NoteBadge(sizeDp = 12)
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("note", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFC857), maxLines = 1)
+                                        }
+                                    }
                                     ndfBadges[file.name]?.let { badge ->
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             NdfBadge(badge, sizeDp = 12)
@@ -2618,6 +2664,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         Modifier.align(Alignment.BottomEnd).padding(6.dp))
                                     if (cropMap[file.name] != null) {
                                         CropBadge(Modifier.align(Alignment.BottomStart).padding(6.dp))
+                                    }
+                                    if (file.name in capturesAvecNote) {
+                                        NoteBadge(Modifier.align(Alignment.BottomEnd).padding(6.dp), 14)
                                     }
                                 }
                                 Row(
@@ -3065,6 +3114,21 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
         mutableStateOf(NdfAuto.badge(context, file.name, OcrSelectionStore.textOf(context, file.name)))
     }
     val estNdf = badgeNdf != BadgeNdf.AUCUN
+    // Note dynamique de la capture : MÊME donnée que la section « Notes dynamiques » de la fiche
+    // NDF — stockée avec l'OCR ([CaptureNotes]), jamais recopiée dans tickets.json. Écriture
+    // debouncée (une frappe ne relit/écrit pas 70 Ko de `ocr_selection.json` par caractère) et
+    // vidée à la fermeture de l'écran.
+    var noteChamps by remember(file.name) { mutableStateOf(CaptureNotes.load(context, file.name)) }
+    var noteDirty by remember(file.name) { mutableStateOf(false) }
+    LaunchedEffect(noteChamps) {
+        if (!noteDirty) return@LaunchedEffect
+        kotlinx.coroutines.delay(400)
+        CaptureNotes.save(context, file.name, noteChamps)
+        noteDirty = false
+    }
+    DisposableEffect(file.name) {
+        onDispose { if (noteDirty) CaptureNotes.save(context, file.name, noteChamps) }
+    }
 
     fun normPp(s: String) = s.filter { !it.isWhitespace() }.uppercase()
     // Réinjecte les caractères PP-OCR dans la trame ML Kit (espaces/séparateurs conservés).
@@ -3293,6 +3357,10 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             showFiche = false
             // Fermeture de l'écran fiche = contrôle humain : la fiche passe « en cours » → « dispo ».
             badgeNdf = NdfAuto.badge(context, file.name)
+            // La fiche NDF édite la MÊME note (source de vérité unique) : on relit l'état à la
+            // fermeture pour que l'édition faite là-bas apparaisse ici, et inversement.
+            if (noteDirty) { CaptureNotes.save(context, file.name, noteChamps); noteDirty = false }
+            noteChamps = CaptureNotes.load(context, file.name)
         })
         return
     }
@@ -3718,6 +3786,61 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             }
             Text(ann, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall)
             Text("ambre = caractère ambigu", style = MaterialTheme.typography.labelSmall, color = Color(0xFF8FA3B8), modifier = Modifier.padding(horizontal = 14.dp))
+        }
+
+        // ---- Note dynamique de la capture ------------------------------------------------
+        // Champs nommés ou libres, stockés avec l'OCR de la capture : les mêmes lignes sont
+        // éditables dans la fiche NDF et sont incluses dans TOUT partage/export
+        // (texte, PDF, récap OneDrive, HTML à venir).
+        androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = 12.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            NoteBadge(sizeDp = 16)
+            Spacer(Modifier.width(6.dp))
+            Text("Note", style = MaterialTheme.typography.labelMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text(
+                if (estNdf) "partagée avec la fiche NDF" else "stockée avec la capture",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            noteChamps.forEachIndexed { index, champ ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = champ.nom.orEmpty(),
+                        onValueChange = { v ->
+                            noteChamps = noteChamps.toMutableList().also { it[index] = champ.copy(nom = v.takeIf { n -> n.isNotBlank() }) }
+                            noteDirty = true
+                        },
+                        label = { Text("Nom (optionnel)") }, singleLine = true, modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = champ.valeur,
+                        onValueChange = { v ->
+                            noteChamps = noteChamps.toMutableList().also { it[index] = champ.copy(valeur = v) }
+                            noteDirty = true
+                        },
+                        label = { Text("Valeur") }, singleLine = true, modifier = Modifier.weight(1.3f)
+                    )
+                    IconButton(
+                        modifier = Modifier.size(40.dp),
+                        onClick = { noteChamps = noteChamps.filterIndexed { i, _ -> i != index }; noteDirty = true }
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = "Retirer la ligne de note")
+                    }
+                }
+            }
+            TextButton(onClick = { noteChamps = noteChamps + TicketChamp(nom = null, valeur = ""); noteDirty = true }) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Ajouter une ligne de note", style = MaterialTheme.typography.labelMedium)
+            }
         }
 
         Button(

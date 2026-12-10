@@ -11,6 +11,13 @@ import java.io.File
 object OcrSelectionStore {
     private fun store(context: Context) = File(context.filesDir, "ocr_selection.json")
 
+    /**
+     * Suffixes des clés « par capture » de `ocr_selection.json` — liste **unique**, utilisée par
+     * [remove], [renameKeys] et [textsOf]. `""` = zones sélectionnées ; `#text` = texte validé ;
+     * `#rot` = rotation ; `#crop` = recadrage ; `#note` = notes dynamiques ([CaptureNotes]).
+     */
+    internal val SUFFIXES = listOf("", "#text", "#rot", "#crop", CaptureNotes.SUFFIX)
+
     fun load(context: Context, fileName: String): List<String> {
         val f = store(context)
         if (!f.exists()) return emptyList()
@@ -26,22 +33,41 @@ object OcrSelectionStore {
         return runCatching { JSONObject(f.readText()).optString(fileName + "#text", null) }.getOrNull()
     }
 
+    // ---- Notes dynamiques de la capture (clé "<nom>#note") -------------------------------
+    // Source de vérité unique : éditées depuis la fiche capture ET la fiche NDF, écrites avec
+    // l'OCR. Les primitives fichier (atomiques) sont dans [com.ric.scantoutv5.CaptureNotes].
+
+    @Synchronized
+    fun loadNote(context: Context, fileName: String): List<com.ric.scantoutv5.receipt.TicketChamp> =
+        com.ric.scantoutv5.CaptureNotes.read(store(context), fileName)
+
+    /** Notes de toutes les captures, en une seule lecture du fichier. */
+    @Synchronized
+    fun loadAllNotes(context: Context): Map<String, List<com.ric.scantoutv5.receipt.TicketChamp>> =
+        com.ric.scantoutv5.CaptureNotes.readAll(store(context))
+
+    @Synchronized
+    fun saveNote(context: Context, fileName: String, champs: List<com.ric.scantoutv5.receipt.TicketChamp>) =
+        com.ric.scantoutv5.CaptureNotes.write(store(context), fileName, champs)
+
+    @Synchronized
     fun saveText(context: Context, fileName: String, text: String?) {
         val f = store(context)
         val obj = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
         if (text == null) obj.remove(fileName + "#text") else obj.put(fileName + "#text", text)
-        f.writeText(obj.toString())
+        CaptureNotes.writeAtomic(f, obj)
         SuggestIndex.setCaptureText(context, fileName, allTexts(context)[fileName])
     }
 
 
     /** Recadrage mémorisé (proportions l,t,r,b de l'image APRÈS rotation), null = aucun. */
+    @Synchronized
     fun saveCrop(context: Context, fileName: String, rect: FloatArray?) {
         val f = store(context)
         val obj = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
         if (rect == null) obj.remove(fileName + "#crop")
         else obj.put(fileName + "#crop", rect.joinToString(",") { it.toString() })
-        f.writeText(obj.toString())
+        CaptureNotes.writeAtomic(f, obj)
     }
 
     fun loadCrop(context: Context, fileName: String): FloatArray? {
@@ -87,6 +113,7 @@ object OcrSelectionStore {
     }
 
     /** Fait pivoter le recadrage mémorisé après une rotation de l'image. */
+    @Synchronized
     fun rotateCrop(context: Context, fileName: String, degrees: Int) {
         val c = loadCrop(context, fileName) ?: return
         val rotated = rotateRect(c, degrees) ?: return
@@ -110,29 +137,36 @@ object OcrSelectionStore {
         return runCatching { JSONObject(f.readText()).optInt(fileName + "#rot", 0) }.getOrDefault(0)
     }
 
+    @Synchronized
     fun saveRotation(context: Context, fileName: String, degrees: Int) {
         val f = store(context)
         val obj = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
         obj.put(fileName + "#rot", ((degrees % 360) + 360) % 360)
-        f.writeText(obj.toString())
+        CaptureNotes.writeAtomic(f, obj)
     }
 
+    @Synchronized
     fun save(context: Context, fileName: String, texts: List<String>) {
         val f = store(context)
         val obj = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
         if (texts.isEmpty()) obj.remove(fileName) else obj.put(fileName, org.json.JSONArray(texts))
-        f.writeText(obj.toString())
+        CaptureNotes.writeAtomic(f, obj)
         SuggestIndex.setCaptureText(context, fileName, allTexts(context)[fileName])
     }
 
-    /** Supprime toutes les entrées associées à un fichier (sélection, texte, rotation, recadrage) + l'index. */
+    /**
+     * Supprime toutes les entrées associées à un fichier (sélection, texte, rotation, recadrage,
+     * note) + l'index. [SUFFIXES] est la liste **unique** des clés par capture : toute nouvelle
+     * clé doit y être ajoutée (et dans [renameKeys]), sinon elle survivrait à la suppression.
+     */
+    @Synchronized
     fun remove(context: Context, fileName: String) {
         val f = store(context)
         if (f.exists()) {
             runCatching {
                 val obj = JSONObject(f.readText())
-                for (suffix in listOf("", "#text", "#rot", "#crop")) obj.remove(fileName + suffix)
-                f.writeText(obj.toString())
+                for (suffix in SUFFIXES) obj.remove(fileName + suffix)
+                CaptureNotes.writeAtomic(f, obj)
             }
         }
         SuggestIndex.removeCapture(context, fileName)
@@ -161,7 +195,13 @@ object OcrSelectionStore {
      */
     internal fun textsOf(obj: JSONObject): Map<String, String> {
         val names = LinkedHashSet<String>()
-        for (k in obj.keys()) names.add(k.removeSuffix("#text").removeSuffix("#rot"))
+        // On retire TOUS les suffixes connus : une note (#note) ne doit jamais fabriquer une
+        // entrée OCR, et une capture sans texte reste absente de la carte.
+        for (k in obj.keys()) {
+            var n = k
+            for (suffix in SUFFIXES) if (suffix.isNotEmpty() && n.endsWith(suffix)) { n = n.removeSuffix(suffix); break }
+            names.add(n)
+        }
         val out = LinkedHashMap<String, String>(names.size)
         for (n in names) {
             val texte = obj.optString(n + "#text", null)?.takeIf { it.isNotBlank() }
@@ -172,19 +212,20 @@ object OcrSelectionStore {
         return out
     }
 
+    @Synchronized
     fun renameKeys(context: Context, oldName: String, newName: String) {
         val f = store(context)
         if (!f.exists()) return
         runCatching {
             val obj = JSONObject(f.readText())
-            for (suffix in listOf("", "#text", "#rot", "#crop")) {
+            for (suffix in SUFFIXES) {
                 val oldKey = oldName + suffix
                 if (obj.has(oldKey)) {
                     obj.put(newName + suffix, obj.get(oldKey))
                     obj.remove(oldKey)
                 }
             }
-            f.writeText(obj.toString())
+            CaptureNotes.writeAtomic(f, obj)
             SuggestIndex.renameCapture(context, oldName, newName)
         }
     }
