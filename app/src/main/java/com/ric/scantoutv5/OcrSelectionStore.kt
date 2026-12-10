@@ -75,23 +75,27 @@ object OcrSelectionStore {
         val f = store(context)
         if (!f.exists()) return null
         val raw = runCatching { JSONObject(f.readText()).optString(fileName + "#crop", "") }.getOrDefault("")
-        if (raw.isBlank()) return null
-        val parts = raw.split(",").mapNotNull { it.toFloatOrNull() }
-        return if (parts.size == 4) parts.toFloatArray() else null
+        return rectOf(raw, 4)
     }
 
     fun loadAllCrops(context: Context): Map<String, FloatArray> {
         val f = store(context)
         if (!f.exists()) return emptyMap()
-        return runCatching {
-            val obj = JSONObject(f.readText())
-            obj.keys().asSequence().filter { it.endsWith("#crop") }
-                .mapNotNull { k ->
-                    k.removeSuffix("#crop") to (obj.optString(k).split(",").mapNotNull { it.toFloatOrNull() })
-                }
-                .filter { it.second.size == 4 }
-                .associate { it.first to it.second.toFloatArray() }
-        }.getOrDefault(emptyMap())
+        return runCatching { cropsOf(JSONObject(f.readText())) }.getOrDefault(emptyMap())
+    }
+
+    /** Carte des recadrages `#crop` d'un `ocr_selection.json` **déjà parsé** (pur). */
+    internal fun cropsOf(obj: JSONObject): Map<String, FloatArray> =
+        obj.keys().asSequence().filter { it.endsWith("#crop") }
+            .mapNotNull { k -> k.removeSuffix("#crop") to rectOf(obj.optString(k), 4) }
+            .filter { it.second != null }
+            .associate { it.first to it.second!! }
+
+    /** `"1,2,3"` → [FloatArray] de [size] valeurs, null si absent ou de taille différente. */
+    private fun rectOf(raw: String?, size: Int): FloatArray? {
+        if (raw.isNullOrBlank()) return null
+        val parts = raw.split(",").mapNotNull { it.toFloatOrNull() }
+        return if (parts.size == size) parts.toFloatArray() else null
     }
 
     /**
@@ -112,22 +116,74 @@ object OcrSelectionStore {
         val f = store(context)
         if (!f.exists()) return null
         val raw = runCatching { JSONObject(f.readText()).optString(fileName + "#quad", "") }.getOrDefault("")
-        if (raw.isBlank()) return null
-        val parts = raw.split(",").mapNotNull { it.toFloatOrNull() }
-        return if (parts.size == 8) parts.toFloatArray() else null
+        return rectOf(raw, 8)
     }
 
     fun loadAllQuads(context: Context): Map<String, FloatArray> {
         val f = store(context)
         if (!f.exists()) return emptyMap()
+        return runCatching { quadsOf(JSONObject(f.readText())) }.getOrDefault(emptyMap())
+    }
+
+    /** Carte des quads `#quad` d'un `ocr_selection.json` **déjà parsé** (pur). */
+    internal fun quadsOf(obj: JSONObject): Map<String, FloatArray> =
+        obj.keys().asSequence().filter { it.endsWith("#quad") }
+            .mapNotNull { k -> k.removeSuffix("#quad") to rectOf(obj.optString(k), 8) }
+            .filter { it.second != null }
+            .associate { it.first to it.second!! }
+
+    // ---- Recadrage EFFECTIF (NDF 7b) : `#crop` explicite, sinon quad `#quad` mémorisé ---------
+
+    private const val EPS_CROP = 0.001f
+
+    /**
+     * Recadrage **effectif** d'une capture, appliqué à tous les rendus (affichage, partage image,
+     * PDF, futur export HTML) : le recadrage manuel `#crop` fait foi ; à défaut, le rectangle
+     * englobant du quad `#quad` mémorisé par la détection (NDF 7a) est appliqué.
+     *
+     * null = rendu inchangé (plein cadre) : aucun crop, aucun quad exploitable, quad dégénéré ou
+     * quad couvrant déjà toute la photo.
+     *
+     * Non destructif : ce rectangle est un paramètre de rendu, jamais cuit dans le JPEG source ;
+     * supprimer `#crop` (le manuel) restitue le cadrage automatique du quad, et supprimer les
+     * deux restitue la photo entière.
+     */
+    internal fun effectiveCrop(crop: FloatArray?, quad: FloatArray?): FloatArray? {
+        if (crop != null && crop.size == 4) return crop
+        val b = QuadMapping.boundsOf(quad) ?: return null
+        if (b[2] - b[0] < EPS_CROP || b[3] - b[1] < EPS_CROP) return null
+        if (b[0] <= EPS_CROP && b[1] <= EPS_CROP && b[2] >= 1f - EPS_CROP && b[3] >= 1f - EPS_CROP) return null
+        return b
+    }
+
+    /** Pur : cartes `#crop` + `#quad` → carte de recadrage effectif (le manuel gagne toujours). */
+    internal fun effectiveCrops(crops: Map<String, FloatArray>, quads: Map<String, FloatArray>): Map<String, FloatArray> {
+        if (quads.isEmpty()) return crops
+        val out = LinkedHashMap<String, FloatArray>(crops)
+        for ((name, quad) in quads) {
+            if (out.containsKey(name)) continue
+            effectiveCrop(null, quad)?.let { out[name] = it }
+        }
+        return out
+    }
+
+    /** Recadrage effectif d'une capture — une seule lecture du store. */
+    fun loadEffectiveCrop(context: Context, fileName: String): FloatArray? {
+        val f = store(context)
+        if (!f.exists()) return null
         return runCatching {
             val obj = JSONObject(f.readText())
-            obj.keys().asSequence().filter { it.endsWith("#quad") }
-                .mapNotNull { k ->
-                    k.removeSuffix("#quad") to (obj.optString(k).split(",").mapNotNull { it.toFloatOrNull() })
-                }
-                .filter { it.second.size == 8 }
-                .associate { it.first to it.second.toFloatArray() }
+            effectiveCrop(rectOf(obj.optString(fileName + "#crop", ""), 4), rectOf(obj.optString(fileName + "#quad", ""), 8))
+        }.getOrNull()
+    }
+
+    /** Recadrages effectifs de toutes les captures — une seule lecture du store. */
+    fun loadAllEffectiveCrops(context: Context): Map<String, FloatArray> {
+        val f = store(context)
+        if (!f.exists()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(f.readText())
+            effectiveCrops(cropsOf(obj), quadsOf(obj))
         }.getOrDefault(emptyMap())
     }
 
