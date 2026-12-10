@@ -42,7 +42,7 @@ object AutoRename {
 
     /** Renomme si pertinent. Retourne le nouveau fichier, ou null si inchangé/ignoré. */
     fun maybeRename(context: Context, file: File): File? {
-        val dir = file.parentFile ?: return null
+        if (file.parentFile == null) return null
         val group = GroupsStore.groupsOf(context, file.name).firstOrNull() ?: return null
         val slugG = slug(group.name).ifBlank { return null }
         val cur = file.nameWithoutExtension
@@ -50,13 +50,9 @@ object AutoRename {
         val sn = snOf(OcrSelectionStore.loadText(context, file.name))
         val base = if (sn != null) "${slugG}_${sn}_${stamp(file)}" else "${slugG}_${stamp(file)}"
         if (cur == base) return null
-        var target = File(dir, "$base.jpg")
-        var i = 2
-        while (target.exists()) { target = File(dir, "${base}_$i.jpg"); i++ }
-        if (!file.renameTo(target)) return null
-        GroupsStore.renamePageEverywhere(context, file.name, target.name)
-        OcrSelectionStore.renameKeys(context, file.name, target.name)
-        SuggestIndex.renameCapture(context, file.name, target.name)
-        return target
+        // Renommage + propagation des stores : point unique CaptureRename (fichier, dérivé
+        // scans_opt, groups.json, tickets.json, ocr_selection.json, index de suggestions).
+        // Politique inchangée : seulement les noms automatiques, jamais un nom choisi à la main.
+        return CaptureRename.rename(context, file, base)
     }
 }
