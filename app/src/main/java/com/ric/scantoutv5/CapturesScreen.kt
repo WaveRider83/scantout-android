@@ -513,7 +513,24 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
 @Composable
 private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDismiss: () -> Unit, onRenamed: (File) -> Unit, refreshSuggestions: (() -> List<Suggestion>)? = null) {
     val context = LocalContext.current
-    var name by remember(file.absolutePath) { mutableStateOf(file.nameWithoutExtension) }
+    // Nom NDF proposé (AAAA-MM-JJ_LIEU) : UNIQUEMENT pour une capture détectée NDF, et seulement
+    // pré-rempli — jamais imposé. La date de la capture sert de repli quand l'OCR n'en porte pas.
+    val texteOcr = remember(file.absolutePath) { ocrTextOf(context, file) }
+    val proposition = remember(file.absolutePath, texteOcr) {
+        if (texteOcr != null && com.ric.scantoutv5.receipt.texteEstNdf(texteOcr)) {
+            val datePhoto = runCatching {
+                java.time.Instant.ofEpochMilli(CapturesStore.photoTime(file))
+                    .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            }.getOrNull()
+            com.ric.scantoutv5.receipt.NdfName.proposer(texteOcr, datePhoto)
+        } else null
+    }
+    var name by remember(file.absolutePath) {
+        mutableStateOf(
+            if (proposition != null && !com.ric.scantoutv5.receipt.NdfName.estNomNdf(file.name)) proposition
+            else file.nameWithoutExtension
+        )
+    }
     var dynSuggestions by remember(file.absolutePath) { mutableStateOf(suggestions) }
     LaunchedEffect(file.absolutePath) {
         if (ocrTextOf(context, file).isNullOrBlank()) {
@@ -529,22 +546,32 @@ private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDis
             Column {
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
-                                    SuggestionChips(dynSuggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth(), rememberKey = "rename")
+                if (proposition != null) {
+                    Text(
+                        if (name == proposition) "Nom NDF proposé (modifiable)"
+                        else "Format NDF : AAAA-MM-JJ_LIEU — proposition « $proposition »",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                SuggestionChips(dynSuggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth(), rememberKey = "rename")
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                val safe = sanitizeFileName(name)
-                val dir = file.parentFile
-                var target = File(dir, "$safe.jpg")
-                var i = 1
-                while (target.exists() && target.absolutePath != file.absolutePath) {
-                    target = File(dir, "${safe}_$i.jpg"); i++
-                }
-                if (file.renameTo(target)) {
-                    OcrSelectionStore.renameKeys(context, file.name, target.name)
+                if (CaptureRename.baseSure(name) == file.nameWithoutExtension) {
                     onDismiss()
+                    return@TextButton
+                }
+                // Point unique : fichier + dérivé scans_opt + groups.json/tickets.json +
+                // ocr_selection.json + index de suggestions.
+                val target = CaptureRename.rename(context, file, name)
+                onDismiss()
+                if (target != null) {
                     onRenamed(target)
+                } else {
+                    AppToast.post("Renommage impossible : nom vide ou fichier verrouillé")
                 }
             }) { Text("Renommer") }
         },
@@ -1796,7 +1823,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             refreshGroups()
             ocrGen++
         }, onRenamed = { newFile ->
-            GroupsStore.renamePageEverywhere(context, current.name, newFile.name)
+            // Le renommage et sa propagation (groups.json, tickets.json, ocr_selection.json, index)
+            // sont faits par CaptureRename ; ici on ne rafraîchit que l'écran.
             selected = newFile
             captures = CapturesStore.list(context)
             ocrGen++

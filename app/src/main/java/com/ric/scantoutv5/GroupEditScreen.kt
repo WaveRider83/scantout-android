@@ -49,6 +49,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import com.ric.scantoutv5.wo.WoClients
+import com.ric.scantoutv5.receipt.NdfName
+import com.ric.scantoutv5.receipt.texteEstNdf
 
 private val snToken = Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,18}[A-Za-z0-9]")
 
@@ -77,7 +79,7 @@ fun GroupEditScreen(
     openCapture?.let { cap ->
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             CaptureDetail(file = cap, onBack = { openCapture = null; reload++ }, onRenamed = { nf ->
-                GroupsStore.renamePageEverywhere(context, cap.name, nf.name)
+                // Renommage + propagation déjà faites par CaptureRename (point unique).
                 openCapture = nf
                 reload++
             })
@@ -170,6 +172,14 @@ fun GroupEditScreen(
         val groupEstNdf = remember(ocrTexts, reload) {
             group.pages.any { n ->
                 TicketsStore.has(context, n) || com.ric.scantoutv5.receipt.texteEstNdf(ocrTexts[n])
+            }
+        }
+        // Contrôle POST-HOC, lecture seule : captures détectées NDF dont le nom ne suit pas
+        // AAAA-MM-JJ_LIEU. Aucun renommage automatique — le badge ne fait que signaler.
+        val nbNomsHorsFormat = remember(captures, ocrTexts) {
+            captures.count { f ->
+                val t = ocrTexts[f.name]
+                t != null && texteEstNdf(t) && !NdfName.estNomNdf(f.name)
             }
         }
         Column(Modifier.fillMaxSize().imePadding()) {
@@ -439,6 +449,15 @@ fun GroupEditScreen(
                     }
                 }
                 if (batchRunning) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (nbNomsHorsFormat > 0 && !batchRunning) {
+                    // Contrôle lecture seule : on liste, on ne renomme pas.
+                    Text(
+                        "$nbNomsHorsFormat capture(s) NDF au nom hors format AAAA-MM-JJ_LIEU",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    )
+                }
                 if (neverAnalyzed > 0 && !bannerDismissed && !batchRunning) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
@@ -487,6 +506,13 @@ fun GroupEditScreen(
                                 maxLines = 1,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (text != null && texteEstNdf(text) && !NdfName.estNomNdf(f.name)) {
+                                Text(
+                                    "Nom hors format NDF (AAAA-MM-JJ_LIEU)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
                             if (sn.isNotBlank()) {
                                 Text(
                                     "SN : $sn",

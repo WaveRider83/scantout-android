@@ -62,6 +62,21 @@ object ReceiptParser {
     fun parse(text: String): ReceiptRecord = parseInterne(text)
 
     /**
+     * Lieu de la **bande d'en-tête**, restreint à [LieuxTable] (même fenêtre et même scoring que
+     * [parse]) : nom normalisé quand la table en fournit un (« CHU Nîmes »), sinon le mot-clé de
+     * la table (« ESSO ») — jamais la ligne OCR brute, trop longue et variable pour un nom de
+     * fichier. `null` si aucun mot-clé connu n'apparaît dans l'en-tête.
+     *
+     * Utilisé par le nommage NDF (`NdfName`) ; ne modifie rien et ne relit pas le reste du ticket
+     * (ni montants ni TVA).
+     */
+    fun lieuEntete(text: String): String? {
+        val lignes = text.split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }
+        val cand = trouverLieu(lignes) ?: return null
+        return cand.lieu.nom ?: cand.lieu.motCle
+    }
+
+    /**
      * Parse un ticket **filtré sur une période** : `mois` hors [periode] (ou date absente) ⇒ `null`.
      * C'est un filtre dur — jamais de correction de date pour rentrer dans la période.
      */
