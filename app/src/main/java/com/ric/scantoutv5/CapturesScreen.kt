@@ -1161,7 +1161,7 @@ private fun CropBadge(modifier: Modifier = Modifier, sizeDp: Int = 16, tint: Col
 
 /** Badge discret « fiche NDF » : proposition (à confirmer, teinte tertiaire) ou fiche confirmée. */
 @Composable
-private fun NdfBadge(badge: BadgeNdf, modifier: Modifier = Modifier, sizeDp: Int = 16) {
+internal fun NdfBadge(badge: BadgeNdf, modifier: Modifier = Modifier, sizeDp: Int = 16) {
     val propose = badge == BadgeNdf.PROPOSITION
     Icon(
         Icons.Default.Description,

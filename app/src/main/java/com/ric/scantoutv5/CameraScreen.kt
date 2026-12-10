@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import java.util.concurrent.TimeUnit
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.lazy.LazyColumn
@@ -120,6 +121,7 @@ private const val FLAT_RELEASE_DEG = 3.5f
 private const val AF_SHARP_SKIP = 100f
 
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}, onOpenNdf: () -> Unit = {}) {
     val context = LocalContext.current
     var hasCameraPermission by remember {
@@ -169,6 +171,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val manualFocusAt = remember { mutableLongStateOf(0L) }
 
     var flashStep by remember { mutableStateOf(Settings.flashStep(context)) } // 0=off 1=on 2=auto 3=torche
+    // Mode NDF post-capture : bouton DISTINCT du déclencheur et du cycle flash (jamais %4).
+    // Persiste la dernière position UTILISATEUR (aucune détection n'écrit ce réglage).
+    var ndfMode by remember { mutableStateOf(Settings.ndfToggle(context)) }
     var menuOpen by remember { mutableStateOf(false) }
     var activeGroupId by remember { mutableStateOf(GroupsStore.activeGroupId(context)) }
     var groups by remember { mutableStateOf(GroupsStore.list(context)) }
@@ -485,7 +490,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // Chemin NDF POST-CAPTURE (jamais de détection live) : l'OCR de la détection est forcé ici,
         // il ne dépend JAMAIS de « analyse auto » (désactivée par défaut). Quand l'analyse auto est
         // active, son OCR sert de texte et n'est pas relancé.
-        autoScope.launch {
+        // Politique lue depuis le toggle UTILISATEUR (off/on/auto) figé dans les préférences à la
+        // dernière action de l'utilisateur — jamais déduite de l'image. La rafale et le 2e déclencheur
+        // repassent tous par ici : une capture = une politique, quel que soit le chemin de prise de vue.
+        val politiqueNdf = NdfToggle.politique(Settings.ndfToggle(context))
+        if (politiqueNdf != PolitiqueNdf.AUCUNE) autoScope.launch {
             val t0 = System.currentTimeMillis()
             BackgroundWork.begin("ndf")
             try {
@@ -501,9 +510,19 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             }
                         }
                     }
-                    NdfAuto.detecter(context, out)
+                    when (politiqueNdf) {
+                        PolitiqueNdf.CLASSIFIEUR -> NdfAuto.detecter(context, out)
+                        PolitiqueNdf.FORCEE -> NdfAuto.forcer(context, out)
+                        PolitiqueNdf.AUCUNE -> {}
+                    }
                 } else {
-                    NdfAuto.analyserCapture(context, out) // OCR forcé + détection + fiche proposée
+                    when (politiqueNdf) {
+                        // OCR forcé + détection (classifieur) + fiche proposée
+                        PolitiqueNdf.CLASSIFIEUR -> NdfAuto.analyserCapture(context, out)
+                        // NDF ON : OCR forcé + fiche proposée pour CHAQUE capture (pas de gate)
+                        PolitiqueNdf.FORCEE -> NdfAuto.forcer(context, out)
+                        PolitiqueNdf.AUCUNE -> {}
+                    }
                 }
             } catch (e: Exception) {
                 android.util.Log.w("ScantoutCam", "détection NDF échouée pour ${out.name}", e)
@@ -1315,10 +1334,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
         // Détection doc : indication discrète quand un mode est actif, préfixée par le moteur
         // (OCV = contour papier OpenCV, ML Kit = union des boîtes de texte).
-        if (docMode != Settings.DOC_DETECT_OFF) {
+        // L'icône ticket NDF est accrochée à ce même état : elle n'existe que si le mode NDF est
+        // actif et suit le cadre OCV (verte quand le cadre est VERROUILLÉ et non approximé).
+        if (docMode != Settings.DOC_DETECT_OFF || ndfMode != NdfToggle.OFF) {
             val docTag = if (docMode == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"
             val docFrameNow = docFrameState.value
             val docLocked = docFrameNow?.lockState == DocLockState.LOCKED
+            val docCible = docLocked && docFrameNow?.approx == false
             val (docLabel, docFg, docBg) = when {
                 // Trait ancré : état prioritaire (le cadre est aimanté sur ce trait).
                 lineAnchored -> Triple(
@@ -1340,11 +1362,23 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .padding(horizontal = 10.dp, vertical = 3.dp)
             ) {
                 // Cible verrouillée : petit cadenas « bac à sable » dessiné en Canvas (aucun drawable).
-                if (docLocked) {
-                    LockGlyph(color = docFg, modifier = Modifier.size(10.dp))
-                    Spacer(Modifier.size(4.dp))
+                if (docMode != Settings.DOC_DETECT_OFF) {
+                    if (docLocked) {
+                        LockGlyph(color = docFg, modifier = Modifier.size(10.dp))
+                        Spacer(Modifier.size(4.dp))
+                    }
+                    Text(text = docLabel, color = docFg, style = MaterialTheme.typography.labelSmall)
                 }
-                Text(text = docLabel, color = docFg, style = MaterialTheme.typography.labelSmall)
+                if (ndfMode != NdfToggle.OFF) {
+                    if (docMode != Settings.DOC_DETECT_OFF) Spacer(Modifier.size(6.dp))
+                    Icon(
+                        Icons.Default.Receipt,
+                        contentDescription = NdfToggle.libelle(ndfMode) +
+                            if (docCible) " — cadre OCV verrouillé" else " — en attente du cadre OCV",
+                        modifier = Modifier.size(12.dp),
+                        tint = if (docCible) Color(0xFF00E676) else Color(0x99FFFFFF)
+                    )
+                }
             }
         }
 
@@ -1510,6 +1544,37 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 tint = Color(0xFFFFEB3B)
             )
             }
+            // Toggle NDF 3 états : bouton DISTINCT — hors du cycle flash %4, jamais modificateur du
+            // déclencheur. Tap : OFF → ON → auto ; en état auto, le tap ramène à ON (accès direct au
+            // mode forcé). Appui long : OFF depuis n'importe quel état — sans cette échappatoire, le
+            // cycle littéral (OFF → ON → auto → ON) rendrait OFF définitivement inatteignable.
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .combinedClickable(
+                        onClick = {
+                            ndfMode = NdfToggle.suivant(ndfMode)
+                            Settings.setNdfToggle(context, ndfMode) // dernière position UTILISATEUR
+                            AppToast.post(NdfToggle.libelle(ndfMode))
+                        },
+                        onLongClick = {
+                            ndfMode = NdfToggle.appuiLong()
+                            Settings.setNdfToggle(context, ndfMode)
+                            AppToast.post(NdfToggle.libelle(ndfMode))
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Receipt,
+                    contentDescription = NdfToggle.description(ndfMode),
+                    tint = when (ndfMode) {
+                        NdfToggle.OFF -> Color(0x55FFFFFF)
+                        NdfToggle.ON -> Color(0xFF00E676)
+                        else -> Color(0xFF00E5FF)
+                    }
+                )
+            }
                 }
                     if (focusMode == "spot") {
                         val manualLock = manualFocusAt.longValue > 0L
@@ -1569,17 +1634,37 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
             }
             if (bmp != null) {
-                androidx.compose.foundation.Image(
-                    bitmap = bmp,
-                    contentDescription = "Dernière capture — ouvrir l'historique",
+                // Badge vignette : état NDF de la dernière capture (proposition / fiche confirmée).
+                val badgeNdfVignette = remember(file, NdfAuto.revision) {
+                    NdfAuto.badge(context, file.name)
+                }
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = 16.dp, bottom = 96.dp)
                         .size(64.dp)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                        .border(1.5.dp, Color(0xFF00E5FF), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                        .clickable { onOpenCaptures(file.name) }
-                )
+                ) {
+                    androidx.compose.foundation.Image(
+                        bitmap = bmp,
+                        contentDescription = "Dernière capture — ouvrir l'historique",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .border(1.5.dp, Color(0xFF00E5FF), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .clickable { onOpenCaptures(file.name) }
+                    )
+                    if (badgeNdfVignette != BadgeNdf.AUCUN) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(3.dp)
+                                .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                                .padding(2.dp)
+                        ) {
+                            NdfBadge(badgeNdfVignette, sizeDp = 12)
+                        }
+                    }
+                }
             }
         }
 
