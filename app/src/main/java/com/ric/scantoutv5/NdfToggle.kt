@@ -7,10 +7,10 @@ enum class PolitiqueNdf {
     /** Ne rien faire après la capture. */
     AUCUNE,
 
-    /** Proposer une fiche pour CHAQUE capture, sans passer par le classifieur. */
+    /** Créer une fiche pour CHAQUE capture, sans passer par le classifieur. */
     FORCEE,
 
-    /** Classifieur seulement : proposer une fiche quand le texte ressemble à un ticket (NDF 4). */
+    /** Classifieur seulement : créer une fiche quand le texte ressemble à un ticket (NDF 4). */
     CLASSIFIEUR,
 }
 
@@ -79,8 +79,8 @@ object NdfToggle {
     }
 
     fun description(mode: Int): String = when (normaliser(mode)) {
-        OFF -> "Notes de frais : OFF — aucune fiche proposée après capture (tap : ON)"
-        ON -> "Notes de frais : ON — chaque capture devient une fiche à confirmer (tap : auto, appui long : OFF)"
-        else -> "Notes de frais : auto — fiche proposée seulement si le classifieur reconnaît un ticket (tap : ON, appui long : OFF)"
+        OFF -> "Notes de frais : OFF — aucune fiche créée après capture (tap : ON)"
+        ON -> "Notes de frais : ON — chaque capture crée une fiche NDF (statut « en cours » ; tap : auto, appui long : OFF)"
+        else -> "Notes de frais : auto — fiche NDF créée automatiquement si le classifieur reconnaît un ticket (tap : ON, appui long : OFF)"
     }
 }

@@ -1,5 +1,6 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.receipt.StatutFiche
 import com.ric.scantoutv5.receipt.TicketChamp
 import com.ric.scantoutv5.receipt.TicketFiche
 import com.ric.scantoutv5.receipt.TicketsTva
@@ -273,5 +274,49 @@ class TicketsStoreTest {
             "les fiches doivent être purgées avec l'historique",
             TicketsStore.readFile(File(dir, TicketsStore.FILE_NAME)).isEmpty(),
         )
+    }
+
+    // ---- statut « en cours » → « dispo » (création automatique, décision Ric 10/12) ---------
+
+    @Test
+    fun statutEnCours_persiste_etDispoResteImplicite() {
+        val enCours = fiche().copy(statut = StatutFiche.EN_COURS)
+        TicketsStore.writeFile(file, mapOf("enCours.jpg" to enCours, "dispo.jpg" to fiche()))
+        val raw = JSONObject(file.readText()).getJSONObject("tickets")
+        assertEquals("EN_COURS", raw.getJSONObject("enCours.jpg").getString("statut"))
+        assertFalse("le statut par défaut n'est pas écrit", raw.getJSONObject("dispo.jpg").has("statut"))
+        val relu = TicketsStore.readFile(file)
+        assertEquals(StatutFiche.EN_COURS, relu["enCours.jpg"]!!.statut)
+        assertEquals(StatutFiche.DISPO, relu["dispo.jpg"]!!.statut)
+        assertEquals("le reste de la fiche survit au statut", enCours, relu["enCours.jpg"])
+    }
+
+    @Test
+    fun fichierSansStatut_ouStatutInconnu_reluCommeDispo() {
+        // Fichier écrit avant l'arrivée du statut, puis valeur inconnue (version future) : on ne
+        // transforme jamais une fiche lisible en brouillon.
+        file.writeText(
+            """{"version":1,"tickets":{"ancien.jpg":{"lieu":"Esso","ttc":12.5},"futur.jpg":{"statut":"ARCHIVE"}}}""".trimIndent()
+        )
+        val relu = TicketsStore.readFile(file)
+        assertEquals(StatutFiche.DISPO, relu["ancien.jpg"]!!.statut)
+        assertEquals(StatutFiche.DISPO, relu["futur.jpg"]!!.statut)
+    }
+
+    @Test
+    fun marquerDispo_passeUneFicheEnCoursADispo() {
+        TicketsStore.writeFile(file, mapOf("a.jpg" to fiche().copy(statut = StatutFiche.EN_COURS), "b.jpg" to fiche()))
+        assertTrue(TicketsStore.marquerDispo(file, "a.jpg"))
+        val relu = TicketsStore.readFile(file)
+        assertEquals(StatutFiche.DISPO, relu["a.jpg"]!!.statut)
+        assertEquals("les autres fiches ne bougent pas", StatutFiche.DISPO, relu["b.jpg"]!!.statut)
+        // Idempotent : re-marquer une fiche déjà dispo renvoie true sans rien casser.
+        assertTrue(TicketsStore.marquerDispo(file, "a.jpg"))
+    }
+
+    @Test
+    fun marquerDispo_sansFiche_nEcritRien() {
+        assertFalse(TicketsStore.marquerDispo(file, "inconnu.jpg"))
+        assertFalse("aucun fichier ne doit être créé pour un marquage sans fiche", file.exists())
     }
 }

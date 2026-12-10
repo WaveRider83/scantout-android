@@ -1,6 +1,7 @@
 package com.ric.scantoutv5
 
 import android.content.Context
+import com.ric.scantoutv5.receipt.StatutFiche
 import com.ric.scantoutv5.receipt.TicketChamp
 import com.ric.scantoutv5.receipt.TicketFiche
 import com.ric.scantoutv5.receipt.TicketsTva
@@ -58,6 +59,16 @@ object TicketsStore {
     fun remove(context: Context, captureName: String): Boolean = remove(file(context), captureName)
 
     /**
+     * Passe une fiche de [StatutFiche.EN_COURS] à [StatutFiche.DISPO] (« en cours » → « dispo »).
+     *
+     * Appelé quand l'utilisateur ferme l'écran fiche : c'est le contrôle humain, il ne conditionne
+     * plus la création de la fiche. Renvoie true si une fiche existait (et a été marquée).
+     */
+    @Synchronized
+    fun marquerDispo(context: Context, captureName: String): Boolean =
+        marquerDispo(file(context), captureName)
+
+    /**
      * Hook renommage : la clé suit le fichier. Si [newName] porte déjà une fiche, elle est
      * remplacée par celle du fichier renommé (le fichier renommé est le survivant — un nom de
      * capture est unique sur disque). Renvoie true si la clé existait.
@@ -105,6 +116,18 @@ object TicketsStore {
         return true
     }
 
+    /**
+     * Cœur de [marquerDispo] : renvoie false (aucune écriture) si la capture n'a pas de fiche ;
+     * ne réécrit pas le fichier si la fiche est déjà [StatutFiche.DISPO].
+     */
+    internal fun marquerDispo(f: File, captureName: String): Boolean {
+        val all = readFile(f)
+        val fiche = all[captureName] ?: return false
+        if (fiche.statut == StatutFiche.DISPO) return true
+        writeFile(f, all + (captureName to fiche.copy(statut = StatutFiche.DISPO)))
+        return true
+    }
+
     /** Lit `tickets.json` ; fichier absent = vide ; fichier illisible = vidé + copie .corrupt-*. */
     internal fun readFile(f: File): Map<String, TicketFiche> {
         if (!f.isFile) return emptyMap()
@@ -148,6 +171,9 @@ object TicketsStore {
     }
 
     internal fun jsonOf(f: TicketFiche): JSONObject = JSONObject().apply {
+        // Le statut n'est écrit que s'il s'écarte du défaut : un `tickets.json` sans « statut » se
+        // relit comme DISPO (fiches validées d'avant la détection automatique).
+        if (f.statut != StatutFiche.DISPO) put("statut", f.statut.name)
         f.date?.let { put("date", it.toString()) }
         f.heure?.let { put("heure", it.toString()) }
         f.lieu?.takeIf { it.isNotBlank() }?.let { put("lieu", it) }
@@ -213,6 +239,9 @@ object TicketsStore {
                 )
             }
         } ?: emptyList(),
+        // Statut absent (fichier d'avant la détection auto) ou inconnu : fiche validée. On ne
+        // dégrade jamais une fiche lisible en brouillon à cause d'une valeur qu'on ne comprend pas.
+        statut = if (o.optString("statut", "") == StatutFiche.EN_COURS.name) StatutFiche.EN_COURS else StatutFiche.DISPO,
     )
 
     /**

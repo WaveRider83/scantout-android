@@ -4,6 +4,20 @@ import java.time.LocalDate
 import java.time.LocalTime
 
 /**
+ * Statut d'une fiche NDF.
+ *
+ * - [EN_COURS] : fiche **créée automatiquement** par la détection post-capture (décision Ric
+ *   10/12) ; elle existe déjà (totaux, exports) mais n'a pas encore été relue par l'utilisateur.
+ * - [DISPO] : fiche relue/validée par l'utilisateur (ou créée à la main) — prête pour la note
+ *   de frais.
+ *
+ * Une fiche « en cours » devient « dispo » à la fermeture de l'écran fiche
+ * ([com.ric.scantoutv5.NdfAuto.marquerDispo]) : c'est le point de contrôle humain, il ne
+ * conditionne plus la création. Kotlin pur.
+ */
+enum class StatutFiche { EN_COURS, DISPO }
+
+/**
  * Fiche note de frais associée à UNE capture, clé = nom de fichier de la capture
  * (persistée par [com.ric.scantoutv5.TicketsStore]).
  *
@@ -20,6 +34,9 @@ import java.time.LocalTime
  * @param carte `true` = payé par carte, `false` = hors carte (espèces), `null` = non renseigné.
  * @param tvaParTaux toutes les lignes de TVA du ticket (5,5 / 10 / 20 cohabitent).
  * @param champs champs dynamiques saisis (nom facultatif, valeur libre).
+ * @param statut [StatutFiche.EN_COURS] pour une fiche détectée automatiquement, [StatutFiche.DISPO]
+ *   sinon. Défaut = `DISPO` : les fichiers écrits avant l'arrivée du statut (et toute fiche créée
+ *   à la main) sont relus comme des fiches validées, jamais comme des brouillons.
  */
 data class TicketFiche(
     val date: LocalDate? = null,
@@ -34,6 +51,7 @@ data class TicketFiche(
     val noteAnomalie: String? = null,
     val champs: List<TicketChamp> = emptyList(),
     val link: String? = null,
+    val statut: StatutFiche = StatutFiche.DISPO,
 )
 
 /** Une ligne de TVA d'une fiche. [montant] peut manquer (taux seul détecté). */
