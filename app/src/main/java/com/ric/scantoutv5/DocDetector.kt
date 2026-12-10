@@ -54,6 +54,33 @@ data class DocFrame(
      * la projection gyro (P1.3). 0 = inconnu / déjà dans le repère capteur.
      */
     val rotDeg: Int = 0,
+    /**
+     * Confiance de forme PAR COIN (P3), même ordre que [quad] : 0 = coin non observé (occulté,
+     * flou, inventé par approxPolyDP), 1 = arêtes adjacentes entièrement couvertes par un contour.
+     * Calculée par [DocGeometry.cornerSupport].
+     *
+     * Sémantique du défaut : tableau de ZÉROS = confiance INCONNUE (producteur qui ne la calcule
+     * pas : ML Kit, quads manuels non suivis) — le consommateur doit alors traiter les quatre coins
+     * comme également dignes de foi (poids neutre), pas comme des coins morts.
+     *
+     * Note : `FloatArray` ⇒ l'égalité structurelle de cette data class devient une égalité de
+     * RÉFÉRENCE dès que `conf` est fourni. Deux frames de contenu identique ne sont donc plus
+     * `==`, ce qui peut seulement autoriser une recomposition Compose de plus (jamais une de
+     * moins) ; aucun code ne décide sur l'égalité de [DocFrame].
+     */
+    val conf: FloatArray = FloatArray(4),
+)
+
+/**
+ * Candidat quad de la détection : géométrie, score de forme et confiance par coin.
+ * Le type (au lieu du `Pair<List<Pt>, Double>` historique) existe pour transporter [conf] du
+ * contour jusqu'au quad publié sans avoir à recalculer le support une seconde fois.
+ */
+class QuadCand(
+    val pts: List<Pt>,
+    val score: Double,
+    /** Confiance par coin ∈ [0,1], null si non calculée. */
+    val conf: FloatArray? = null
 )
 
 /** Machine d'état du verrou de cible : recherche libre, puis cadre, puis cible tenue. */
@@ -137,6 +164,8 @@ class DocAnalyzer(
     private var acquireSteps = 0
     /** Candidats de la dernière frame, en repère capteur ET en repère écran (hit-test du tap). */
     private var lastCands: List<Pair<List<Pt>, List<Pt>>> = emptyList()
+    /** Confiance par coin du dernier quad publié par [stabilize] (null = inconnue). */
+    private var lastConf: FloatArray? = null
     /** Quad approximé de la dernière frame (contour ouvert), null quand un quad fermé est trouvé. */
     private var approxQuad: List<Pt>? = null
     /** Compteur de frames pour le throttle du calcul de netteté. */
@@ -313,7 +342,7 @@ class DocAnalyzer(
             val candidates = if (tracked == null) {
                 findQuadCandidates(src).also { cands ->
                     // Mêmes candidats dans le repère écran, pour le hit-test du tap.
-                    lastCands = cands.map { it.first to DocGeometry.rotateToUpright(it.first, rotationDeg, srcW, srcH).first }
+                    lastCands = cands.map { it.pts to DocGeometry.rotateToUpright(it.pts, rotationDeg, srcW, srcH).first }
                 }
             } else emptyList()
             // Re-ancrage périodique du trait sur une détection fraîche (anti-dérive du suivi LK).
@@ -423,10 +452,10 @@ class DocAnalyzer(
             // Trait ancré : la recherche se resserre sur une bande autour du trait, élargie
             // progressivement (paliers BAND_RATIOS) jusqu'à couvrir toute l'image si rien n'y est
             // trouvé. Sans trait ancré : comportement d'origine inchangé.
-            val searchCands: List<Pair<List<Pt>, Double>> = if (lineAnchors.isEmpty()) candidates else {
+            val searchCands: List<QuadCand> = if (lineAnchors.isEmpty()) candidates else {
                 val bandW = if (bandStep < BAND_RATIOS.size) BAND_RATIOS[bandStep] * diag else Float.MAX_VALUE
                 val inside = candidates.filter { c ->
-                    c.first.any { pt -> lineAnchors.any { a -> DocGeometry.distanceToLine(pt, a.a, a.b) <= bandW } }
+                    c.pts.any { pt -> lineAnchors.any { a -> DocGeometry.distanceToLine(pt, a.a, a.b) <= bandW } }
                 }
                 bandStep = when {
                     inside.isEmpty() && bandStep < BAND_RATIOS.size -> bandStep + 1
@@ -439,13 +468,17 @@ class DocAnalyzer(
             // VERROUILLÉ : un candidat n'est accepté que s'il reste près du quad suivi (< 0.35 diag) ;
             // les autres sont ignorés (la cible ne saute plus sur un autre document).
             val pool = if (lockState == DocLockState.LOCKED && ref != null) {
-                searchCands.filter { meanVertexDist(ref, alignCyclic(ref, it.first)) < diag * LOCK_RADIUS_RATIO }
+                searchCands.filter { meanVertexDist(ref, alignCyclic(ref, it.pts)) < diag * LOCK_RADIUS_RATIO }
             } else searchCands
             val lineCenter = if (lineAnchors.isEmpty()) null else Pt(
                 (lineAnchors.sumOf { (it.a.x + it.b.x).toDouble() } / (2.0 * lineAnchors.size)).toFloat(),
                 (lineAnchors.sumOf { (it.a.y + it.b.y).toDouble() } / (2.0 * lineAnchors.size)).toFloat()
             )
-            val closedRaw = tracked ?: stabilize(pool, rotationDeg, now, srcW, srcH, lineCenter)
+            val stabil = if (tracked != null) null else stabilize(pool, rotationDeg, now, srcW, srcH, lineCenter)
+            val closedRaw = tracked ?: stabil?.pts
+            // Confiance par coin de la MESURE courante : null quand le quad vient du suivi LK
+            // (aucun contour à interroger) — le tracker la traite alors comme inconnue.
+            val closedConf = if (tracked != null) null else stabil?.conf
             // Trait ancré ET quasi horizontal/vertical : il sert d'axe au cadre — arête la plus
             // proche rendue parallèle au trait puis posée dessus (rotation + translation, forme
             // préservée). Trait diagonal : simple repère visuel, aucun redressement.
@@ -481,9 +514,18 @@ class DocAnalyzer(
                 // Netteté : inutile sur un quad approximé (pas d'haptique ni d'AF).
                 val sharp = if (useApprox) Float.NaN else measureSharpness(src)
                 val lockAge = if (lockState == DocLockState.LOCKED) now - lockedAt else 0L
+                // Confiance par coin (P3) : les candidats détectés la portent déjà ; un quad
+                // APPROXIMÉ (contour ouvert, arêtes en partie inventées) n'en mérite aucune ; le
+                // suivi LK n'a pas de contour à interroger ⇒ inconnu (zéros = neutre).
+                val conf = when {
+                    useApprox -> APPROX_CONF
+                    closedConf != null -> closedConf
+                    else -> null
+                }
                 frame = DocFrame(
                     upright, dims.first, dims.second, tilt, DocGeometry.isAligned(tilt), sharp,
-                    lockState, lockAge, useApprox, rotDeg = rotationDeg
+                    lockState, lockAge, useApprox, rotDeg = rotationDeg,
+                    conf = conf ?: FloatArray(4)
                 )
                 lastValidAt = now
                 lastEmitted = frame
@@ -591,8 +633,8 @@ class DocAnalyzer(
         minAreaRatio: Double = MIN_AREA_RATIO,
         angleDevDeg: Float = MAX_ANGLE_DEV_DEG,
         minRect: Float = MIN_RECTANGULARITY
-    ): List<Pair<List<Pt>, Double>> {
-        val out = ArrayList<Pair<List<Pt>, Double>>()
+    ): List<QuadCand> {
+        val out = ArrayList<QuadCand>()
         val contours = ArrayList<MatOfPoint>()
         Imgproc.findContours(bin, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
         val minArea = src.cols().toDouble() * src.rows() * minAreaRatio
@@ -606,7 +648,7 @@ class DocAnalyzer(
                     val rectArea = rotRect.size.width * rotRect.size.height
                     if (rectArea <= 0.0) continue
                     val perimeter = Imgproc.arcLength(curve, true)
-                    var kept: Pair<List<Pt>, Double>? = null
+                    var kept: QuadCand? = null
                     val contourPts = curve.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
                 val diag = kotlin.math.hypot(src.cols().toDouble(), src.rows().toDouble()).toFloat()
                 val maxSupportDist = SUPPORT_DIST_RATIO * diag
@@ -621,7 +663,7 @@ class DocAnalyzer(
                             val rectangularity = (DocGeometry.polygonArea(pts) / rectArea.toFloat()).coerceIn(0f, 1f)
                             if (rectangularity < minRect) continue
                             if (DocGeometry.contourSupport(contourPts, pts, maxSupportDist) < SUPPORT_MIN_RATIO) continue
-                            kept = pts to (area * rectangularity)
+                            kept = QuadCand(pts, area * rectangularity, DocGeometry.cornerSupport(contourPts, pts, maxSupportDist))
                             break
                         } finally {
                             approx.release()
@@ -657,7 +699,7 @@ class DocAnalyzer(
                                 val rectangularity = (DocGeometry.polygonArea(quadPts) / rect.toFloat()).coerceIn(0f, 1f)
                                 if (rectangularity < TOLERANT_MIN_RECTANGULARITY) continue
                                 if (DocGeometry.contourSupport(contourPts, quadPts, maxSupportDist) < SUPPORT_MIN_RATIO) continue
-                                kept = quadPts to (area * rectangularity * TOLERANT_SCORE_PENALTY)
+                                kept = QuadCand(quadPts, area * rectangularity * TOLERANT_SCORE_PENALTY, DocGeometry.cornerSupport(contourPts, quadPts, maxSupportDist))
                                 break
                             } finally {
                                 approx.release()
@@ -681,41 +723,56 @@ class DocAnalyzer(
      * trait ancré) puis le rayon s'élargit progressivement si rien n'y est trouvé (voir [pickInitial]).
      */
     private fun stabilize(
-        cands: List<Pair<List<Pt>, Double>>, rot: Int, now: Long, w: Int, h: Int, center: Pt? = null
-    ): List<Pt>? {
+        cands: List<QuadCand>, rot: Int, now: Long, w: Int, h: Int, center: Pt? = null
+    ): QuadCand? {
         if (cands.isEmpty()) return null
         val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
         val prev = lastQuad
         if (prev == null || lastQuadRot != rot || now - lastQuadAt > 1500L) {
             val pick = pickInitial(cands, w, h, center) ?: return null
-            lastQuad = pick; lastQuadRot = rot; lastQuadAt = now
+            lastQuad = pick.pts; lastQuadRot = rot; lastQuadAt = now
+            lastConf = pick.conf?.copyOf()
             return pick
         }
 
         var best: List<Pt>? = null
+        var bestCand: QuadCand? = null
         var bestDist = Float.MAX_VALUE
-        for ((pts, _) in cands) {
-            val aligned = alignCyclic(prev, pts)
+        for (c in cands) {
+            val aligned = alignCyclic(prev, c.pts)
             val d = meanVertexDist(prev, aligned)
-            if (d < bestDist) { bestDist = d; best = aligned }
+            if (d < bestDist) { bestDist = d; best = aligned; bestCand = c }
         }
         if (best == null || bestDist > diag * 0.35f) {
             // plus rien de proche de l'ancienne cible : on accepte le meilleur score de forme, sans lissage
-            val pick = cands.maxByOrNull { it.second }!!.first
-            lastQuad = pick; lastQuadAt = now
+            val pick = cands.maxByOrNull { it.score }!!
+            lastQuad = pick.pts; lastQuadAt = now
+            lastConf = pick.conf?.copyOf()
             return pick
         }
         // Zone morte : le quad détecté doit bouger franchement pour être suivi —
         // absorbe le bruit de contour (±4 px image) → l'overlay ne saute plus.
         if (bestDist < 4f) {
             lastQuadAt = now
-            return prev
+            // Géométrie inchangée ⇒ la confiance est celle de la mesure précédente.
+            return QuadCand(prev, bestCand?.score ?: 0.0, lastConf ?: bestCand?.conf?.copyOf())
         }
         val smoothed = prev.zip(best) { a, b ->
             Pt(a.x * 0.5f + b.x * 0.5f, a.y * 0.5f + b.y * 0.5f)
         }
+        // Confiance du quad lissé = moyenne mesure courante / précédente (le lissage mêlée deux
+        // observations, la confiance doit en faire autant).
+        val conf = blendConf(lastConf, bestCand?.conf)
         lastQuad = smoothed; lastQuadAt = now
-        return smoothed
+        lastConf = conf?.copyOf()
+        return QuadCand(smoothed, bestCand?.score ?: 0.0, conf)
+    }
+
+    /** Moyenne de deux confiances par coin ; null si les deux sont inconnues. */
+    private fun blendConf(a: FloatArray?, b: FloatArray?): FloatArray? {
+        if (a == null) return b?.copyOf()
+        if (b == null) return a.copyOf()
+        return FloatArray(4) { i -> 0.5f * (a[i] + b[i]) }
     }
 
     /**
@@ -724,24 +781,24 @@ class DocAnalyzer(
      * rayon s'élargit d'un palier par frame (recherche centrée → balayage). Au-delà du dernier
      * palier, tous les candidats sont acceptés (comportement d'origine : meilleur score de forme).
      */
-    private fun pickInitial(cands: List<Pair<List<Pt>, Double>>, w: Int, h: Int, center: Pt?): List<Pt>? {
+    private fun pickInitial(cands: List<QuadCand>, w: Int, h: Int, center: Pt?): QuadCand? {
         if (cands.isEmpty()) return null
         val cx = center?.x ?: (w / 2f)
         val cy = center?.y ?: (h / 2f)
         val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
         if (centerStep < CENTER_RATIOS.size) {
             val r = CENTER_RATIOS[centerStep] * diag
-            val near = cands.filter { c -> DocGeometry.centroidDist(c.first, Pt(cx, cy)) <= r }
+            val near = cands.filter { c -> DocGeometry.centroidDist(c.pts, Pt(cx, cy)) <= r }
             if (near.isEmpty()) {
                 centerStep++
                 return null
             }
             acquireSteps = centerStep + 1
             centerStep = 0
-            return near.maxByOrNull { it.second }!!.first
+            return near.maxByOrNull { it.score }
         }
         acquireSteps = CENTER_RATIOS.size + 1
-        return cands.maxByOrNull { it.second }!!.first
+        return cands.maxByOrNull { it.score }
     }
 
     // -------------------------------------------------------------------------------------
@@ -1124,8 +1181,8 @@ class DocAnalyzer(
             // ce dernier ancrait une étiquette / un bloc de texte au lieu du document.
             val chosen = DocGeometry.pickBestAt(
                 here, local, ROI_CENTROID_RADIUS_RATIO * side
-            ) { it.first } ?: return null
-            return chosen.first.map { Pt(it.x + x0, it.y + y0) }
+            ) { it.pts } ?: return null
+            return chosen.pts.map { Pt(it.x + x0, it.y + y0) }
         } finally {
             roi.release(); enhR.release(); blurR.release(); binR.release(); hierR.release()
         }
@@ -1136,7 +1193,7 @@ class DocAnalyzer(
      * fenêtre (fond clair ou foncé) : indispensable sur papier sombre / sous ombre, où Canny 40/130
      * ne rend aucun contour.
      */
-    private fun findQuadCandidates(src: Mat): List<Pair<List<Pt>, Double>> {
+    private fun findQuadCandidates(src: Mat): List<QuadCand> {
         approxQuad = null
         lastPath = "none"
         val enh = enhanced ?: return emptyList()
@@ -1296,7 +1353,7 @@ class DocAnalyzer(
             try {
                 val cands = findQuadCandidates(src)
                 val diag = kotlin.math.hypot(src.cols().toDouble(), src.rows().toDouble()).toFloat()
-                val best = cands.map { it.first }
+                val best = cands.map { it.pts }
                     .filter { c -> meanVertexDist(manualPts, alignCyclic(manualPts, c)) < diag * 0.35f }
                     .maxByOrNull { DocGeometry.polygonArea(it) }
                 if (best != null) {
@@ -1354,7 +1411,10 @@ class DocAnalyzer(
             Float.NaN,               // netteté non mesurée (inutile : quad imposé par l'utilisateur)
             DocLockState.LOCKED, now - manualLockedAt,
             approx = anyLost,        // un coin perdu ⇒ quad orange (ni capture forcée aveugle)
-            manual = true
+            manual = true,
+            // Confiance par coin : le suivi LK COMPTE déjà les pertes par coin — c'est la mesure
+            // la plus directe d'un coin « décroché » (occulté, sorti du cadre, flou).
+            conf = FloatArray(4) { i -> (1f / (1f + manualLost[i])).coerceIn(0f, 1f) }
         )
         lastValidAt = now
         lastEmitted = frame
@@ -1539,6 +1599,13 @@ class DocAnalyzer(
         // Quad approximé (contour ouvert) : tolérance angulaire et remplissage minimal du triangle.
         private const val SUPPORT_MIN_RATIO = 0.75f
         private const val SUPPORT_DIST_RATIO = 0.015f
+        /**
+         * Confiance par coin d'un quad APPROXIMÉ (contour ouvert) : une partie des arêtes est
+         * inventée par la fermeture du contour. Assez basse pour qu'un cadre approximé ne dicte
+         * pas la forme apprise par le prior rigide, non nulle pour rester une mesure (zéro =
+         * « confiance inconnue », sémantique de [DocFrame.conf]).
+         */
+        private val APPROX_CONF = FloatArray(4) { 0.2f }
         private const val APPROX_EPS = 0.03
         private const val APPROX_MAX_ANGLE_DEV = 42f
         private const val APPROX_TRI_FILL = 0.45f

@@ -358,6 +358,69 @@ object DocGeometry {
     }
 
     /**
+     * Confiance de forme PAR COIN : pour chaque coin, part de la longueur des DEUX arêtes adjacentes
+     * réellement couverte par des points de contour (à ≤ [maxDist] de l'arête).
+     *
+     * Différence avec [contourSupport] : celui-ci répond « ce quad est-il globalement soutenu ? »
+     * (un scalaire, garde-fou anti faux positif), celui-là répond « quel COIN est réellement
+     * observé ? » — un coin occulté, flou ou inventé par approxPolyDP a ses arêtes non couvertes
+     * et sort à 0, alors que les trois autres coins restent à ~1. C'est exactement le poids
+     * d'attraction par coin du prior rigide (P3) : un coin faible ne doit pas dicter la forme.
+     *
+     * Le calcul est en O(points × 4 arêtes), même coût que [contourSupport] ; il n'est demandé
+     * que pour le candidat RETENU (un quad par frame au plus).
+     */
+    fun cornerSupport(contour: List<Pt>, quad: List<Pt>, maxDist: Float): FloatArray {
+        if (quad.size != 4) return FloatArray(4) { 1f }
+        val along = Array(4) { ArrayList<Float>() }
+        for (p in contour) {
+            for (i in 0 until 4) {
+                val a = quad[i]
+                val b = quad[(i + 1) % 4]
+                val dx = b.x - a.x
+                val dy = b.y - a.y
+                val l2 = dx * dx + dy * dy
+                if (l2 < 1e-6f) continue
+                val t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2
+                if (t < 0f || t > 1f) continue
+                val ex = a.x + t * dx - p.x
+                val ey = a.y + t * dy - p.y
+                if (ex * ex + ey * ey <= maxDist * maxDist) along[i].add(t)
+            }
+        }
+        val cover = FloatArray(4) { i ->
+            val len = segmentLength(quad[i], quad[(i + 1) % 4])
+            // Un point couvre ±maxDist le long de l'arête : exprimé en fraction d'arête.
+            val delta = if (len > 1e-4f) maxDist / len else 0.5f
+            coveredFraction(along[i], delta)
+        }
+        // Coin i = moyenne des deux arêtes qui l'encadrent (i-1 et i).
+        return FloatArray(4) { i -> ((cover[(i + 3) % 4] + cover[i]) * 0.5f).coerceIn(0f, 1f) }
+    }
+
+    /** Part de [0,1] couverte par les intervalles [t ± delta] des positions triées. */
+    private fun coveredFraction(ts: MutableList<Float>, delta: Float): Float {
+        if (ts.isEmpty()) return 0f
+        ts.sort()
+        var covered = 0f
+        var start = ts[0] - delta
+        var end = ts[0] + delta
+        for (k in 1 until ts.size) {
+            val s = ts[k] - delta
+            val e = ts[k] + delta
+            if (s > end) {
+                covered += end - start
+                start = s
+                end = e
+            } else if (e > end) {
+                end = e
+            }
+        }
+        covered += end - start
+        return covered.coerceIn(0f, 1f)
+    }
+
+    /**
      * Inclinaison du trait repliée comme [foldToHorizontal] : un trait HORIZONTAL comme un trait
      * VERTICAL donnent ~0° (même axe de référence), un diagonal donne ~±45°.
      */
