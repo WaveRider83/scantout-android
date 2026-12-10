@@ -61,7 +61,9 @@ class OverlayTracker {
         val x: FloatArray,
         val alpha: Float,
         val active: Boolean,
-        val state: State = State.LOCKED
+        val state: State = State.LOCKED,
+        /** P5.1 : cadre GELÉ par un appui long — dessiné fixe, indicateur dédié côté UI. */
+        val frozen: Boolean = false
     )
 
     // Réglages d'amortissement (ajustés terrain, déc. 2026)
@@ -98,6 +100,16 @@ class OverlayTracker {
     private val BOOST_EMA = 0.90f
     private val BOOST_K = 380f
     private val BOOST_SNAP = 14f
+
+    // --- Gel de l'overlay (P5.1, appui long ~450 ms sur le quad) --------------------------------
+    // Le gel est une fonction d'A/B, pas une perte de mesure : il ne doit donc JAMAIS être effacé,
+    // ni par le RESET à 3 s, ni par un saut de détection. Tant qu'il est armé :
+    //  - on continue d'ACCEPTER les mesures (la cible et le résidu sont à jour) mais le ressort
+    //    d'affichage ne bouge plus et sa vitesse est annulée ⇒ au dégel, le cadre rejoint la mesure
+    //    par un mouvement continu, sans saut ;
+    //  - le compteur de perte (`lostNs`) est remis à zéro à chaque passe ⇒ l'état affiché reste
+    //    LOCKED et la grâce de 3 s repart au dégel.
+    @Volatile var frozen = false
 
     // --- Zone morte à hystérésis (P2.2) ---------------------------------------------------------
     // Remplace le `SNAP = 8 px` dur, qui n'avait aucune hystérésis : au seuil, il faisait osciller
@@ -411,6 +423,15 @@ class OverlayTracker {
 
     fun sample(nowNs: Long): Out? {
         if (!hasTarget) return null
+        // Gel (P5.1) : cadre immobile, état LOCKED, opacité pleine. Aucune mesure perdue pendant le
+        // gel ne peut donc effacer l'overlay (sinon l'A/B perdrait sa référence).
+        if (frozen) {
+            if (!dispInit) return null
+            lastSampleNs = nowNs
+            lostNs = -1L
+            for (i in 0 until 8) dispVel[i] = 0f
+            return Out(disp.copyOf(), 1f, true, State.LOCKED, true)
+        }
         val dt = if (lastSampleNs == 0L) 1f / 120f else ((nowNs - lastSampleNs) / 1e9f).coerceIn(0.001f, 0.05f)
         lastSampleNs = nowNs
         // extrapolation bornée (désactivée : LEAD_MAX_S = 0)

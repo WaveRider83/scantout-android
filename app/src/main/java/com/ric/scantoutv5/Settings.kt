@@ -37,6 +37,7 @@ object Settings {
     private const val KEY_PDF_QUALITY = "pdf_quality_maxdim"
     private const val KEY_PDF_QUALITY_MIG1280 = "pdf_quality_mig_1280"
     private const val KEY_NIVEAU = "niveau_enabled"
+    private const val KEY_LEVEL_BADGE = "level_badge_enabled"
     private const val KEY_GRID = "grid_enabled"
     private const val KEY_DOC_DETECT = "doc_detect_enabled"
     private const val KEY_DOC_DETECT_MODE = "doc_detect_mode"
@@ -260,6 +261,18 @@ object Settings {
 
     fun setNiveauEnabled(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_NIVEAU, value).apply()
+
+    /**
+     * Indicateur « droit » de l'horizon gyro (P5.2) : expose l'angle d'horizon DÉJÀ calculé pour le
+     * niveau (`horizonTilt`) comme une pastille compacte dans la chip d'état de l'overlay, sans
+     * afficher la grande ligne d'horizon. Défaut ON : c'est l'exposition de l'existant décidée par
+     * Ric, pas une fonctionnalité nouvelle.
+     */
+    fun levelBadgeEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_LEVEL_BADGE, true)
+
+    fun setLevelBadgeEnabled(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_LEVEL_BADGE, value).apply()
 
     /** Grille de cadrage (tiers + diagonales), défaut OFF. */
     fun gridEnabled(context: Context): Boolean =
