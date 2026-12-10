@@ -1,0 +1,175 @@
+package com.ric.scantoutv5
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import com.ric.scantoutv5.receipt.DetectionNdf
+import com.ric.scantoutv5.receipt.ReceiptClassifier
+import com.ric.scantoutv5.receipt.ReceiptParser
+import com.ric.scantoutv5.receipt.TicketFiche
+import com.ric.scantoutv5.receipt.ticketFromRecord
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** Badge affiché pour une capture : rien, fiche proposée, ou fiche confirmée. */
+enum class BadgeNdf { AUCUN, PROPOSITION, FICHE }
+
+/**
+ * Chemin NDF **post-capture** (aucune détection live) :
+ *
+ * 1. OCR forcé — le chemin NDF déclenche son propre OCR quand le texte manque ; il ne dépend
+ *    jamais de `Settings.autoAnalyze` (analyseur ML Kit exclusif, rien d'autre).
+ * 2. Classification par règles ([ReceiptClassifier], scoring + seuil).
+ * 3. Ticket détecté ⇒ fiche pré-remplie générée **en arrière-plan** et stockée comme
+ *    [StatutNdf.PROPOSITION] dans [NdfDetectStore] — badge visible, sans intervention.
+ * 4. `tickets.json` n'est écrit qu'à **confirmation humaine** ([confirmer], déclenchée à
+ *    l'ouverture de la fiche) ; [refuser] n'écrit jamais et supprime une fiche existante.
+ *
+ * [revision] est une horloge Compose : elle change à chaque mutation pour que les badges de la
+ * grille se recalculent sans rechargement manuel.
+ */
+object NdfAuto {
+
+    /** Horloge UI (badges) — incrémentée à chaque changement d'état NDF. */
+    var revision by mutableIntStateOf(0)
+        private set
+
+    private fun bump() {
+        revision += 1
+    }
+
+    // ------------------------------------------------------------------ badges
+
+    /** Badge d'une capture. [texte] = OCR déjà en mémoire ; sinon il est relu du store. */
+    fun badge(context: Context, captureName: String, texte: String? = null): BadgeNdf {
+        if (TicketsStore.has(context, captureName)) return BadgeNdf.FICHE
+        return when (NdfDetectStore.etat(context, captureName)?.statut) {
+            StatutNdf.REFUS -> BadgeNdf.AUCUN
+            StatutNdf.PROPOSITION -> BadgeNdf.PROPOSITION
+            null -> {
+                val t = texte ?: OcrSelectionStore.textOf(context, captureName)
+                if (ReceiptClassifier.classer(t).estTicket) BadgeNdf.PROPOSITION else BadgeNdf.AUCUN
+            }
+        }
+    }
+
+    /**
+     * Badges d'un lot de captures, en **trois lectures disque** (`tickets.json`,
+     * `ndf_detect.json`, OCR) quel que soit le nombre de captures — jamais une lecture par item.
+     */
+    fun badges(context: Context, captureNames: Collection<String>, textes: Map<String, String?>? = null): Map<String, BadgeNdf> {
+        if (captureNames.isEmpty()) return emptyMap()
+        val fiches = TicketsStore.load(context)
+        val etats = NdfDetectStore.load(context)
+        var ocr: Map<String, String?>? = textes
+        val out = LinkedHashMap<String, BadgeNdf>()
+        for (name in captureNames) {
+            out[name] = when {
+                fiches.containsKey(name) -> BadgeNdf.FICHE
+                etats[name]?.statut == StatutNdf.REFUS -> BadgeNdf.AUCUN
+                etats[name]?.statut == StatutNdf.PROPOSITION -> BadgeNdf.PROPOSITION
+                else -> {
+                    val t = (ocr ?: OcrSelectionStore.allTexts(context).also { ocr = it })[name]
+                    if (ReceiptClassifier.classer(t).estTicket) BadgeNdf.PROPOSITION else BadgeNdf.AUCUN
+                }
+            }
+        }
+        return out
+    }
+
+    // ------------------------------------------------------------------ détection
+
+    /**
+     * Classification seule, sur le texte OCR déjà disponible (utilisée quand l'analyse auto vient
+     * de produire ce texte : pas de second OCR).
+     */
+    suspend fun detecter(context: Context, file: File): EtatNdf? = withContext(Dispatchers.IO) {
+        val texte = OcrSelectionStore.textOf(context, file.name) ?: return@withContext null
+        detecterTexte(context, file.name, texte)
+    }
+
+    /**
+     * Chemin NDF complet : **OCR forcé** si le texte manque (indépendant de `auto_analyze`), puis
+     * classification et génération de la fiche proposée en arrière-plan.
+     */
+    suspend fun analyserCapture(context: Context, file: File): EtatNdf? = withContext(Dispatchers.IO) {
+        val texte = OcrSelectionStore.textOf(context, file.name)
+            ?: run {
+                if (!ocrCaptureFile(context, file)) return@withContext null
+                OcrSelectionStore.textOf(context, file.name)
+            }
+            ?: return@withContext null
+        detecterTexte(context, file.name, texte)
+    }
+
+    private fun detecterTexte(context: Context, captureName: String, texte: String): EtatNdf? {
+        // Fiche déjà confirmée ou détection refusée : rien à faire, aucune proposition ne revient.
+        if (TicketsStore.has(context, captureName)) return null
+        if (NdfDetectStore.etat(context, captureName)?.statut == StatutNdf.REFUS) return null
+        val detection: DetectionNdf = ReceiptClassifier.classer(texte)
+        if (!detection.estTicket) return null
+        val etat = EtatNdf(
+            statut = StatutNdf.PROPOSITION,
+            score = detection.score,
+            fiche = ticketFromRecord(ReceiptParser.parse(texte)),
+        )
+        NdfDetectStore.put(context, captureName, etat)
+        bump()
+        return etat
+    }
+
+    /**
+     * Bouton manuel « Forcer » : OCR forcé puis fiche proposée, même quand le classifieur n'est pas
+     * convaincu (l'utilisateur sait mieux que les règles). Le refus précédent est levé.
+     */
+    suspend fun forcer(context: Context, file: File): EtatNdf? = withContext(Dispatchers.IO) {
+        if (TicketsStore.has(context, file.name)) return@withContext null
+        val texte = OcrSelectionStore.textOf(context, file.name)
+            ?: run {
+                if (!ocrCaptureFile(context, file)) return@withContext null
+                OcrSelectionStore.textOf(context, file.name)
+            }
+        val detection = ReceiptClassifier.classer(texte)
+        val record = texte?.takeIf { it.isNotBlank() }?.let { ReceiptParser.parse(it) }
+        val etat = EtatNdf(
+            statut = StatutNdf.PROPOSITION,
+            score = detection.score,
+            fiche = ticketFromRecord(record),
+        )
+        NdfDetectStore.put(context, file.name, etat)
+        bump()
+        etat
+    }
+
+    /**
+     * Confirmation humaine (ouverture de la fiche) : la proposition devient la fiche persistée et
+     * l'état de détection disparaît (le badge passe à [BadgeNdf.FICHE] via `tickets.json`).
+     */
+    fun confirmer(context: Context, captureName: String) {
+        val etat = NdfDetectStore.etat(context, captureName) ?: return
+        if (etat.statut == StatutNdf.PROPOSITION) {
+            etat.fiche?.let { TicketsStore.put(context, captureName, it) }
+        }
+        NdfDetectStore.remove(context, captureName)
+        bump()
+    }
+
+    /**
+     * Bouton manuel « Annuler / Refuser » : aucune écriture dans `tickets.json` — et suppression
+     * de la fiche si elle y était déjà (refuser une détection erronée ne doit rien laisser
+     * derrière). La détection ne reproposera plus rien pour cette capture.
+     */
+    fun refuser(context: Context, captureName: String) {
+        TicketsStore.remove(context, captureName)
+        NdfDetectStore.put(context, captureName, EtatNdf(StatutNdf.REFUS))
+        bump()
+    }
+
+    /** Fiche proposée d'une capture, si elle attend une confirmation. */
+    fun proposition(context: Context, captureName: String): TicketFiche? =
+        NdfDetectStore.etat(context, captureName)
+            ?.takeIf { it.statut == StatutNdf.PROPOSITION }
+            ?.fiche
+}

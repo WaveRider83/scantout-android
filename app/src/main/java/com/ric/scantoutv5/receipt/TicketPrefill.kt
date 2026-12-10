@@ -29,10 +29,8 @@ fun ticketFromRecord(record: ReceiptRecord?): TicketFiche {
 }
 
 /**
- * Une capture est « NDF » si son texte OCR se classe en ticket (autre qu'[Categorie.A_CLASSER]).
- * Utilisé pour n'afficher le point d'entrée fiche que sur les captures réellement détectées.
+ * Une capture est « NDF » si son texte OCR se classe en ticket selon [ReceiptClassifier]
+ * (règles TVA / TTC-total / date / en-tête, scoring + seuil). Utilisé pour n'afficher le point
+ * d'entrée fiche que sur les captures réellement détectées.
  */
-fun texteEstNdf(texte: String?): Boolean {
-    val t = texte?.takeIf { it.isNotBlank() } ?: return false
-    return ReceiptParser.parse(t).categorie != Categorie.A_CLASSER
-}
+fun texteEstNdf(texte: String?): Boolean = ReceiptClassifier.classer(texte).estTicket

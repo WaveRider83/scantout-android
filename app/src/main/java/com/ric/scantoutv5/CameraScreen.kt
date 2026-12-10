@@ -482,23 +482,33 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         if (Settings.autoCompress(context)) {
             BackgroundWork.submit("compress") { CapturesStore.ensureCompressed(context, out) }
         }
-        if (Settings.autoAnalyze(context)) {
-            autoScope.launch {
-                val t0 = System.currentTimeMillis()
-                BackgroundWork.begin("ocr")
-                try {
-                kotlinx.coroutines.withContext(Dispatchers.Default) {
-                    runCatching {
-                        val bmp = loadRotatedBitmap(context, out, 1600) ?: return@runCatching
-                        val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context) || Settings.snBarcodePair(context))
-                        val text = zones.joinToString("\n") { it.text }.trim()
-                        if (text.isNotBlank()) {
-                            OcrSelectionStore.save(context, out.name, zones.map { it.text })
-                            OcrSelectionStore.saveText(context, out.name, text)
+        // Chemin NDF POST-CAPTURE (jamais de détection live) : l'OCR de la détection est forcé ici,
+        // il ne dépend JAMAIS de « analyse auto » (désactivée par défaut). Quand l'analyse auto est
+        // active, son OCR sert de texte et n'est pas relancé.
+        autoScope.launch {
+            val t0 = System.currentTimeMillis()
+            BackgroundWork.begin("ndf")
+            try {
+                if (Settings.autoAnalyze(context)) {
+                    kotlinx.coroutines.withContext(Dispatchers.Default) {
+                        runCatching {
+                            val bmp = loadRotatedBitmap(context, out, 1600) ?: return@runCatching
+                            val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context) || Settings.snBarcodePair(context))
+                            val text = zones.joinToString("\n") { it.text }.trim()
+                            if (text.isNotBlank()) {
+                                OcrSelectionStore.save(context, out.name, zones.map { it.text })
+                                OcrSelectionStore.saveText(context, out.name, text)
+                            }
                         }
                     }
+                    NdfAuto.detecter(context, out)
+                } else {
+                    NdfAuto.analyserCapture(context, out) // OCR forcé + détection + fiche proposée
                 }
-                } finally { BackgroundWork.end("ocr", System.currentTimeMillis() - t0) }
+            } catch (e: Exception) {
+                android.util.Log.w("ScantoutCam", "détection NDF échouée pour ${out.name}", e)
+            } finally {
+                BackgroundWork.end("ndf", System.currentTimeMillis() - t0)
             }
         }
         lastCaptured = out

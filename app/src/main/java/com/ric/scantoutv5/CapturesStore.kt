@@ -100,6 +100,7 @@ object CapturesStore {
         File(filesDir, "scans").listFiles()?.forEach { it.delete() }
         File(filesDir, "scans_opt").listFiles()?.forEach { it.delete() }
         TicketsStore.clear(File(filesDir, TicketsStore.FILE_NAME))
+        NdfDetectStore.clear(File(filesDir, NdfDetectStore.FILE_NAME))
     }
 
     /** Copie une image choisie (URI) dans le dossier des scans. Retourne le fichier créé. */
@@ -215,7 +216,8 @@ object CapturesStore {
         file.delete()
         optFile(context, file).delete()
         // Hook NDF : suppression d'une capture = suppression de sa fiche (y compris via la
-        // cascade de GroupsStore.delete, qui passe par ici pour chaque page).
+        // cascade de GroupsStore.delete, qui passe par ici pour chaque page) et de sa détection.
         TicketsStore.remove(context, file.name)
+        NdfDetectStore.remove(context, file.name)
     }
 }

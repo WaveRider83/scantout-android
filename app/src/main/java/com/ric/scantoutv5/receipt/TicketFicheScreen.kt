@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ric.scantoutv5.GroupsStore
+import com.ric.scantoutv5.NdfAuto
 import com.ric.scantoutv5.OcrSelectionStore
 import com.ric.scantoutv5.TicketsStore
 import kotlinx.coroutines.Dispatchers
@@ -94,12 +95,19 @@ fun TicketFicheScreen(
                 if (existing != null) {
                     out[name] = existing
                 } else {
+                    // Fiche pré-remplie en ARRIÈRE-PLAN par la détection post-capture (NdfAuto).
+                    val proposition = NdfAuto.proposition(context, name)
                     val texte = OcrSelectionStore.loadText(context, name)
                     val record = texte?.takeIf { it.isNotBlank() }?.let { ReceiptParser.parse(it) }
-                    // En mode groupe, on ne garde que les captures réellement NDF ; en mode
-                    // capture on affiche toujours la fiche demandée (l'entrée n'est visible que
-                    // si la capture est NDF).
-                    if (captureName != null || (record != null && record.categorie != Categorie.A_CLASSER)) {
+                    if (proposition != null) {
+                        out[name] = proposition
+                        // Ouverture de la fiche = confirmation humaine : c'est le seul chemin qui
+                        // écrit dans tickets.json (une détection refusée n'écrit jamais rien).
+                        if (captureName != null) NdfAuto.confirmer(context, name)
+                    } else if (captureName != null || (record != null && record.categorie != Categorie.A_CLASSER)) {
+                        // En mode groupe, on ne garde que les captures réellement NDF ; en mode
+                        // capture on affiche toujours la fiche demandée (l'entrée n'est visible que
+                        // si la capture est NDF).
                         out[name] = ticketFromRecord(record)
                     }
                 }
