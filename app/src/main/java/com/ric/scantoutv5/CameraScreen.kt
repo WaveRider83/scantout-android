@@ -656,13 +656,24 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
             override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
         }
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         val gyroConsumer: (Long, Float, Float, Float) -> Unit = { _, wx, wy, wz ->
-            gyroMag = sqrt(wx * wx + wy * wy + wz * wz)
-            onSample()
+            // ImuSource fan-out tourne sur le thread « scantout-imu » : ne jamais écrire
+            // l'état Compose (stabQuality…) hors du thread principal.
+            val m = sqrt(wx * wx + wy * wy + wz * wz)
+            mainHandler.post {
+                gyroMag = m
+                onSample()
+            }
         }
         if (gyro != null) gyro.addListener(gyroConsumer)
-        linAcc?.let { sm?.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
-        if (linAcc == null) acc?.let { sm?.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        try {
+            linAcc?.let { sm?.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+            if (linAcc == null) acc?.let { sm?.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        } catch (e: Exception) {
+            gyro?.removeListener(gyroConsumer)
+            throw e
+        }
         return try {
             kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { stableAt.await() } != null
         } finally {

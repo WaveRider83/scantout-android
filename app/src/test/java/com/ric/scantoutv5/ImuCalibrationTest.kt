@@ -32,17 +32,14 @@ class ImuCalibrationTest {
     }
 
     @Test
-    fun `chaque entree de calibration cite sa capture source et bat l identite`() {
-        // Garde de provenance : une entrée n'existe que si un fit réel l'a produite.
-        // SM-S938U : capture shake 2026-12-10 (calib_SM-S938U_1796883918880.csv, 490 quads,
-        // 22 paires), résidu RMS 9.88 px (identité) → 7.12 px (calibré, −27.9 %).
-        // SM-S938U doit rester la seule entrée tant qu'aucun autre modèle n'est fitté.
-        assertEquals(setOf("SM-S938U"), ImuCalibration.byModel.keys)
-        val c = ImuCalibration.byModel.getValue("SM-S938U")
-        assertEquals(40.531f, c.offXDeg, 0.001f)
-        assertEquals(13.357f, c.offYDeg, 0.001f)
-        assertEquals(16.488f, c.offZDeg, 0.001f)
-        assertEquals(0.3072f, c.scale, 0.0001f)
+    fun `aucune calibration calibree livree sans capture de validation`() {
+        // Garde de provenance honnête : la capture SM-S938U du 2026-12-10 a produit des
+        // paramètres non crédibles (voir ImuCalibration.byModel). Tant qu'aucune capture de
+        // VALIDATION distincte n'a confirmé un résidu calibré < identité, la table reste vide.
+        assertTrue(
+            "aucune calibration ne doit être livrée sans capture de validation",
+            ImuCalibration.byModel.isEmpty()
+        )
     }
 
     @Test
