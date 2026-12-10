@@ -9,7 +9,9 @@ import com.ric.scantoutv5.receipt.ReceiptClassifier
 import com.ric.scantoutv5.receipt.ReceiptParser
 import com.ric.scantoutv5.receipt.TicketFiche
 import com.ric.scantoutv5.receipt.ticketFromRecord
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -31,6 +33,22 @@ enum class BadgeNdf { AUCUN, PROPOSITION, FICHE }
  * grille se recalculent sans rechargement manuel.
  */
 object NdfAuto {
+
+    /**
+     * File des détections post-capture : **thread unique basse priorité**, scope applicatif.
+     *
+     * Deux garanties mesurées sur le S22 (10/12) :
+     * 1. quitter l'écran caméra n'annule plus la détection — avant, elle tournait dans le
+     *    `rememberCoroutineScope()` de `CameraScreen` et mourait en
+     *    `LeftCompositionCancellationException` après 3–5 s d'OCR : badge/fiche jamais affichés ;
+     * 2. un seul OCR NDF à la fois, en priorité basse, pour ne pas affamer l'UI d'un appareil faible
+     *    (l'OCR ML Kit forcé coûte 3,4–4,7 s sur S22).
+     */
+    private val detectExec = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ndf-detect").apply { priority = Thread.MIN_PRIORITY }
+    }
+    private val ndfDispatcher = detectExec.asCoroutineDispatcher()
+    val detectionScope: CoroutineScope = CoroutineScope(SupervisorJob() + ndfDispatcher)
 
     /** Horloge UI (badges) — incrémentée à chaque changement d'état NDF. */
     var revision by mutableIntStateOf(0)
@@ -61,6 +79,10 @@ object NdfAuto {
      */
     fun badges(context: Context, captureNames: Collection<String>, textes: Map<String, String?>? = null): Map<String, BadgeNdf> {
         if (captureNames.isEmpty()) return emptyMap()
+        // Garde-fou de perf : cette fonction tourne en composition (main thread). Elle doit rester
+        // en dessous de la dizaine de ms ; au-delà de 50 ms c'est un blocage de frame (mesuré
+        // 792 ms avant la passe unique de OcrSelectionStore.textsOf sur 352 captures).
+        val t0 = android.os.SystemClock.elapsedRealtime()
         val fiches = TicketsStore.load(context)
         val etats = NdfDetectStore.load(context)
         var ocr: Map<String, String?>? = textes
@@ -76,6 +98,8 @@ object NdfAuto {
                 }
             }
         }
+        val dt = android.os.SystemClock.elapsedRealtime() - t0
+        if (dt > 50) android.util.Log.w("ScantoutNdf", "badges ${captureNames.size} captures: ${dt}ms (lecture disque en composition)")
         return out
     }
 
@@ -85,7 +109,7 @@ object NdfAuto {
      * Classification seule, sur le texte OCR déjà disponible (utilisée quand l'analyse auto vient
      * de produire ce texte : pas de second OCR).
      */
-    suspend fun detecter(context: Context, file: File): EtatNdf? = withContext(Dispatchers.IO) {
+    suspend fun detecter(context: Context, file: File): EtatNdf? = withContext(ndfDispatcher) {
         val texte = OcrSelectionStore.textOf(context, file.name) ?: return@withContext null
         detecterTexte(context, file.name, texte)
     }
@@ -94,7 +118,7 @@ object NdfAuto {
      * Chemin NDF complet : **OCR forcé** si le texte manque (indépendant de `auto_analyze`), puis
      * classification et génération de la fiche proposée en arrière-plan.
      */
-    suspend fun analyserCapture(context: Context, file: File): EtatNdf? = withContext(Dispatchers.IO) {
+    suspend fun analyserCapture(context: Context, file: File): EtatNdf? = withContext(ndfDispatcher) {
         val texte = OcrSelectionStore.textOf(context, file.name)
             ?: run {
                 if (!ocrCaptureFile(context, file)) return@withContext null
@@ -124,7 +148,7 @@ object NdfAuto {
      * Bouton manuel « Forcer » : OCR forcé puis fiche proposée, même quand le classifieur n'est pas
      * convaincu (l'utilisateur sait mieux que les règles). Le refus précédent est levé.
      */
-    suspend fun forcer(context: Context, file: File): EtatNdf? = withContext(Dispatchers.IO) {
+    suspend fun forcer(context: Context, file: File): EtatNdf? = withContext(ndfDispatcher) {
         if (TicketsStore.has(context, file.name)) return@withContext null
         val texte = OcrSelectionStore.textOf(context, file.name)
             ?: run {
