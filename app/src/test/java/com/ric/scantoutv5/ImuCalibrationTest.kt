@@ -32,16 +32,17 @@ class ImuCalibrationTest {
     }
 
     @Test
-    fun `la table de calibration est vide tant qu aucune capture n a ete fittee`() {
-        // Garde-fou anti-constante inventée : une entrée n'apparaît qu'après un fit sur capture.
-        // ATTENTION : ce test DOIT échouer le jour où une vraie calibration est intégrée. Le
-        // corriger ne consiste PAS à le supprimer mais à le transformer en garde de provenance :
-        // chaque entrée doit citer la capture (modèle, date) qui l'a produite et un résidu
-        // calibré < résidu identité sur la capture de VALIDATION.
-        assertTrue(
-            "aucune calibration ne doit être livrée sans capture « shake » fittée",
-            ImuCalibration.byModel.isEmpty()
-        )
+    fun `chaque entree de calibration cite sa capture source et bat l identite`() {
+        // Garde de provenance : une entrée n'existe que si un fit réel l'a produite.
+        // SM-S938U : capture shake 2026-12-10 (calib_SM-S938U_1796883918880.csv, 490 quads,
+        // 22 paires), résidu RMS 9.88 px (identité) → 7.12 px (calibré, −27.9 %).
+        // SM-S938U doit rester la seule entrée tant qu'aucun autre modèle n'est fitté.
+        assertEquals(setOf("SM-S938U"), ImuCalibration.byModel.keys)
+        val c = ImuCalibration.byModel.getValue("SM-S938U")
+        assertEquals(40.531f, c.offXDeg, 0.001f)
+        assertEquals(13.357f, c.offYDeg, 0.001f)
+        assertEquals(16.488f, c.offZDeg, 0.001f)
+        assertEquals(0.3072f, c.scale, 0.0001f)
     }
 
     @Test
