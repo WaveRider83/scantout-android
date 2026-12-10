@@ -308,8 +308,9 @@ object ExportOneDrive {
 
         val thumbW = 150f; val thumbH = 110f; val gap = 14f; val capH = 12f
         val cols = ((pageW - 2 * margin + gap) / (thumbW + gap)).toInt().coerceAtLeast(1)
-        // recadrages mémorisés (proportions sur l'image après rotation), lus une seule fois
-        val crops = OcrSelectionStore.loadAllCrops(context)
+        // recadrages EFFECTIFS (NDF 7b : `#crop` manuel sinon quad `#quad`), proportions sur
+        // l'image après rotation, lus une seule fois pour tout le document
+        val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
         // notes dynamiques des captures, lues une seule fois pour tout le document
         val notesCaptures = runCatching { CaptureNotes.loadAll(context) }.getOrDefault(emptyMap())
 

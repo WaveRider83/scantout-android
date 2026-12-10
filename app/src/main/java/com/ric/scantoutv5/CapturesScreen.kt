@@ -273,7 +273,9 @@ private enum class PdfLayout(val key: String, val cols: Int, val rows: Int) {
 private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
     // recadrages mémorisés, lus une seule fois pour tout le document
-    val crops = OcrSelectionStore.loadAllCrops(context)
+    // Recadrages effectifs (NDF 7b) : `#crop` manuel, sinon quad `#quad` de la détection —
+    // lecture unique du store.
+    val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
     // notes dynamiques des captures, lues une seule fois pour tout le document
     val notesCaptures = runCatching { CaptureNotes.loadAll(context) }.getOrDefault(emptyMap())
     val pageW = PdfKit.PAGE_W; val pageH = PdfKit.PAGE_H; val margin = PdfKit.MARGIN
@@ -503,12 +505,15 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
     }
     val cacheDir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
     val uris = ArrayList(withContext(Dispatchers.IO) {
+        // Recadrage effectif (NDF 7b) + rotations, lus une seule fois pour tout le lot.
+        val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
+        val rotations = OcrSelectionStore.loadAllRotations(context)
         files.mapIndexed { i, f ->
             val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
-            val src = CapturesStore.displayFile(context, f)
             val dest = java.io.File(cacheDir, name)
-            val ok = runCatching { src.copyTo(dest, overwrite = true) }.isSuccess
-            FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", if (ok) dest else f)
+            // rotation + quad appliqués à une COPIE : le fichier source reste intact (réversible)
+            val rendu = renderCaptureJpeg(context, f, dest, crops[f.name], rotations[f.name] ?: 0)
+            FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", rendu ?: f)
         }
     })
     val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
@@ -615,9 +620,21 @@ private suspend fun saveToPhone(context: android.content.Context, files: List<Fi
         val pdf = buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) ?: return@withContext false
         putFile("$safe.pdf", "application/pdf", pdf)
     } else {
+        // Rendu image : recadrage effectif (NDF 7b) + rotation, comme le partage image. Sans
+        // rotation ni recadrage, le fichier d'origine est enregistré tel quel (rendu inchangé).
+        val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
+        val rotations = OcrSelectionStore.loadAllRotations(context)
+        val tmpDir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
         files.indices.all { i ->
             val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
-            putFile(name, "image/jpeg", files[i])
+            val f = files[i]
+            val crop = crops[f.name]
+            val rot = rotations[f.name] ?: 0
+            val rendu = if (crop == null && rot % 360 == 0) null
+                        else renderCaptureJpeg(context, f, java.io.File(tmpDir, "save_${i}_$name"), crop, rot)
+            val ok = putFile(name, "image/jpeg", rendu ?: f)
+            rendu?.let { runCatching { it.delete() } }
+            ok
         }
     }
 }
@@ -791,6 +808,37 @@ internal fun loadPdfBitmap(context: android.content.Context, file: java.io.File,
     val rot = ((OcrSelectionStore.loadRotation(context, file.name)) % 360 + 360) % 360
     val rotated = if (rot == 0) b else rotateBitmapTop(b, rot.toFloat())
     return cropBitmap(rotated, crop)
+}
+
+/**
+ * Rendu JPEG **effectif** d'une capture pour le partage / l'enregistrement image (NDF 7b) :
+ * rotation mémorisée + recadrage effectif (`#crop` manuel sinon quad `#quad`).
+ *
+ * Non destructif : le JPEG source et le dérivé d'affichage ne sont jamais modifiés, on écrit une
+ * copie rendue dans [dest]. Sans rotation ni recadrage, le dérivé d'affichage est copié tel quel
+ * (rendu inchangé, aucune ré-encodage JPEG).
+ */
+private fun renderCaptureJpeg(
+    context: android.content.Context,
+    file: java.io.File,
+    dest: java.io.File,
+    crop: FloatArray?,
+    rotation: Int,
+    maxDim: Int = 2048,
+): java.io.File? {
+    val rot = ((rotation % 360) + 360) % 360
+    if (crop == null && rot == 0) {
+        val src = CapturesStore.displayFile(context, file)
+        return if (runCatching { src.copyTo(dest, overwrite = true) }.isSuccess) dest else null
+    }
+    val bmp = loadRotatedBitmap(context, file, maxDim, rot) ?: return null
+    val rendu = cropBitmap(bmp, crop)
+    val ok = runCatching {
+        java.io.FileOutputStream(dest).use { out -> rendu.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out) }
+    }.isSuccess
+    if (rendu !== bmp) rendu.recycle()
+    bmp.recycle()
+    return if (ok) dest else null
 }
 
 fun rotateBitmapTop(src: android.graphics.Bitmap, degrees: Float): android.graphics.Bitmap {
@@ -1588,8 +1636,10 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var ocrGen by remember { mutableStateOf(0) }
     // Rotations lues en une seule passe (évite de relire le JSON par item)
     val rotationMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllRotations(context) }
-    // Recadrages lus en une seule passe (clé = nom de fichier)
-    val cropMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllCrops(context) }
+    // Recadrages lus en une seule passe (clé = nom de fichier). Effectifs : `#crop` manuel sinon
+    // quad `#quad` mémorisé par la détection (NDF 7b) — les vignettes montrent le même cadrage
+    // que la fiche capture.
+    val cropMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllEffectiveCrops(context) }
     // Badges NDF (détection POST-CAPTURE) : calculés **hors du thread principal** (lecture disque
     // + classifieur sur Dispatchers.Default), avec verdict mémorisé par capture. Mesuré avant ce
     // correctif sur le S22 : ~640–700 ms de blocage du main thread à chaque entrée dans
@@ -3082,11 +3132,20 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     var bitmap by remember(file.absolutePath, OcrSelectionStore.loadRotation(context, file.name), showOriginal) { mutableStateOf(loadRotatedBitmap(context, file, forceOriginal = showOriginal)) }
     // Recadrage mémorisé (proportions sur l'image APRÈS rotation) et mode d'édition
     var crop by remember(file.absolutePath) { mutableStateOf(OcrSelectionStore.loadCrop(context, file.name)) }
+    // Quad de recadrage mémorisé (NDF 7b) : rectangle de rendu quand aucun recadrage manuel.
+    // Jamais cuit dans le JPEG — supprimer #crop/#quad restitue la photo entière.
+    var quadBounds by remember(file.absolutePath) { mutableStateOf(QuadMapping.boundsOf(OcrSelectionStore.loadQuad(context, file.name))) }
+    // Recadrage EFFECTIF affiché : le manuel (#crop) fait foi, sinon le quad de la détection.
+    val effectiveCrop = crop ?: quadBounds
+    fun refreshCropState() {
+        crop = OcrSelectionStore.loadCrop(context, file.name)
+        quadBounds = QuadMapping.boundsOf(OcrSelectionStore.loadQuad(context, file.name))
+    }
     var cropMode by remember(file.absolutePath) { mutableStateOf(false) }
     var cropDraft by remember(file.absolutePath) { mutableStateOf(Rect(0.1f, 0.1f, 0.9f, 0.9f)) }
     var cropDragMode by remember { mutableStateOf(-1) }
     // Image affichée = bitmap tourné recadré (plein cadre pendant l'édition du recadrage)
-    val viewBitmap = remember(bitmap, crop, cropMode) { bitmap?.let { cropBitmap(it, if (cropMode) null else crop) } }
+    val viewBitmap = remember(bitmap, effectiveCrop, cropMode) { bitmap?.let { cropBitmap(it, if (cropMode) null else effectiveCrop) } }
     val viewImage = remember(viewBitmap) { viewBitmap?.asImageBitmap() }
 
 
@@ -3285,7 +3344,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                         // Le quad de recadrage (NDF 7a) tourne avec la photo, sinon il désignerait
                         // une autre zone après une rotation (il vit dans le repère du fichier).
                         OcrSelectionStore.rotateQuad(context, file.name, 180)
-                        crop = OcrSelectionStore.loadCrop(context, file.name)
+                        refreshCropState()
                     }
                 }
 
@@ -3633,7 +3692,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                     val r = cropDraft.right.coerceIn(0f, 1f)
                     val b = cropDraft.bottom.coerceIn(0f, 1f)
                     OcrSelectionStore.saveCrop(context, file.name, floatArrayOf(l, t, r, b))
-                    crop = OcrSelectionStore.loadCrop(context, file.name)
+                    refreshCropState()
                     cropMode = false
                     zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
                     AppToast.post("Recadrage appliqué")
@@ -3643,9 +3702,12 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 }
                 OutlinedButton(
                     onClick = {
+                        // Réinitialiser = retirer le recadrage MANUEL ; le quad automatique de la
+                        // détection (NDF 7b) reste le cadrage de rendu (aucune donnée détruite,
+                        // #quad intact → réversible).
                         OcrSelectionStore.saveCrop(context, file.name, null)
                         crop = null
-                        cropDraft = Rect(0.1f, 0.1f, 0.9f, 0.9f)
+                        cropDraft = quadBounds?.let { Rect(it[0], it[1], it[2], it[3]) } ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) { Text("Réinitialiser", style = MaterialTheme.typography.labelMedium) }
@@ -3705,11 +3767,11 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 Icon(Icons.Default.QrCode, contentDescription = "Zone QR visible", tint = tint(showQrZone))
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = {
-                cropDraft = crop?.let { Rect(it[0], it[1], it[2], it[3]) } ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
+                cropDraft = effectiveCrop?.let { Rect(it[0], it[1], it[2], it[3]) } ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
                 zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
                 cropMode = true
             }) {
-                Icon(Icons.Default.Crop, contentDescription = "Rogner la capture", tint = tint(crop != null))
+                Icon(Icons.Default.Crop, contentDescription = "Rogner la capture", tint = tint(effectiveCrop != null))
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = {
                 val b = bitmap ?: return@IconButton
@@ -3718,7 +3780,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 // le recadrage mémorisé suit la rotation (même repère que l'affichage)
                 OcrSelectionStore.rotateCrop(context, file.name, 90)
                 OcrSelectionStore.rotateQuad(context, file.name, 90)
-                crop = OcrSelectionStore.loadCrop(context, file.name)
+                refreshCropState()
                 bitmap = rotateBitmapTop(b, 90f)
                 ppResults = emptyMap()
                 zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
