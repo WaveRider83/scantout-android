@@ -24,7 +24,7 @@ import com.ric.scantoutv5.theme.NeonPalette
 import com.ric.scantoutv5.theme.ScantoutTheme
 import com.ric.scantoutv5.theme.HudThemeConfig
 
-private enum class Screen { Camera, Captures, Base, Templates }
+private enum class Screen { Camera, Captures, Base, Templates, Ndf }
 
 @Composable
 fun App() {
@@ -65,10 +65,11 @@ fun App() {
         BackHandler(enabled = screen != Screen.Camera) { screen = Screen.Camera }
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
             when (screen) {
-                Screen.Camera -> CameraScreen(onOpenCaptures = { name -> capturesFocus = name; screen = Screen.Captures }, onOpenBase = { screen = Screen.Base }, onOpenTemplates = { screen = Screen.Templates })
+                Screen.Camera -> CameraScreen(onOpenCaptures = { name -> capturesFocus = name; screen = Screen.Captures }, onOpenBase = { screen = Screen.Base }, onOpenTemplates = { screen = Screen.Templates }, onOpenNdf = { screen = Screen.Ndf })
                 Screen.Captures -> CapturesScreen(onBack = { screen = Screen.Camera; capturesFocus = null }, onOpenTemplates = { screen = Screen.Templates }, onOpenBase = { screen = Screen.Base }, focusName = capturesFocus)
                 Screen.Base -> com.ric.scantoutv5.wo.BaseScreen(onClose = { screen = Screen.Camera })
                 Screen.Templates -> com.ric.scantoutv5.wo.TemplatesScreen(onClose = { screen = Screen.Camera }, onGenerate = null)
+                Screen.Ndf -> com.ric.scantoutv5.receipt.ReceiptScreen(onClose = { screen = Screen.Camera })
             }
             AppToastHost()
         }
