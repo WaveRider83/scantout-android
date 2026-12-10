@@ -14,9 +14,10 @@ object OcrSelectionStore {
     /**
      * Suffixes des clés « par capture » de `ocr_selection.json` — liste **unique**, utilisée par
      * [remove], [renameKeys] et [textsOf]. `""` = zones sélectionnées ; `#text` = texte validé ;
-     * `#rot` = rotation ; `#crop` = recadrage ; `#note` = notes dynamiques ([CaptureNotes]).
+     * `#rot` = rotation ; `#crop` = recadrage ; `#quad` = quad de recadrage normalisé
+     * ([QuadMapping], 8 proportions) ; `#note` = notes dynamiques ([CaptureNotes]).
      */
-    internal val SUFFIXES = listOf("", "#text", "#rot", "#crop", CaptureNotes.SUFFIX)
+    internal val SUFFIXES = listOf("", "#text", "#rot", "#crop", "#quad", CaptureNotes.SUFFIX)
 
     fun load(context: Context, fileName: String): List<String> {
         val f = store(context)
@@ -91,6 +92,51 @@ object OcrSelectionStore {
                 .filter { it.second.size == 4 }
                 .associate { it.first to it.second.toFloatArray() }
         }.getOrDefault(emptyMap())
+    }
+
+    /**
+     * Quad de recadrage mémorisé : 8 proportions `u0,v0,…,u3,v3` dans la photo enregistrée
+     * (repère de `#crop`, donc APRÈS rotation appliquée), null = aucun quad.
+     * Paramètre réversible : le JPEG n'est jamais recalé, le recadrage reste à la demande.
+     */
+    @Synchronized
+    fun saveQuad(context: Context, fileName: String, quad: FloatArray?) {
+        val f = store(context)
+        val obj = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
+        if (quad == null || quad.size != 8) obj.remove(fileName + "#quad")
+        else obj.put(fileName + "#quad", quad.joinToString(",") { it.toString() })
+        CaptureNotes.writeAtomic(f, obj)
+    }
+
+    fun loadQuad(context: Context, fileName: String): FloatArray? {
+        val f = store(context)
+        if (!f.exists()) return null
+        val raw = runCatching { JSONObject(f.readText()).optString(fileName + "#quad", "") }.getOrDefault("")
+        if (raw.isBlank()) return null
+        val parts = raw.split(",").mapNotNull { it.toFloatOrNull() }
+        return if (parts.size == 8) parts.toFloatArray() else null
+    }
+
+    fun loadAllQuads(context: Context): Map<String, FloatArray> {
+        val f = store(context)
+        if (!f.exists()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(f.readText())
+            obj.keys().asSequence().filter { it.endsWith("#quad") }
+                .mapNotNull { k ->
+                    k.removeSuffix("#quad") to (obj.optString(k).split(",").mapNotNull { it.toFloatOrNull() })
+                }
+                .filter { it.second.size == 8 }
+                .associate { it.first to it.second.toFloatArray() }
+        }.getOrDefault(emptyMap())
+    }
+
+    /** Fait pivoter le quad mémorisé après une rotation de l'image (même sens que [rotateCrop]). */
+    @Synchronized
+    fun rotateQuad(context: Context, fileName: String, degrees: Int) {
+        val q = loadQuad(context, fileName) ?: return
+        val rotated = QuadMapping.rotate(q, degrees) ?: return
+        saveQuad(context, fileName, rotated)
     }
 
     /**

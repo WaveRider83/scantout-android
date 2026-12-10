@@ -3282,6 +3282,9 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                         val cur = OcrSelectionStore.loadRotation(context, file.name)
                         OcrSelectionStore.saveRotation(context, file.name, cur + 180)
                         OcrSelectionStore.rotateCrop(context, file.name, 180)
+                        // Le quad de recadrage (NDF 7a) tourne avec la photo, sinon il désignerait
+                        // une autre zone après une rotation (il vit dans le repère du fichier).
+                        OcrSelectionStore.rotateQuad(context, file.name, 180)
                         crop = OcrSelectionStore.loadCrop(context, file.name)
                     }
                 }
@@ -3714,6 +3717,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 OcrSelectionStore.saveRotation(context, file.name, rot)
                 // le recadrage mémorisé suit la rotation (même repère que l'affichage)
                 OcrSelectionStore.rotateCrop(context, file.name, 90)
+                OcrSelectionStore.rotateQuad(context, file.name, 90)
                 crop = OcrSelectionStore.loadCrop(context, file.name)
                 bitmap = rotateBitmapTop(b, 90f)
                 ppResults = emptyMap()

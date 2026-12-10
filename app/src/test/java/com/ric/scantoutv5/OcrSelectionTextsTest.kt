@@ -52,11 +52,21 @@ class OcrSelectionTextsTest {
                 "c.jpg#text" to "TEXTE C",
                 "c.jpg#rot" to "90",
                 "c.jpg#crop" to "0.1,0.1,0.9,0.9",
+                "c.jpg#quad" to "0.1,0.2,0.7,0.2,0.7,0.9,0.1,0.9",
             )
         )
         val out = OcrSelectionStore.textsOf(obj)
         assertEquals(setOf("c.jpg"), out.keys)
         assertEquals("TEXTE C", out["c.jpg"])
+    }
+
+    @Test
+    fun quadSeul_neFabriquePasDeTexte_etSurvitALaSuppression() {
+        // Une capture sans OCR mais avec un quad (#quad) ne doit pas apparaître dans les textes…
+        val obj = json(mapOf("f.jpg#quad" to "0.1,0.2,0.7,0.2,0.7,0.9,0.1,0.9"))
+        assertTrue(OcrSelectionStore.textsOf(obj).isEmpty())
+        // …et son suffixe doit être connu de la liste UNIQUE (remove/renameKeys s'appuient dessus).
+        assertTrue(OcrSelectionStore.SUFFIXES.contains("#quad"))
     }
 
     @Test
