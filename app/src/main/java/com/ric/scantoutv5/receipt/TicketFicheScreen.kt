@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -260,6 +261,18 @@ private fun FicheEditor(fiche: TicketFiche, onChange: (TicketFiche) -> Unit) {
     var dateText by remember { mutableStateOf(fiche.date?.toString() ?: "") }
     var heureText by remember { mutableStateOf(fiche.heure?.toString() ?: "") }
     var ttcText by remember { mutableStateOf(fiche.ttc?.let { fmtNombre(it) } ?: "") }
+    // Lignes TVA : même patron — texte local, liste alignée un-pour-un sur fiche.tvaParTaux et
+    // remplacée en bloc à chaque frappe (suppression = removeAt, donc pas de décalage de texte).
+    // Le numérique est re-parsé à chaque frappe (séparateur « , » ou « . » toléré) : « 1,40 »
+    // reste « 1,40 » à l'écran. Taux vide/invalide => dernière valeur valide conservée ;
+    // montant vide/invalide => null.
+    val tvaRows = remember {
+        mutableStateListOf<TvaUiRow>().also { list ->
+            fiche.tvaParTaux.forEach { l ->
+                list.add(TvaUiRow(l.taux, fmtNombre(l.taux), l.montant, l.montant?.let { fmtNombre(it) } ?: ""))
+            }
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -319,29 +332,39 @@ private fun FicheEditor(fiche: TicketFiche, onChange: (TicketFiche) -> Unit) {
 
         // TVA par taux : lignes éditables (taux % + montant).
         Text("TVA par taux", style = MaterialTheme.typography.labelMedium)
-        fiche.tvaParTaux.forEachIndexed { index, ligne ->
+        fun publierTva() {
+            onChange(fiche.copy(tvaParTaux = tvaRows.map { TicketsTva(taux = it.taux, montant = it.montant) }))
+        }
+        tvaRows.forEachIndexed { index, ligne ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = fmtNombre(ligne.taux),
+                    value = ligne.tauxText,
                     onValueChange = { v ->
-                        val taux = parseDouble(v) ?: return@OutlinedTextField
-                        onChange(fiche.copy(tvaParTaux = fiche.tvaParTaux.toMutableList().also { it[index] = ligne.copy(taux = taux) }))
+                        tvaRows[index] = ligne.copy(taux = parseDouble(v) ?: ligne.taux, tauxText = v)
+                        publierTva()
                     },
                     label = { Text("Taux %") }, singleLine = true, modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
-                    value = ligne.montant?.let { fmtNombre(it) } ?: "",
+                    value = ligne.montantText,
                     onValueChange = { v ->
-                        onChange(fiche.copy(tvaParTaux = fiche.tvaParTaux.toMutableList().also { it[index] = ligne.copy(montant = parseDouble(v)) }))
+                        tvaRows[index] = ligne.copy(montant = parseDouble(v), montantText = v)
+                        publierTva()
                     },
                     label = { Text("Montant") }, singleLine = true, modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = { onChange(fiche.copy(tvaParTaux = fiche.tvaParTaux.filterIndexed { i, _ -> i != index })) }) {
+                IconButton(onClick = {
+                    tvaRows.removeAt(index)
+                    publierTva()
+                }) {
                     Icon(Icons.Default.Delete, contentDescription = "Retirer la ligne TVA")
                 }
             }
         }
-        TextButton(onClick = { onChange(fiche.copy(tvaParTaux = fiche.tvaParTaux + TicketsTva(taux = 20.0, montant = null))) }) {
+        TextButton(onClick = {
+            tvaRows.add(TvaUiRow(taux = 20.0, tauxText = "20", montant = null, montantText = ""))
+            publierTva()
+        }) {
             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une ligne TVA")
         }
 
@@ -384,6 +407,13 @@ private fun FicheEditor(fiche: TicketFiche, onChange: (TicketFiche) -> Unit) {
         }
     }
 }
+
+private data class TvaUiRow(
+    val taux: Double,
+    val tauxText: String,
+    val montant: Double?,
+    val montantText: String,
+)
 
 private fun parseDouble(raw: String): Double? {
     val v = raw.trim().replace(',', '.').replace("\u00A0", "").replace(" ", "")

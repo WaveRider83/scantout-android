@@ -3231,7 +3231,9 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 }
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = {
-                OcrSelectionStore.saveText(context, file.name, editedText)
+                // LaunchedEffect(editedText) persiste déjà le texte ; ne jamais écraser l'OCR
+                // stocké avec un "" tant que runOcr()/restoreSelection() n'a pas rempli editedText.
+                if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
                 shareDetailDialog = true
             }) {
                 Icon(Icons.Default.Share, contentDescription = "Partager")
@@ -3241,7 +3243,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             }
             if (estNdf) {
                 IconButton(modifier = Modifier.size(48.dp), onClick = {
-                    OcrSelectionStore.saveText(context, file.name, editedText)
+                    if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
                     showFiche = true
                 }) {
                     Icon(Icons.Default.Description, contentDescription = "Fiche NDF")
