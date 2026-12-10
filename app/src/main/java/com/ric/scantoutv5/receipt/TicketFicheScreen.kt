@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ric.scantoutv5.ForegroundPriority
 import com.ric.scantoutv5.GroupsStore
 import com.ric.scantoutv5.NdfAuto
 import com.ric.scantoutv5.NdfDetectStore
@@ -76,6 +77,9 @@ fun TicketFicheScreen(
     groupId: String? = null,
 ) {
     val context = LocalContext.current
+    // Fiche ouverte = priorité utilisateur : le fond (NDF, BackgroundWork) se met en pause
+    // pendant que l'utilisateur contrôle la fiche (exigence Ric 10/12).
+    ForegroundPriority("fiche")
     var loaded by remember { mutableStateOf(false) }
     var fiches by remember { mutableStateOf<Map<String, TicketFiche>>(emptyMap()) }
     var expanded by remember { mutableStateOf<String?>(null) }

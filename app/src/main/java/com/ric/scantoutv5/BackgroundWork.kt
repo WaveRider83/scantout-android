@@ -23,6 +23,10 @@ import java.util.concurrent.Executors
  * File unique basse priorité pour les traitements de fond (compression, OCR sync, rétro-balayage).
  * Sérialisée : un seul job à la fois, thread THREAD_PRIORITY_LOWEST.
  * [active] = nombre de jobs en cours (0/1 en pratique) — observé par [BackgroundWorkBadge].
+ *
+ * Chaque job soumis attend la fin de la priorité utilisateur ([ForegroundGate]) : une capture en
+ * cours de traitement ou une capture ouverte passe avant tout traitement de fond (exigence Ric
+ * 10/12). `run()` reste immédiat : les appelants inline sont déjà dans un chemin utilisateur.
  */
 object BackgroundWork {
     val active = mutableIntStateOf(0)
@@ -31,9 +35,12 @@ object BackgroundWork {
         Thread(r, "scantout-bg").apply { priority = Thread.MIN_PRIORITY }
     }
 
-    /** Soumet un job bloquant sur le thread basse priorité. */
+    /** Soumet un job bloquant sur le thread basse priorité (mis en pause si l'utilisateur contrôle). */
     fun submit(tag: String, work: () -> Unit) {
-        exec.execute { run(tag, work) }
+        exec.execute {
+            ForegroundGate.awaitResumeBlocking(tag)
+            run(tag, work)
+        }
     }
 
     /** Exécute [work] en comptant le job (pour les appelants déjà sur un thread/coroutine). */
