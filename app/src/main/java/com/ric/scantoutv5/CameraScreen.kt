@@ -301,6 +301,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var sensitivity by remember { mutableStateOf(Settings.ocvSensitivity(context)) }
     // Flag de terrain P3 (prior de forme rigide de l'overlay) : OFF par défaut.
     var overlayRigid by remember { mutableStateOf(Settings.overlayRigidPrior(context)) }
+    // Flag d'outillage P4 (capture « shake » de calibration gyro) : OFF par défaut.
+    var calibCapture by remember { mutableStateOf(Settings.gyroCalibCapture(context)) }
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
     // Trait ancré (double tap sur un long bord) : overlay + pastille dédiés.
     val docLineState = remember { mutableStateOf<List<LineAnchorFrame>>(emptyList()) }
@@ -1127,7 +1129,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
-        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, rigidPrior = overlayRigid, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad)
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, rigidPrior = overlayRigid, calibCapture = calibCapture, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad)
         // Trait ancré : surlignage au-dessus du cadre OCV (ambre), visible même sans quad.
         LineAnchorOverlay(docLineState, niveauLevel)
         DisposableEffect(Unit) {
@@ -1772,6 +1774,17 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 Settings.setOverlayRigidPrior(context, overlayRigid)
                             }
                         )
+                        // P4.2 — outillage de terrain : capture « shake » pour la calibration gyro
+                        // (gyro + quads haute confiance → CSV dans filesDir). Aucune constante n'est
+                        // déduite dans l'app : le fit se fait hors app. OFF par défaut.
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Science, contentDescription = null) },
+                            text = { Text(if (calibCapture) "Capture calib gyro : ON" else "Capture calib gyro : OFF") },
+                            onClick = {
+                                calibCapture = !calibCapture
+                                Settings.setGyroCalibCapture(context, calibCapture)
+                            }
+                        )
                     }
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Brightness6, contentDescription = null) },
@@ -2071,10 +2084,19 @@ private class OverlayRotator(context: android.content.Context) :
     RotationSource, QuadProjector {
 
     private val imu = ImuSource.get(context)
+    /**
+     * Calibration rotation-seule du modèle (P4) : identité tant qu'aucune capture « shake » n'a
+     * été fittée pour ce `Build.MODEL` (voir [ImuCalibration.byModel]).
+     */
+    private val calib = ImuCalibration.forThisDevice()
     private var sensorOrientation = 90
     private var focalRatio = GyroProjector.FALLBACK_FOCAL_RATIO
     private val imgBuf = FloatArray(8)
     private val outBuf = FloatArray(8)
+
+    /** Valeurs réellement utilisées, pour l'outillage de capture de calibration. */
+    val focalRatioUsed: Float get() = focalRatio
+    val sensorOrientationUsed: Int get() = sensorOrientation
 
     var rotDeg = 0
         set(v) { field = ((v % 360) + 360) % 360 }
@@ -2085,6 +2107,7 @@ private class OverlayRotator(context: android.content.Context) :
 
     init {
         loadCharacteristics(context)
+        android.util.Log.i("ScantoutDoc", "gyro-calib: modèle=${android.os.Build.MODEL} → ${calib.describe()}")
     }
 
     /** Vrai si la chaîne gyro est utilisable (capteur présent + géométrie connue). */
@@ -2119,7 +2142,10 @@ private class OverlayRotator(context: android.content.Context) :
 
     override fun rotationBetween(fromNs: Long, toNs: Long): FloatArray? {
         val rv = imu.rotationBetween(fromNs, toNs) ?: return null
-        return GyroProjector.deviceToRaw(rv, sensorOrientation)
+        val raw = GyroProjector.deviceToRaw(rv, sensorOrientation)
+        // P4 : calibration rotation-seule du modèle, appliquée DANS le repère caméra brut (là où
+        // vivent les offsets de montage). Identité ⇒ retour strictement identique à P1.
+        return if (calib.isIdentity) raw else calib.apply(raw)
     }
 
     override fun project(quadScreen: FloatArray, rvRaw: FloatArray): FloatArray? {
@@ -2153,7 +2179,7 @@ private class OverlayRotator(context: android.content.Context) :
  * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
  */
 @Composable
-private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, rigidPrior: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null) {
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, rigidPrior: Boolean = false, calibCapture: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null) {
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
@@ -2177,6 +2203,13 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         tracker.rotationSource = rotator
         tracker.projector = rotator
     }
+    // P4.2 : outil de capture de calibration (« shake ») armé par le flag Settings. Armé ⇒ chaque
+    // quad publié + chaque échantillon gyro partent dans un CSV de filesDir (GyroCalibCapture) ;
+    // désarmé ⇒ aucune écriture, aucun abonnement. Aucun effet sur l'overlay lui-même.
+    LaunchedEffect(calibCapture) {
+        if (calibCapture) GyroCalibCapture.start(ctx) else GyroCalibCapture.stop()
+    }
+    DisposableEffect(Unit) { onDispose { GyroCalibCapture.stop() } }
     // Taille de la vue : le tracker travaille en px ÉCRAN (contrat de OverlayTracker) → on lui passe
     // le quad déjà projeté (mapToView), et le dessin n'applique plus aucune projection.
     val viewSize = remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
@@ -2235,6 +2268,17 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                     if (p.size == 4) {
                         fedPostNs[0] = key
                         fedAtNs[0] = drawNs
+                        // P4.2 : capture de calibration — quad en px IMAGE (repère du fit, pas celui
+                        // de l'affichage) + géométrie de la frame, uniquement si l'outil est armé.
+                        if (GyroCalibCapture.active && pub.quad.size == 4) {
+                            val q = pub.quad
+                            val imgPx = FloatArray(8) { i ->
+                                if (i % 2 == 0) q[i / 2].x else q[i / 2].y
+                            }
+                            GyroCalibCapture.onQuad(
+                                pub, rotator.focalRatioUsed, rotator.sensorOrientationUsed, imgPx
+                            )
+                        }
                         tracker.viewWidthPx = vs.width.toFloat()
                         tracker.viewHeightPx = vs.height.toFloat()
                         tracker.onFrame(
