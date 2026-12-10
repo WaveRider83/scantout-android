@@ -70,6 +70,9 @@ fun GroupEditScreen(
     BackHandler { flushSave.value(); onClose() }
     var reload by remember { mutableIntStateOf(0) }
     var openCapture by remember { mutableStateOf<java.io.File?>(null) }
+    // Fiche NDF du groupe : visible si au moins une capture est reconnue NDF (fiche existante ou
+    // OCR classé en ticket). Aucune analyse n'est relancée ici.
+    var showFiche by remember { mutableStateOf(false) }
     val group = remember(reload) { GroupsStore.byId(context, groupId) }
     openCapture?.let { cap ->
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -78,6 +81,12 @@ fun GroupEditScreen(
                 openCapture = nf
                 reload++
             })
+        }
+        return
+    }
+    if (showFiche) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            com.ric.scantoutv5.receipt.TicketFicheScreen(groupId = groupId, onClose = { showFiche = false })
         }
         return
     }
@@ -158,12 +167,20 @@ fun GroupEditScreen(
             persistIfChanged(showToast = true)
         }
         SideEffect { flushSave.value = { persistIfChanged(showToast = false) } }
+        val groupEstNdf = remember(ocrTexts, reload) {
+            group.pages.any { n ->
+                TicketsStore.has(context, n) || com.ric.scantoutv5.receipt.texteEstNdf(ocrTexts[n])
+            }
+        }
         Column(Modifier.fillMaxSize().imePadding()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
                 IconButton(modifier = Modifier.size(48.dp), onClick = { flushSave.value(); onClose() }) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
                 Text("Fiche groupe", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
                 IconButton(modifier = Modifier.size(48.dp), onClick = { showShare = true }) { Icon(Icons.Default.Share, contentDescription = "Partager le groupe") }
+                if (groupEstNdf) {
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { showFiche = true }) { Icon(Icons.Default.Description, contentDescription = "Fiche NDF du groupe") }
+                }
                 onCreateDocument?.let { act ->
                     IconButton(modifier = Modifier.size(48.dp), onClick = { act(groupId) }) { Icon(Icons.Default.Description, contentDescription = "Créer un document pour ce groupe") }
                 }

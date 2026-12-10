@@ -1,0 +1,400 @@
+package com.ric.scantoutv5.receipt
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.ric.scantoutv5.GroupsStore
+import com.ric.scantoutv5.OcrSelectionStore
+import com.ric.scantoutv5.TicketsStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.LocalTime
+import java.util.Locale
+
+/**
+ * Fiche « note de frais » d'une capture ou d'un groupe de captures.
+ *
+ * Ouverte depuis une capture (point d'entrée `captureName`) ou depuis un groupe (`groupId`).
+ * Affiche les champs de la fiche, les **totaux calculés** ([totauxTickets]) et une section
+ * **notes dynamiques** (ajout/suppression de lignes, nom facultatif = [TicketChamp]).
+ *
+ * - Pré-remplissage : si aucune fiche n'existe encore, elle est construite depuis l'OCR déjà
+ *   stocké via [ticketFromRecord] ; jamais depuis un modèle de vision.
+ * - Persistance : [TicketsStore] (atomique, clé = nom de fichier de la capture).
+ * - **Aucun renommage** : cette fiche ne touche jamais au nom du fichier de capture.
+ */
+@Composable
+fun TicketFicheScreen(
+    onClose: () -> Unit,
+    captureName: String? = null,
+    groupId: String? = null,
+) {
+    val context = LocalContext.current
+    var loaded by remember { mutableStateOf(false) }
+    var fiches by remember { mutableStateOf<Map<String, TicketFiche>>(emptyMap()) }
+    var expanded by remember { mutableStateOf<String?>(null) }
+    var dirty by remember { mutableStateOf(false) }
+
+    val names: List<String> = remember(captureName, groupId) {
+        when {
+            captureName != null -> listOf(captureName)
+            groupId != null -> GroupsStore.byId(context, groupId)?.pages?.toList() ?: emptyList()
+            else -> emptyList()
+        }
+    }
+
+    suspend fun charger() {
+        val result = withContext(Dispatchers.IO) {
+            val out = LinkedHashMap<String, TicketFiche>()
+            names.forEach { name ->
+                val existing = TicketsStore.get(context, name)
+                if (existing != null) {
+                    out[name] = existing
+                } else {
+                    val texte = OcrSelectionStore.loadText(context, name)
+                    val record = texte?.takeIf { it.isNotBlank() }?.let { ReceiptParser.parse(it) }
+                    // En mode groupe, on ne garde que les captures réellement NDF ; en mode
+                    // capture on affiche toujours la fiche demandée (l'entrée n'est visible que
+                    // si la capture est NDF).
+                    if (captureName != null || (record != null && record.categorie != Categorie.A_CLASSER)) {
+                        out[name] = ticketFromRecord(record)
+                    }
+                }
+            }
+            out
+        }
+        fiches = result
+        expanded = when {
+            captureName != null -> captureName
+            else -> result.keys.firstOrNull()
+        }
+        loaded = true
+    }
+
+    LaunchedEffect(names) { charger() }
+
+    fun persist() {
+        val toWrite = fiches
+        TicketsStore.putAll(context, toWrite)
+        dirty = false
+    }
+
+    fun close() {
+        if (dirty && fiches.isNotEmpty()) persist()
+        onClose()
+    }
+
+    BackHandler { close() }
+
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { close() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("Fiche NDF", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (captureName != null) captureName else "Groupe · ${names.size} capture(s)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = { persist() }) {
+                    Icon(Icons.Default.Save, contentDescription = "Enregistrer")
+                }
+            }
+            HorizontalDivider()
+
+            if (!loaded) {
+                Row(Modifier.fillMaxWidth().padding(24.dp), horizontalArrangement = Arrangement.Center) {
+                    CircularProgressIndicator()
+                }
+                return@Column
+            }
+            if (fiches.isEmpty()) {
+                Text("Aucune capture NDF dans ce groupe.", Modifier.padding(24.dp))
+                return@Column
+            }
+
+            val totaux = totauxTickets(fiches.values)
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TotauxCard(totaux)
+                fiches.keys.forEach { name ->
+                    val fiche = fiches.getValue(name)
+                    val ouvert = expanded == name
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            Modifier.weight(1f).clickable { expanded = if (ouvert) null else name },
+                        ) {
+                            Text(
+                                listOfNotNull(
+                                    fiche.date?.toString() ?: name,
+                                    fiche.lieu,
+                                    fiche.type,
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                fiche.ttc?.let { String.format(Locale.FRANCE, "%.2f €", it) } ?: "montant ?",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (names.size > 1) {
+                            IconButton(onClick = { expanded = if (ouvert) null else name }) {
+                                Icon(
+                                    if (ouvert) Icons.Default.Close else Icons.Default.Edit,
+                                    contentDescription = if (ouvert) "Replier" else "Modifier",
+                                )
+                            }
+                        }
+                    }
+                    if (captureName != null || ouvert) {
+                        key(name) {
+                            FicheEditor(fiche) { maj ->
+                                fiches = fiches + (name to maj)
+                                dirty = true
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+/** Résumé des totaux calculés d'un ensemble de fiches. */
+@Composable
+private fun TotauxCard(t: TicketTotaux) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("Totaux", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            TotalLigne("Tickets", t.nb.toString())
+            TotalLigne("TTC", euros(t.ttc))
+            TotalLigne("TVA", euros(t.tva))
+            t.tvaParTaux.forEach { (taux, montant) -> TotalLigne("TVA ${pourcent(taux)}", euros(montant)) }
+            TotalLigne("Carte", euros(t.carte))
+            TotalLigne("Hors carte", euros(t.horsCarte))
+            if (t.sansMontant > 0) TotalLigne("Sans montant", "${t.sansMontant}")
+        }
+    }
+}
+
+@Composable
+private fun TotalLigne(label: String, valeur: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(120.dp))
+        Text(valeur, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** Éditeur de tous les champs d'une fiche + notes dynamiques. */
+@Composable
+private fun FicheEditor(fiche: TicketFiche, onChange: (TicketFiche) -> Unit) {
+    // États texte locaux pour les champs numériques/dates : permettent une saisie libre sans
+    // perdre les caractères intermédiaires d'une valeur encore incomplète. Initialisés une seule
+    // fois par composition (l'éditeur est encadré par key(captureName)), pas re-keyés sur la
+    // valeur parsée — sinon une saisie partielle (date invalide) remettrait le champ à vide.
+    var dateText by remember { mutableStateOf(fiche.date?.toString() ?: "") }
+    var heureText by remember { mutableStateOf(fiche.heure?.toString() ?: "") }
+    var ttcText by remember { mutableStateOf(fiche.ttc?.let { fmtNombre(it) } ?: "") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = dateText,
+                onValueChange = {
+                    dateText = it
+                    onChange(fiche.copy(date = it.trim().takeIf { s -> s.isNotEmpty() }?.let { s -> runCatching { LocalDate.parse(s) }.getOrNull() }))
+                },
+                label = { Text("Date (AAAA-MM-JJ)") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = heureText,
+                onValueChange = {
+                    heureText = it
+                    onChange(fiche.copy(heure = it.trim().takeIf { s -> s.isNotEmpty() }?.let { s -> runCatching { LocalTime.parse(s) }.getOrNull() }))
+                },
+                label = { Text("Heure (HH:mm)") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        OutlinedTextField(
+            value = fiche.lieu.orEmpty(),
+            onValueChange = { onChange(fiche.copy(lieu = it.takeIf { v -> v.isNotBlank() })) },
+            label = { Text("Lieu") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = fiche.ville.orEmpty(),
+            onValueChange = { onChange(fiche.copy(ville = it.takeIf { v -> v.isNotBlank() })) },
+            label = { Text("Ville") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = fiche.type.orEmpty(),
+            onValueChange = { onChange(fiche.copy(type = it.takeIf { v -> v.isNotBlank() })) },
+            label = { Text("Type") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = ttcText,
+            onValueChange = {
+                ttcText = it
+                onChange(fiche.copy(ttc = parseDouble(it)))
+            },
+            label = { Text("Montant TTC (€)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Text("Paiement", style = MaterialTheme.typography.labelMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = fiche.carte == null, onClick = { onChange(fiche.copy(carte = null)) }, label = { Text("Non renseigné") })
+            FilterChip(selected = fiche.carte == true, onClick = { onChange(fiche.copy(carte = true)) }, label = { Text("Carte") })
+            FilterChip(selected = fiche.carte == false, onClick = { onChange(fiche.copy(carte = false)) }, label = { Text("Espèces") })
+        }
+
+        // TVA par taux : lignes éditables (taux % + montant).
+        Text("TVA par taux", style = MaterialTheme.typography.labelMedium)
+        fiche.tvaParTaux.forEachIndexed { index, ligne ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = fmtNombre(ligne.taux),
+                    onValueChange = { v ->
+                        val taux = parseDouble(v) ?: return@OutlinedTextField
+                        onChange(fiche.copy(tvaParTaux = fiche.tvaParTaux.toMutableList().also { it[index] = ligne.copy(taux = taux) }))
+                    },
+                    label = { Text("Taux %") }, singleLine = true, modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = ligne.montant?.let { fmtNombre(it) } ?: "",
+                    onValueChange = { v ->
+                        onChange(fiche.copy(tvaParTaux = fiche.tvaParTaux.toMutableList().also { it[index] = ligne.copy(montant = parseDouble(v)) }))
+                    },
+                    label = { Text("Montant") }, singleLine = true, modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { onChange(fiche.copy(tvaParTaux = fiche.tvaParTaux.filterIndexed { i, _ -> i != index })) }) {
+                    Icon(Icons.Default.Delete, contentDescription = "Retirer la ligne TVA")
+                }
+            }
+        }
+        TextButton(onClick = { onChange(fiche.copy(tvaParTaux = fiche.tvaParTaux + TicketsTva(taux = 20.0, montant = null))) }) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une ligne TVA")
+        }
+
+        OutlinedTextField(
+            value = fiche.refExterne.orEmpty(),
+            onValueChange = { onChange(fiche.copy(refExterne = it.takeIf { v -> v.isNotBlank() })) },
+            label = { Text("Référence externe") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = fiche.noteAnomalie.orEmpty(),
+            onValueChange = { onChange(fiche.copy(noteAnomalie = it.takeIf { v -> v.isNotBlank() })) },
+            label = { Text("Note d'anomalie") }, modifier = Modifier.fillMaxWidth(),
+        )
+
+        // Notes dynamiques : lignes nom facultatif + valeur libre.
+        Text("Notes dynamiques", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        fiche.champs.forEachIndexed { index, champ ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = champ.nom.orEmpty(),
+                    onValueChange = { v ->
+                        onChange(fiche.copy(champs = fiche.champs.toMutableList().also { it[index] = champ.copy(nom = v.takeIf { n -> n.isNotBlank() }) }))
+                    },
+                    label = { Text("Nom (optionnel)") }, singleLine = true, modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = champ.valeur,
+                    onValueChange = { v ->
+                        onChange(fiche.copy(champs = fiche.champs.toMutableList().also { it[index] = champ.copy(valeur = v) }))
+                    },
+                    label = { Text("Valeur") }, singleLine = true, modifier = Modifier.weight(1.4f),
+                )
+                IconButton(onClick = { onChange(fiche.copy(champs = fiche.champs.filterIndexed { i, _ -> i != index })) }) {
+                    Icon(Icons.Default.Delete, contentDescription = "Retirer la ligne")
+                }
+            }
+        }
+        TextButton(onClick = { onChange(fiche.copy(champs = fiche.champs + TicketChamp(nom = null, valeur = ""))) }) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une note")
+        }
+    }
+}
+
+private fun parseDouble(raw: String): Double? {
+    val v = raw.trim().replace(',', '.').replace("\u00A0", "").replace(" ", "")
+    if (v.isEmpty()) return null
+    return v.toDoubleOrNull()?.takeIf { it.isFinite() }
+}
+
+private fun fmtNombre(x: Double): String =
+    if (x == x.toLong().toDouble()) x.toLong().toString()
+    else String.format(Locale.FRANCE, "%.2f", x)
+
+private fun euros(v: Double): String = String.format(Locale.FRANCE, "%.2f €", v)
+
+private fun pourcent(v: Double): String = v.toString().replace('.', ',') + " %"

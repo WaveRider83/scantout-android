@@ -272,8 +272,10 @@ class ReceiptParserTest {
             File("app/src/main/java/com/ric/scantoutv5/receipt"),
         )
         val dir = dossiers.firstOrNull { it.isDirectory } ?: throw AssertionError("package receipt introuvable")
-        // L'écran Compose est la seule pièce Android du package : elle n'est pas du parsing.
-        val sources = dir.listFiles { f -> f.name.endsWith(".kt") && f.name != "ReceiptScreen.kt" }.orEmpty()
+        // Les écrans Compose sont les seules pièces Android du package : elles ne sont pas du parsing.
+        // Tout le reste (modèles, parseur, lieux, pré-remplissage OCR) doit rester du Kotlin pur.
+        val ecransAndroid = setOf("ReceiptScreen.kt", "TicketFicheScreen.kt")
+        val sources = dir.listFiles { f -> f.name.endsWith(".kt") && f.name !in ecransAndroid }.orEmpty()
         assertTrue("aucune source trouvée dans $dir", sources.isNotEmpty())
         sources.forEach { f ->
             val texte = f.readText()
