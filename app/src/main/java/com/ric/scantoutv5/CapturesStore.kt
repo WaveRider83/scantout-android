@@ -219,5 +219,8 @@ object CapturesStore {
         // cascade de GroupsStore.delete, qui passe par ici pour chaque page) et de sa détection.
         TicketsStore.remove(context, file.name)
         NdfDetectStore.remove(context, file.name)
+        // La note dynamique vit avec l'OCR de la capture : elle suit la capture (source de vérité
+        // unique, aucun orphelin dans `ocr_selection.json`).
+        CaptureNotes.remove(context, file.name)
     }
 }

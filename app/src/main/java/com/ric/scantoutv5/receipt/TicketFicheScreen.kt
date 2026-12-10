@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ric.scantoutv5.CaptureNotes
 import com.ric.scantoutv5.ForegroundPriority
 import com.ric.scantoutv5.GroupsStore
 import com.ric.scantoutv5.NdfAuto
@@ -88,6 +89,11 @@ fun TicketFicheScreen(
     ForegroundPriority("fiche")
     var loaded by remember { mutableStateOf(false) }
     var fiches by remember { mutableStateOf<Map<String, TicketFiche>>(emptyMap()) }
+    // Notes dynamiques : elles n'appartiennent PAS à la fiche (tickets.json) mais à la capture,
+    // stockées avec son OCR ([CaptureNotes]). Deux points d'édition (cet écran et la fiche
+    // capture) sur la MÊME donnée — jamais deux copies.
+    var champsParCapture by remember { mutableStateOf<Map<String, List<TicketChamp>>>(emptyMap()) }
+    var champsDirty by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expanded by remember { mutableStateOf<String?>(null) }
     var dirty by remember { mutableStateOf(false) }
 
@@ -108,11 +114,26 @@ fun TicketFicheScreen(
             val existantes = TicketsStore.load(context)
             val etats = NdfDetectStore.load(context)
             val textes = OcrSelectionStore.allTexts(context)
+            // Notes stockées avec l'OCR de la capture (une seule lecture pour tout l'écran).
+            val notes = OcrSelectionStore.loadAllNotes(context).toMutableMap()
             val out = LinkedHashMap<String, TicketFiche>()
+            val migrees = LinkedHashMap<String, TicketFiche>()
             names.forEach { name ->
                 val existing = existantes[name]
                 if (existing != null) {
-                    out[name] = existing
+                    // Migration one-shot : avant cette carte, les notes dynamiques étaient un
+                    // champ de la fiche (`tickets.json`). Elles sont déplacées vers le store de
+                    // la capture et retirées de la fiche — une seule source de vérité ensuite.
+                    if (!notes.containsKey(name) && NotesCapture.aDuContenu(existing.champs)) {
+                        notes[name] = existing.champs
+                        OcrSelectionStore.saveNote(context, name, existing.champs)
+                    }
+                    if (existing.champs.isNotEmpty()) {
+                        migrees[name] = existing.copy(champs = emptyList())
+                        out[name] = migrees[name]!!
+                    } else {
+                        out[name] = existing
+                    }
                     return@forEach
                 }
                 // Détection héritée de NDF 4 (avant la création automatique) : on l'affiche, elle
@@ -129,12 +150,14 @@ fun TicketFicheScreen(
                     out[name] = ticketFromRecord(record)
                 }
             }
-            out
+            if (migrees.isNotEmpty()) TicketsStore.putAll(context, migrees)
+            out to out.keys.associateWith { notes[it].orEmpty() }
         }
-        fiches = result
+        fiches = result.first
+        champsParCapture = result.second
         expanded = when {
             captureName != null -> captureName
-            else -> result.keys.firstOrNull()
+            else -> result.first.keys.firstOrNull()
         }
         loaded = true
     }
@@ -144,6 +167,9 @@ fun TicketFicheScreen(
     fun persist() {
         val toWrite = fiches
         TicketsStore.putAll(context, toWrite)
+        // Les notes vont au store de la capture (avec l'OCR), pas dans tickets.json.
+        champsDirty.forEach { name -> CaptureNotes.save(context, name, champsParCapture[name].orEmpty()) }
+        champsDirty = emptySet()
         dirty = false
     }
 
@@ -152,7 +178,9 @@ fun TicketFicheScreen(
      * écriture pour une capture qui n'a pas de fiche). Aucune création de fiche ici.
      */
     fun close() {
-        if (dirty && fiches.isNotEmpty()) persist()
+        // Les notes vivent hors de la fiche (store de la capture) : une note modifiée doit être
+        // enregistrée même si aucun champ de fiche n'a changé.
+        if ((dirty || champsDirty.isNotEmpty()) && fiches.isNotEmpty()) persist()
         names.forEach { name -> runCatching { NdfAuto.marquerDispo(context, name) } }
         onClose()
     }
@@ -263,7 +291,14 @@ fun TicketFicheScreen(
                     }
                     if (captureName != null || ouvert) {
                         key(name) {
-                            FicheEditor(fiche) { maj ->
+                            FicheEditor(
+                                fiche = fiche,
+                                champs = champsParCapture[name].orEmpty(),
+                                onChampsChange = { nouveaux ->
+                                    champsParCapture = champsParCapture + (name to nouveaux)
+                                    champsDirty = champsDirty + name
+                                },
+                            ) { maj ->
                                 fiches = fiches + (name to maj)
                                 dirty = true
                             }
@@ -306,9 +341,14 @@ private fun TotalLigne(label: String, valeur: String) {
     }
 }
 
-/** Éditeur de tous les champs d'une fiche + notes dynamiques. */
+/** Éditeur de tous les champs d'une fiche + notes dynamiques (notes = données de la capture). */
 @Composable
-private fun FicheEditor(fiche: TicketFiche, onChange: (TicketFiche) -> Unit) {
+private fun FicheEditor(
+    fiche: TicketFiche,
+    champs: List<TicketChamp>,
+    onChampsChange: (List<TicketChamp>) -> Unit,
+    onChange: (TicketFiche) -> Unit,
+) {
     // États texte locaux pour les champs numériques/dates : permettent une saisie libre sans
     // perdre les caractères intermédiaires d'une valeur encore incomplète. Initialisés une seule
     // fois par composition (l'éditeur est encadré par key(captureName)), pas re-keyés sur la
@@ -434,30 +474,37 @@ private fun FicheEditor(fiche: TicketFiche, onChange: (TicketFiche) -> Unit) {
             label = { Text("Note d'anomalie") }, modifier = Modifier.fillMaxWidth(),
         )
 
-        // Notes dynamiques : lignes nom facultatif + valeur libre.
+        // Notes dynamiques de la capture : lignes nom facultatif + valeur libre. Stockées avec
+        // l'OCR de la capture ([CaptureNotes]) : les mêmes lignes s'éditent depuis la fiche
+        // capture, ce ne sont pas des copies.
         Text("Notes dynamiques", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-        fiche.champs.forEachIndexed { index, champ ->
+        Text(
+            "Enregistrées avec la capture — visibles aussi dans la fiche capture et dans tous les exports.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        champs.forEachIndexed { index, champ ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = champ.nom.orEmpty(),
                     onValueChange = { v ->
-                        onChange(fiche.copy(champs = fiche.champs.toMutableList().also { it[index] = champ.copy(nom = v.takeIf { n -> n.isNotBlank() }) }))
+                        onChampsChange(champs.toMutableList().also { it[index] = champ.copy(nom = v.takeIf { n -> n.isNotBlank() }) })
                     },
                     label = { Text("Nom (optionnel)") }, singleLine = true, modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
                     value = champ.valeur,
                     onValueChange = { v ->
-                        onChange(fiche.copy(champs = fiche.champs.toMutableList().also { it[index] = champ.copy(valeur = v) }))
+                        onChampsChange(champs.toMutableList().also { it[index] = champ.copy(valeur = v) })
                     },
                     label = { Text("Valeur") }, singleLine = true, modifier = Modifier.weight(1.4f),
                 )
-                IconButton(onClick = { onChange(fiche.copy(champs = fiche.champs.filterIndexed { i, _ -> i != index })) }) {
+                IconButton(onClick = { onChampsChange(champs.filterIndexed { i, _ -> i != index }) }) {
                     Icon(Icons.Default.Delete, contentDescription = "Retirer la ligne")
                 }
             }
         }
-        TextButton(onClick = { onChange(fiche.copy(champs = fiche.champs + TicketChamp(nom = null, valeur = ""))) }) {
+        TextButton(onClick = { onChampsChange(champs + TicketChamp(nom = null, valeur = "")) }) {
             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une note")
         }
     }
