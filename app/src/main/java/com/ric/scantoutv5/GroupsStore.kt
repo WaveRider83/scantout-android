@@ -375,6 +375,8 @@ object GroupsStore {
         // Hook NDF : la fiche tickets.json est cléée par nom de fichier — elle doit suivre.
         // C'est ICI le point unique de propagation des renommages (AutoRename, CaptureDetail).
         TicketsStore.renameKey(context, oldName, newName)
+        // Une détection en attente (ou refusée) suit le fichier de la même façon.
+        NdfDetectStore.renameKey(context, oldName, newName)
     }
 
     /** Noms de fichiers appartenant à au moins un groupe. */

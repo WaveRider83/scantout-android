@@ -169,17 +169,17 @@ fun GroupEditScreen(
             persistIfChanged(showToast = true)
         }
         SideEffect { flushSave.value = { persistIfChanged(showToast = false) } }
-        val groupEstNdf = remember(ocrTexts, reload) {
-            group.pages.any { n ->
-                TicketsStore.has(context, n) || com.ric.scantoutv5.receipt.texteEstNdf(ocrTexts[n])
-            }
+        // Badges NDF (détection post-capture) : une seule lecture des stores pour tout le groupe.
+        // Un refus explicite ne réaffiche jamais de fiche (NdfAuto.badge/badges).
+        val badgesNdf = remember(group.pages, ocrTexts, reload, NdfAuto.revision) {
+            NdfAuto.badges(context, group.pages, ocrTexts)
         }
+        val groupEstNdf = remember(badgesNdf) { badgesNdf.values.any { it != BadgeNdf.AUCUN } }
         // Contrôle POST-HOC, lecture seule : captures détectées NDF dont le nom ne suit pas
         // AAAA-MM-JJ_LIEU. Aucun renommage automatique — le badge ne fait que signaler.
-        val nbNomsHorsFormat = remember(captures, ocrTexts) {
+        val nbNomsHorsFormat = remember(captures, badgesNdf) {
             captures.count { f ->
-                val t = ocrTexts[f.name]
-                t != null && texteEstNdf(t) && !NdfName.estNomNdf(f.name)
+                badgesNdf[f.name]?.let { it != BadgeNdf.AUCUN } == true && !NdfName.estNomNdf(f.name)
             }
         }
         Column(Modifier.fillMaxSize().imePadding()) {
@@ -506,7 +506,7 @@ fun GroupEditScreen(
                                 maxLines = 1,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (text != null && texteEstNdf(text) && !NdfName.estNomNdf(f.name)) {
+                            if (badgesNdf[f.name]?.let { it != BadgeNdf.AUCUN } == true && !NdfName.estNomNdf(f.name)) {
                                 Text(
                                     "Nom hors format NDF (AAAA-MM-JJ_LIEU)",
                                     style = MaterialTheme.typography.labelSmall,
