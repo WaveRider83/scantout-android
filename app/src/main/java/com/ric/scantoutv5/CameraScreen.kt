@@ -454,7 +454,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 
     // Post-traitement commun (capture simple et rafale) : recadrage, compression, analyse, groupe, historique.
     // [gidAtTrigger] = groupe actif au moment du déclenchement (figé par l'appelant) ; null = relecture fraîche.
-    fun processCaptured(out0: File, gidAtTrigger: String? = null) {
+    //
+    // Pause/reprise (Ric 10/12) : tout le post-traitement est une **section prioritaire** — le fond
+    // (NDF, BackgroundWork) attend qu'elle soit terminée, et la détection NDF lancée en fin de
+    // fonction ne démarre qu'après la libération (elle passe par ForegroundGate.awaitResume).
+    fun processCapturedInterne(out0: File, gidAtTrigger: String? = null) {
         var out = out0
         // Assignation au groupe actif AVANT tout traitement lourd (recadrage, compression, OCR) :
         // ces étapes ne doivent pas pouvoir faire perdre le classement de la capture.
@@ -501,6 +505,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         if (politiqueNdf != PolitiqueNdf.AUCUNE) {
             val appCtx = context.applicationContext
             NdfAuto.detectionScope.launch {
+            // Pause/reprise : la détection attend la fin de la priorité utilisateur (capture en
+            // cours de post-traitement, capture ouverte) — exigence Ric 10/12.
+            ForegroundGate.awaitResume("ndf")
             val t0 = System.currentTimeMillis()
             BackgroundWork.begin("ndf")
             try {
@@ -538,6 +545,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
         }
         lastCaptured = out
+    }
+
+    /** Capture = section prioritaire : le fond (NDF, BackgroundWork) attend la fin du post-traitement. */
+    fun processCaptured(out0: File, gidAtTrigger: String? = null) {
+        val leave = ForegroundGate.enter("capture")
+        try {
+            processCapturedInterne(out0, gidAtTrigger)
+        } finally {
+            leave()
+        }
     }
 
     // Prise de vue unique asynchrone (pour la rafale).

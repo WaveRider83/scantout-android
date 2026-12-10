@@ -169,11 +169,10 @@ fun GroupEditScreen(
             persistIfChanged(showToast = true)
         }
         SideEffect { flushSave.value = { persistIfChanged(showToast = false) } }
-        // Badges NDF (détection post-capture) : une seule lecture des stores pour tout le groupe.
+        // Badges NDF (détection post-capture) : une seule lecture des stores pour tout le groupe,
+        // calculée hors du thread principal (NdfAuto.rememberBadges).
         // Un refus explicite ne réaffiche jamais de fiche (NdfAuto.badge/badges).
-        val badgesNdf = remember(group.pages, ocrTexts, reload, NdfAuto.revision) {
-            NdfAuto.badges(context, group.pages, ocrTexts)
-        }
+        val badgesNdf = NdfAuto.rememberBadges(context, group.pages, ocrTexts, version = reload)
         val groupEstNdf = remember(badgesNdf) { badgesNdf.values.any { it != BadgeNdf.AUCUN } }
         // Contrôle POST-HOC, lecture seule : captures détectées NDF dont le nom ne suit pas
         // AAAA-MM-JJ_LIEU. Aucun renommage automatique — le badge ne fait que signaler.

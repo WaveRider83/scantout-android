@@ -1565,19 +1565,21 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     val rotationMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllRotations(context) }
     // Recadrages lus en une seule passe (clé = nom de fichier)
     val cropMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllCrops(context) }
-    // Badges NDF (détection POST-CAPTURE) : lus une fois pour toutes les captures, jamais par item.
-    // NdfAuto.revision invalide la lecture quand une détection arrive en arrière-plan ou change
-    // d'état (confirmation / refus) — le badge devient visible sans intervention.
-    val ndfBadges = remember(captures, ocrGen, NdfAuto.revision) {
-        if (captures.isEmpty()) emptyMap()
-        else NdfAuto.badges(context, captures.map { it.name }).filterValues { it != BadgeNdf.AUCUN }
-    }
+    // Badges NDF (détection POST-CAPTURE) : calculés **hors du thread principal** (lecture disque
+    // + classifieur sur Dispatchers.Default), avec verdict mémorisé par capture. Mesuré avant ce
+    // correctif sur le S22 : ~640–700 ms de blocage du main thread à chaque entrée dans
+    // l'historique (433 captures). NdfAuto.revision rafraîchit les badges quand une détection
+    // arrive en arrière-plan ou change d'état (confirmation / refus).
+    val ndfBadgesBruts = NdfAuto.rememberBadges(context, captures.map { it.name }, version = ocrGen)
+    val ndfBadges = remember(ndfBadgesBruts) { ndfBadgesBruts.filterValues { it != BadgeNdf.AUCUN } }
     var selected by remember { mutableStateOf<File?>(null) }
+    // Capture ouverte = priorité utilisateur : le fond (NDF, BackgroundWork) se met en pause.
+    ForegroundPriority("vue-capture", enabled = selected != null)
     var viewMode by remember { mutableStateOf(runCatching { ViewMode.valueOf(Settings.viewMode(context)) }.getOrDefault(ViewMode.GRID)) }
     val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "GRID"))
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "LIST"))
     val detailState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "DETAIL"))
-    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { BackgroundWork.run("ocr-sync") { runCatching { com.ric.scantoutv5.wo.OcrCapturesSync.sync(context) } } } }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { ForegroundGate.awaitResume("ocr-sync"); BackgroundWork.run("ocr-sync") { runCatching { com.ric.scantoutv5.wo.OcrCapturesSync.sync(context) } } } }
     var prevViewMode by remember { mutableStateOf(viewMode) }
     LaunchedEffect(viewMode) {
         Settings.setViewMode(context, viewMode.name)
