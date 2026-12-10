@@ -70,5 +70,8 @@ dependencies {
 
     // Tests unitaires JVM (géométrie pure de la détection doc) — aucun test instrumenté dans le projet.
     testImplementation(libs.junit)
+    // org.json réel pour les tests JVM : le android.jar mockable des unit tests lève
+    // « not mocked » sur JSONObject/JSONArray (utilisés par GroupsStore/OcrSelectionStore/TicketsStore).
+    testImplementation("org.json:json:20240303")
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

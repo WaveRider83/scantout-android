@@ -372,6 +372,9 @@ object GroupsStore {
                 textPage = g.textPage?.let { if (it == oldName) newName else it }
             )
         })
+        // Hook NDF : la fiche tickets.json est cléée par nom de fichier — elle doit suivre.
+        // C'est ICI le point unique de propagation des renommages (AutoRename, CaptureDetail).
+        TicketsStore.renameKey(context, oldName, newName)
     }
 
     /** Noms de fichiers appartenant à au moins un groupe. */
