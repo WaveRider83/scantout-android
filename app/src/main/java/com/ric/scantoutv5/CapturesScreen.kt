@@ -359,8 +359,10 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
         finishPage()
     }
 
-    // Grille selon le layout choisi. Images bornées à qualityMaxDim px (loadRotatedBitmap),
-    // dessinées directement (alpha composité sur la page blanche, pas de round-trip JPEG).
+    // Grille selon le layout choisi. Images bornées à qualityMaxDim px (loadRotatedBitmap), sauf
+    // recadrage : décodage à la résolution native du dérivé (renderDecodeMaxDim), sinon la zone
+    // rognée sortirait sous-échantillonnée. Dessinées directement (alpha composité sur la page
+    // blanche, pas de round-trip JPEG).
     fun shortDate(f: File): String {
         val t = CapturesStore.exifTime(f) ?: f.lastModified()
         return java.text.SimpleDateFormat("dd/MM/yy", java.util.Locale.FRANCE).format(java.util.Date(t))
@@ -421,7 +423,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
                     val cellY = y
                     val ocrAll = cellOcr[j]
                     val cellImgH = imgH
-                    if (cellImgH > 0f) loadRotatedBitmap(context, f, qualityMaxDim)?.let { full ->
+                    if (cellImgH > 0f) loadRotatedBitmap(context, f, renderDecodeMaxDim(crops[f.name], 0, qualityMaxDim))?.let { full ->
                         val bmp = cropBitmap(full, crops[f.name])
                         val scale = minOf(cellW / bmp.width, cellImgH / bmp.height, 1f)
                         val w = bmp.width * scale; val h = bmp.height * scale
@@ -831,7 +833,9 @@ private fun renderCaptureJpeg(
         val src = CapturesStore.displayFile(context, file)
         return if (runCatching { src.copyTo(dest, overwrite = true) }.isSuccess) dest else null
     }
-    val bmp = loadRotatedBitmap(context, file, maxDim, rot) ?: return null
+    // Recadrage/rotation ⇒ décodage à la résolution native du dérivé (sinon le recadrage hérite du
+    // sous-échantillonnage inSampleSize et perd la moitié de sa résolution).
+    val bmp = loadRotatedBitmap(context, file, renderDecodeMaxDim(crop, rot, maxDim), rot) ?: return null
     val rendu = cropBitmap(bmp, crop)
     val ok = runCatching {
         java.io.FileOutputStream(dest).use { out -> rendu.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out) }
