@@ -494,33 +494,39 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // dernière action de l'utilisateur — jamais déduite de l'image. La rafale et le 2e déclencheur
         // repassent tous par ici : une capture = une politique, quel que soit le chemin de prise de vue.
         val politiqueNdf = NdfToggle.politique(Settings.ndfToggle(context))
-        if (politiqueNdf != PolitiqueNdf.AUCUNE) autoScope.launch {
+        // Détection lancée sur le scope APPLICATIF (thread unique basse priorité), pas sur le
+        // rememberCoroutineScope de l'écran : quitter la caméra n'annule plus l'OCR en cours
+        // (mesuré S22 : LeftCompositionCancellationException après 3,4–4,7 s → détection perdue,
+        // badge jamais affiché), et un seul OCR NDF tourne à la fois en priorité basse.
+        if (politiqueNdf != PolitiqueNdf.AUCUNE) {
+            val appCtx = context.applicationContext
+            NdfAuto.detectionScope.launch {
             val t0 = System.currentTimeMillis()
             BackgroundWork.begin("ndf")
             try {
-                if (Settings.autoAnalyze(context)) {
+                if (Settings.autoAnalyze(appCtx)) {
                     kotlinx.coroutines.withContext(Dispatchers.Default) {
                         runCatching {
-                            val bmp = loadRotatedBitmap(context, out, 1600) ?: return@runCatching
-                            val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context) || Settings.snBarcodePair(context))
+                            val bmp = loadRotatedBitmap(appCtx, out, 1600) ?: return@runCatching
+                            val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(appCtx) || Settings.snBarcodePair(appCtx))
                             val text = zones.joinToString("\n") { it.text }.trim()
                             if (text.isNotBlank()) {
-                                OcrSelectionStore.save(context, out.name, zones.map { it.text })
-                                OcrSelectionStore.saveText(context, out.name, text)
+                                OcrSelectionStore.save(appCtx, out.name, zones.map { it.text })
+                                OcrSelectionStore.saveText(appCtx, out.name, text)
                             }
                         }
                     }
                     when (politiqueNdf) {
-                        PolitiqueNdf.CLASSIFIEUR -> NdfAuto.detecter(context, out)
-                        PolitiqueNdf.FORCEE -> NdfAuto.forcer(context, out)
+                        PolitiqueNdf.CLASSIFIEUR -> NdfAuto.detecter(appCtx, out)
+                        PolitiqueNdf.FORCEE -> NdfAuto.forcer(appCtx, out)
                         PolitiqueNdf.AUCUNE -> {}
                     }
                 } else {
                     when (politiqueNdf) {
                         // OCR forcé + détection (classifieur) + fiche proposée
-                        PolitiqueNdf.CLASSIFIEUR -> NdfAuto.analyserCapture(context, out)
+                        PolitiqueNdf.CLASSIFIEUR -> NdfAuto.analyserCapture(appCtx, out)
                         // NDF ON : OCR forcé + fiche proposée pour CHAQUE capture (pas de gate)
-                        PolitiqueNdf.FORCEE -> NdfAuto.forcer(context, out)
+                        PolitiqueNdf.FORCEE -> NdfAuto.forcer(appCtx, out)
                         PolitiqueNdf.AUCUNE -> {}
                     }
                 }
@@ -528,6 +534,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 android.util.Log.w("ScantoutCam", "détection NDF échouée pour ${out.name}", e)
             } finally {
                 BackgroundWork.end("ndf", System.currentTimeMillis() - t0)
+            }
             }
         }
         lastCaptured = out

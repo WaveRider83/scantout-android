@@ -147,15 +147,29 @@ object OcrSelectionStore {
     fun allTexts(context: Context): Map<String, String> {
         val f = store(context)
         if (!f.exists()) return emptyMap()
-        return runCatching {
-            val obj = JSONObject(f.readText())
-            val names = LinkedHashSet<String>()
-            for (k in obj.keys()) {
-                val base = k.removeSuffix("#text").removeSuffix("#rot")
-                names.add(base)
-            }
-            names.mapNotNull { n -> textOf(context, n)?.let { n to it } }.toMap()
-        }.getOrDefault(emptyMap())
+        return runCatching { textsOf(JSONObject(f.readText())) }.getOrDefault(emptyMap())
+    }
+
+    /**
+     * Textes de toutes les captures à partir d'un `ocr_selection.json` **déjà parsé** — même
+     * sémantique que [textOf] (texte validé sinon zones sélectionnées jointes), en une seule passe.
+     *
+     * Avant, [allTexts] appelait `textOf` par capture, soit 1 à 2 `readText()` + `JSONObject`
+     * du fichier entier PAR capture : sur le S22, avec `ocr_selection.json` à ~70 Ko et ~200
+     * captures, les badges NDF relus en composition bloquaient le main thread des centaines de ms.
+     * Pur (pas de Context) pour être testable en JVM.
+     */
+    internal fun textsOf(obj: JSONObject): Map<String, String> {
+        val names = LinkedHashSet<String>()
+        for (k in obj.keys()) names.add(k.removeSuffix("#text").removeSuffix("#rot"))
+        val out = LinkedHashMap<String, String>(names.size)
+        for (n in names) {
+            val texte = obj.optString(n + "#text", null)?.takeIf { it.isNotBlank() }
+            val zones = obj.optJSONArray(n)?.let { arr -> List(arr.length()) { arr.optString(it) } }
+            val valeur = texte ?: zones?.joinToString("\n")?.takeIf { it.isNotBlank() }
+            if (valeur != null) out[n] = valeur
+        }
+        return out
     }
 
     fun renameKeys(context: Context, oldName: String, newName: String) {

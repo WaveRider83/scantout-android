@@ -47,7 +47,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ric.scantoutv5.GroupsStore
 import com.ric.scantoutv5.NdfAuto
+import com.ric.scantoutv5.NdfDetectStore
 import com.ric.scantoutv5.OcrSelectionStore
+import com.ric.scantoutv5.StatutNdf
 import com.ric.scantoutv5.TicketsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -89,27 +91,34 @@ fun TicketFicheScreen(
 
     suspend fun charger() {
         val result = withContext(Dispatchers.IO) {
+            // Lectures GROUPÉES : un seul parse par store, jamais une lecture par capture.
+            // Avant, chaque capture de la fiche relisait et re-parsait `tickets.json`,
+            // `ndf_detect.json` et `ocr_selection.json` (N × 2 parses de ~70 Ko sur le S22) :
+            // c'est ce qui allongeait l'attente avant l'affichage de la fiche d'un groupe.
+            val existantes = TicketsStore.load(context)
+            val etats = NdfDetectStore.load(context)
+            val textes = OcrSelectionStore.allTexts(context)
             val out = LinkedHashMap<String, TicketFiche>()
             names.forEach { name ->
-                val existing = TicketsStore.get(context, name)
+                val existing = existantes[name]
                 if (existing != null) {
                     out[name] = existing
-                } else {
-                    // Fiche pré-remplie en ARRIÈRE-PLAN par la détection post-capture (NdfAuto).
-                    val proposition = NdfAuto.proposition(context, name)
-                    val texte = OcrSelectionStore.loadText(context, name)
-                    val record = texte?.takeIf { it.isNotBlank() }?.let { ReceiptParser.parse(it) }
-                    if (proposition != null) {
-                        out[name] = proposition
-                        // Ouverture de la fiche = confirmation humaine : c'est le seul chemin qui
-                        // écrit dans tickets.json (une détection refusée n'écrit jamais rien).
-                        if (captureName != null) NdfAuto.confirmer(context, name)
-                    } else if (captureName != null || (record != null && record.categorie != Categorie.A_CLASSER)) {
-                        // En mode groupe, on ne garde que les captures réellement NDF ; en mode
-                        // capture on affiche toujours la fiche demandée (l'entrée n'est visible que
-                        // si la capture est NDF).
-                        out[name] = ticketFromRecord(record)
-                    }
+                    return@forEach
+                }
+                // Fiche pré-remplie en ARRIÈRE-PLAN par la détection post-capture (NdfAuto).
+                val proposition = etats[name]?.takeIf { it.statut == StatutNdf.PROPOSITION }?.fiche
+                val texte = textes[name]
+                val record = texte?.takeIf { it.isNotBlank() }?.let { ReceiptParser.parse(it) }
+                if (proposition != null) {
+                    out[name] = proposition
+                    // Ouverture de la fiche = confirmation humaine : c'est le seul chemin qui
+                    // écrit dans tickets.json (une détection refusée n'écrit jamais rien).
+                    if (captureName != null) NdfAuto.confirmer(context, name)
+                } else if (captureName != null || (record != null && record.categorie != Categorie.A_CLASSER)) {
+                    // En mode groupe, on ne garde que les captures réellement NDF ; en mode
+                    // capture on affiche toujours la fiche demandée (l'entrée n'est visible que
+                    // si la capture est NDF).
+                    out[name] = ticketFromRecord(record)
                 }
             }
             out
