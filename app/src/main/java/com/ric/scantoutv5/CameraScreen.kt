@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material3.*
 import kotlin.math.roundToInt
 import androidx.compose.runtime.*
@@ -119,7 +120,7 @@ private const val FLAT_RELEASE_DEG = 3.5f
 private const val AF_SHARP_SKIP = 100f
 
 @Composable
-fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}) {
+fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}, onOpenNdf: () -> Unit = {}) {
     val context = LocalContext.current
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -1738,6 +1739,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             menuOpen = false
                             (context as? android.app.Activity)?.recreate()
                         }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Receipt, contentDescription = null) },
+                        text = { Text("Notes de frais…") },
+                        onClick = { menuOpen = false; onOpenNdf() }
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.List, contentDescription = null) },
