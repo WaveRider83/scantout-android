@@ -33,6 +33,7 @@ object Settings {
     private const val KEY_STAB_AUTO = "stab_auto"
     private const val KEY_FOCUS_MODE = "focus_mode"
     private const val KEY_FLASH = "flash_step"
+    private const val KEY_NDF_TOGGLE = "ndf_toggle"
     private const val KEY_PDF_LAYOUT = "pdf_layout"
     private const val KEY_PDF_QUALITY = "pdf_quality_maxdim"
     private const val KEY_PDF_QUALITY_MIG1280 = "pdf_quality_mig_1280"
@@ -158,6 +159,17 @@ object Settings {
 
     fun setFlashStep(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_FLASH, (if (value == 3) 2 else value).coerceIn(0, 3)).apply()
+
+    /** Mode NDF post-capture (bouton caméra distinct) : 0 = OFF, 1 = ON, 2 = NDF auto. */
+    fun ndfToggle(context: Context): Int =
+        NdfToggle.normaliser(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_NDF_TOGGLE, NdfToggle.DEFAULT))
+
+    /**
+     * Persiste la DERNIÈRE POSITION UTILISATEUR du toggle NDF. Aucun chemin de détection n'appelle
+     * cette fonction : une détection (ou son absence) ne doit jamais changer le réglage.
+     */
+    fun setNdfToggle(context: Context, value: Int) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_NDF_TOGGLE, NdfToggle.normaliser(value)).apply()
 
     fun oneDriveTreeUri(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ONEDRIVE_URI, null)
