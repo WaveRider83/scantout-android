@@ -2981,6 +2981,13 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     var renameDialog by remember { mutableStateOf(false) }
     var reanalyzeConfirm by remember { mutableStateOf(false) }
     var deleteConfirm by remember { mutableStateOf(false) }
+    // Fiche NDF : point d'entrée visible uniquement si la capture est reconnue comme note de frais
+    // (fiche déjà enregistrée OU OCR classé en ticket par le parseur). Aucune analyse n'est relancée ici.
+    var showFiche by remember { mutableStateOf(false) }
+    val estNdf = remember(file.name) {
+        TicketsStore.has(context, file.name) ||
+            com.ric.scantoutv5.receipt.texteEstNdf(OcrSelectionStore.loadText(context, file.name))
+    }
 
     fun normPp(s: String) = s.filter { !it.isWhitespace() }.uppercase()
     // Réinjecte les caractères PP-OCR dans la trame ML Kit (espaces/séparateurs conservés).
@@ -3204,6 +3211,11 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
         OcrSelectionStore.save(context, file.name, shownZones().filter { it.id in selectedIds }.map { it.text })
     }
 
+    if (showFiche) {
+        com.ric.scantoutv5.receipt.TicketFicheScreen(captureName = file.name, onClose = { showFiche = false; })
+        return
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("← Retour") }
@@ -3226,6 +3238,14 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = { renameDialog = true }) {
                 Icon(Icons.Default.Edit, contentDescription = "Renommer")
+            }
+            if (estNdf) {
+                IconButton(modifier = Modifier.size(48.dp), onClick = {
+                    OcrSelectionStore.saveText(context, file.name, editedText)
+                    showFiche = true
+                }) {
+                    Icon(Icons.Default.Description, contentDescription = "Fiche NDF")
+                }
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = { deleteConfirm = true }) {
                 Icon(Icons.Default.Delete, contentDescription = "Supprimer la capture", tint = MaterialTheme.colorScheme.error)
