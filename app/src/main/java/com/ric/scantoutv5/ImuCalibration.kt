@@ -93,10 +93,16 @@ class ImuCalib(
  */
 object ImuCalibration {
 
-    /** Modèle → calibration. */
-    val byModel: Map<String, ImuCalib> = mapOf(
-        "SM-S938U" to ImuCalib(offXDeg = 40.531f, offYDeg = 13.357f, offZDeg = 16.488f, scale = 0.3072f), // RMS 9.88→7.12 px (-27.9 %), 22 paires, capture 2026-12-10 — valeurs à confirmer en validation device
-    )
+    /**
+     * Modèle → calibration. Vide ⇒ tous les modèles utilisent [ImuCalib.IDENTITY].
+     *
+     * La capture SM-S938U du 2026-12-10 (calib_SM-S938U_1796883918880.csv, 22 paires,
+     * RMS 9.88→7.12 px) a produit ox=40.531°/oy=13.357°/oz=16.488°/s=0.3072f — valeurs
+     * non crédibles physiquement (absorbe une erreur structurelle d'un autre étage, cf. revue
+     * Michel 2026-12-10). NON appliqué. À réintégrer seulement après une capture de
+     * VALIDATION distincte dont le résidu baisse réellement.
+     */
+    val byModel: Map<String, ImuCalib> = emptyMap()
 
     /** Calibration du modèle demandé ; [ImuCalib.IDENTITY] si inconnu (repli obligatoire). */
     fun forModel(model: String): ImuCalib = byModel[model.trim()] ?: ImuCalib.IDENTITY
