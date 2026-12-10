@@ -217,7 +217,7 @@ private data class RecapChargee(
 
 /** Une fiche du récap : vignette à gauche, informations à droite. */
 @Composable
-private fun LigneRecap(
+internal fun LigneRecap(
     entree: RecapEntree,
     rotation: Int,
     crop: FloatArray?,
@@ -354,7 +354,7 @@ private fun Vignette(
 
 /** Bloc de totaux : TTC, TVA, **détail par taux de TVA**, et (option) carte / hors carte. */
 @Composable
-private fun TotauxCard(titre: String, t: TicketTotaux, detailPaiement: Boolean) {
+internal fun TotauxCard(titre: String, t: TicketTotaux, detailPaiement: Boolean) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(10.dp),
