@@ -68,7 +68,9 @@ object TicketsStore {
 
     /** Vide le store (les captures ne sont pas touchées). */
     @Synchronized
-    fun clear(context: Context) = writeFile(file(context), emptyMap())
+    fun clear(context: Context) = clear(file(context))
+
+    internal fun clear(f: File) = writeFile(f, emptyMap())
 
     // ---- Cœur testable (aucune dependence à Context) ------------------------------------
 
@@ -151,7 +153,7 @@ object TicketsStore {
         f.lieu?.takeIf { it.isNotBlank() }?.let { put("lieu", it) }
         f.ville?.takeIf { it.isNotBlank() }?.let { put("ville", it) }
         f.type?.takeIf { it.isNotBlank() }?.let { put("type", it) }
-        f.ttc?.let { put("ttc", it) }
+        f.ttc?.takeIf { it.isFinite() }?.let { put("ttc", it) }
         f.carte?.let { put("carte", it) }
         f.refExterne?.takeIf { it.isNotBlank() }?.let { put("refExterne", it) }
         f.noteAnomalie?.takeIf { it.isNotBlank() }?.let { put("noteAnomalie", it) }
@@ -159,9 +161,11 @@ object TicketsStore {
         if (f.tvaParTaux.isNotEmpty()) {
             put("tvaParTaux", JSONArray().apply {
                 f.tvaParTaux.forEach { l ->
+                    // JSON interdit les nombres non finis : on n'écrit jamais NaN/Infinity.
+                    if (!l.taux.isFinite()) return@forEach
                     put(JSONObject().apply {
                         put("taux", l.taux)
-                        l.montant?.let { put("montant", it) }
+                        l.montant?.takeIf { it.isFinite() }?.let { put("montant", it) }
                     })
                 }
             })
@@ -184,7 +188,7 @@ object TicketsStore {
         lieu = o.optString("lieu", "").ifBlank { null },
         ville = o.optString("ville", "").ifBlank { null },
         type = o.optString("type", "").ifBlank { null },
-        ttc = if (o.has("ttc") && !o.isNull("ttc")) o.optDouble("ttc") else null,
+        ttc = optFiniteDouble(o, "ttc"),
         carte = if (o.has("carte") && !o.isNull("carte")) o.optBoolean("carte") else null,
         refExterne = o.optString("refExterne", "").ifBlank { null },
         noteAnomalie = o.optString("noteAnomalie", "").ifBlank { null },
@@ -192,10 +196,11 @@ object TicketsStore {
         tvaParTaux = o.optJSONArray("tvaParTaux")?.let { arr ->
             (0 until arr.length()).mapNotNull { i ->
                 val l = arr.optJSONObject(i) ?: return@mapNotNull null
-                if (!l.has("taux")) return@mapNotNull null
+                // un taux non numérique ou absent rend la ligne inutilisable
+                val taux = optFiniteDouble(l, "taux") ?: return@mapNotNull null
                 TicketsTva(
-                    taux = l.optDouble("taux"),
-                    montant = if (l.has("montant") && !l.isNull("montant")) l.optDouble("montant") else null,
+                    taux = taux,
+                    montant = optFiniteDouble(l, "montant"),
                 )
             }
         } ?: emptyList(),
@@ -209,4 +214,12 @@ object TicketsStore {
             }
         } ?: emptyList(),
     )
+
+    /**
+     * Lit un double optionnel ; toute valeur non finie (JSON corrompu `"oups"`, NaN/∞ injecté)
+     * devient `null`. `JSONObject` interdit de réécrire un nombre non fini : sans cette garde,
+     * une seule fiche corrompue rendait le store inécrivable (`JSONException` à chaque `put`).
+     */
+    private fun optFiniteDouble(o: JSONObject, name: String): Double? =
+        if (o.has(name) && !o.isNull(name)) o.optDouble(name).takeIf { it.isFinite() } else null
 }

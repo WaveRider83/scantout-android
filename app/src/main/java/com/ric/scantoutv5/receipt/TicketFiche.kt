@@ -76,7 +76,8 @@ fun totauxTickets(fiches: Iterable<TicketFiche>): TicketTotaux {
     val parTaux = LinkedHashMap<Double, Double>()
     fiches.forEach { f ->
         n++
-        val m = f.ttc
+        // Une valeur non finie (NaN/∞) ne doit jamais contaminer les totaux : traitée comme absente.
+        val m = f.ttc?.takeIf { it.isFinite() }
         if (m == null) sansMontant++ else {
             ttc += m
             when (f.carte) {
@@ -86,7 +87,8 @@ fun totauxTickets(fiches: Iterable<TicketFiche>): TicketTotaux {
             }
         }
         f.tvaParTaux.forEach { l ->
-            val mv = l.montant ?: return@forEach
+            if (!l.taux.isFinite()) return@forEach
+            val mv = l.montant?.takeIf { it.isFinite() } ?: return@forEach
             tva += mv
             parTaux[l.taux] = (parTaux[l.taux] ?: 0.0) + mv
         }

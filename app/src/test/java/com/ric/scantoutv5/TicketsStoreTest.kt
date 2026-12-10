@@ -211,4 +211,67 @@ class TicketsStoreTest {
         assertTrue(t.tvaParTaux.isEmpty())
         assertEquals(0, t.sansMontant)
     }
+
+    // ---- tolérance aux nombres non finis (revue round 1) ---------------------------------
+
+    @Test
+    fun champNumeriqueCorrompu_devientNull_etLeStoreResteEcrivable() {
+        file.writeText(
+            """{"version":1,"tickets":{"casse.jpg":{"ttc":"oups","tvaParTaux":[{"taux":"x","montant":"y"},{"taux":20,"montant":1.5}]}}}"""
+        )
+        val relu = TicketsStore.readFile(file)
+        assertNull("ttc non numérique → null", relu["casse.jpg"]!!.ttc)
+        assertEquals("ligne TVA au taux non numérique ignorée", 1, relu["casse.jpg"]!!.tvaParTaux.size)
+        assertEquals(20.0, relu["casse.jpg"]!!.tvaParTaux[0].taux, 1e-9)
+
+        // Le défaut corrigé : une fiche corrompue bloquait tout put ultérieur (JSONException).
+        TicketsStore.put(file, "sain.jpg", fiche(lieu = "Sain"))
+        val apres = TicketsStore.readFile(file)
+        assertTrue("un put postérieur à une fiche corrompue doit passer", apres.containsKey("sain.jpg"))
+        assertEquals(setOf("casse.jpg", "sain.jpg"), apres.keys)
+    }
+
+    @Test
+    fun nanProgrammatique_nestPasEcrit_etNeCassePasLEcriture() {
+        // Une fiche construite en code avec NaN ne doit ni lever ni écrire un nombre interdit.
+        TicketsStore.writeFile(file, mapOf("x.jpg" to TicketFiche(ttc = Double.NaN)))
+        val raw = JSONObject(file.readText()).getJSONObject("tickets").getJSONObject("x.jpg")
+        assertFalse("NaN ne doit pas être écrit", raw.has("ttc"))
+        assertNull(TicketsStore.readFile(file)["x.jpg"]!!.ttc)
+    }
+
+    @Test
+    fun totaux_ignorentLesValeursNonFinies() {
+        val t = totauxTickets(
+            listOf(
+                TicketFiche(ttc = Double.NaN, carte = true),
+                TicketFiche(ttc = 5.0, tvaParTaux = listOf(TicketsTva(20.0, Double.NaN), TicketsTva(Double.NaN, 1.0))),
+            )
+        )
+        assertEquals(2, t.nb)
+        assertEquals(5.0, t.ttc, 1e-9)
+        assertEquals(0.0, t.tva, 1e-9)
+        assertEquals("le NaN TTC compte comme sans montant", 1, t.sansMontant)
+    }
+
+    // ---- hook « Effacer l'historique » (revue round 1) -----------------------------------
+
+    @Test
+    fun deleteAll_purgeAussiLesFiches() {
+        // arborescence factice identique à filesDir : scans/, scans_opt/, tickets.json
+        val scans = File(dir, "scans").apply { mkdirs() }
+        File(scans, "a.jpg").writeText("img")
+        val opt = File(dir, "scans_opt").apply { mkdirs() }
+        File(opt, "a.jpg").writeText("img")
+        TicketsStore.writeFile(File(dir, TicketsStore.FILE_NAME), mapOf("a.jpg" to fiche()))
+
+        CapturesStore.deleteAll(dir)
+
+        assertEquals("les scans sont supprimés", 0, scans.listFiles()!!.size)
+        assertEquals("les dérivés sont supprimés", 0, opt.listFiles()!!.size)
+        assertTrue(
+            "les fiches doivent être purgées avec l'historique",
+            TicketsStore.readFile(File(dir, TicketsStore.FILE_NAME)).isEmpty(),
+        )
+    }
 }
