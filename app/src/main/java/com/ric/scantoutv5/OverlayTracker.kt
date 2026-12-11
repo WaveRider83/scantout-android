@@ -57,6 +57,32 @@ class OverlayTracker {
      */
     enum class State { LOCKED, COASTING, LOST }
 
+    /**
+     * Transitions de CIBLE consommables une fois, pour l'haptique côté UI (P7). Aucun événement en
+     * régime permanent : seul un CHANGEMENT est signalé, jamais le suivi ordinaire.
+     * - [TARGET_LOST] : plus aucune mesure (signal `onFrame(null)`) — le cadre part en COASTING ;
+     * - [TARGET_REGAINED] : une mesure revient APRÈS une perte (re-verrouillage) ;
+     * - [TARGET_SWITCHED] : la mesure bascule sur un AUTRE objet (saut de la majorité des coins).
+     *
+     * Une acquisition initiale (aucune cible avant, démarrage ou après un RESET) n'émet rien : ce
+     * n'est pas une transition, et un tic au premier cadre serait du bruit.
+     */
+    enum class Event { NONE, TARGET_LOST, TARGET_REGAINED, TARGET_SWITCHED }
+
+    /** Événement en attente (un seul à la fois : le plus ancien non consommé est conservé). */
+    private var pendingEvent = Event.NONE
+
+    private fun postEvent(e: Event) {
+        if (pendingEvent == Event.NONE) pendingEvent = e
+    }
+
+    /** Consomme l'événement de transition en attente. À appeler sur le thread UI, une fois par image. */
+    fun takeEvent(): Event {
+        val e = pendingEvent
+        pendingEvent = Event.NONE
+        return e
+    }
+
     class Out(
         val x: FloatArray,
         val alpha: Float,
@@ -229,6 +255,10 @@ class OverlayTracker {
      */
     private val KF_JUMP_RESET_PX = 80f
 
+    /** Anti-rebond d'une bascule de cible : au plus un tic par [SWITCH_COOLDOWN_NS]. */
+    private val SWITCH_COOLDOWN_NS = 400_000_000L
+    private var lastSwitchNs = 0L
+
     /** Réinitialise le filtre : la prochaine mesure le ré-amorce (aucune vitesse héritée). */
     private fun kfReset() {
         for (c in kf) { c.init = false; c.vx = 0f; c.vy = 0f; c.tNs = 0L; c.n = 0 }
@@ -302,8 +332,11 @@ class OverlayTracker {
 
     /** Correction du filtre par la mesure [quad] (px écran), horodatée [nowNs] (prise de vue). */
     private fun kfUpdate(quad: FloatArray, nowNs: Long) {
+        var jumps = 0
+        var inited = 0
         for (k in 0 until 4) {
             val f = kf[k]
+            if (f.init) inited++
             val zx = quad[k * 2]
             val zy = quad[k * 2 + 1]
             if (!f.init) {
@@ -315,12 +348,19 @@ class OverlayTracker {
             // mouvement : on ré-amorce au lieu d'extrapoler le saut.
             if (abs(zx - f.x) > KF_JUMP_RESET_PX || abs(zy - f.y) > KF_JUMP_RESET_PX) {
                 kfSeed(f, zx, zy, nowNs)
+                jumps++
                 continue
             }
             val settling = f.n < KF_SETTLE_FRAMES
             kfCorrect(f, zx, settling, xAxis = true)
             kfCorrect(f, zy, settling, xAxis = false)
             f.n++
+        }
+        // P7 : bascule de cible = la MAJORITÉ des coins saute en même temps (un coin isolé qui
+        // saute est du bruit de contour, pas un changement de document). Un tic par bascule.
+        if (jumps >= 3 && inited >= 3 && nowNs - lastSwitchNs > SWITCH_COOLDOWN_NS) {
+            lastSwitchNs = nowNs
+            postEvent(Event.TARGET_SWITCHED)
         }
     }
 
@@ -350,6 +390,107 @@ class OverlayTracker {
             px[i] += (w * f.vx * heff).coerceIn(-maxLead, maxLead)
             px[i + 1] += (w * f.vy * heff).coerceIn(-maxLead, maxLead)
         }
+    }
+
+    // --- Feed-forward gyro (P7) -----------------------------------------------------------------
+    // Le filtre Kalman de [CornerFilter] est un modèle CV par axe SANS entrée de contrôle : ajouter
+    // une entrée u proprement exigerait la jacobienne de la projection (non linéaire) dans la
+    // covariance. Conformément à la consigne, on NE touche donc PAS au filtre : la rotation mesurée
+    // entre comme **correction angulaire additive sur la géométrie affichée**.
+    //
+    // Ce que la couche gyro existante (P1, voir [rotatedTarget]) couvre déjà : la rotation MESURÉE
+    // jusqu'à [T_MAX_S] en arrière du recalage. Ce qui manque, et que P6 ne comble qu'en ligne
+    // droite (vitesse = tangente au dernier point mesuré) : la portion d'horizon située APRÈS ce
+    // crédit — en pratique toute la latence d'affichage [predictionLatencyMs]. On extrapole donc la
+    // vitesse angulaire mesurée sur la fenêtre récente ([FF_RATE_WINDOW_S]) sur cet horizon restant,
+    // on la BORNE à ±[FF_MAX_ANGLE_RAD] (15°), et on demande au projecteur réel (`K·ΔR·K⁻¹`) de
+    // projeter la base — aucun bruit de translation absolue (la gyro ne mesure pas la translation :
+    // on ne l'invente pas), aucune géométrie réécrite ici.
+    //
+    // Le résultat est un MÉLANGE convexe entre la prédiction de P6 et la prédiction purement
+    // rotationnelle ([FF_BLEND_MAX] max) : à l'arrêt ou en translation pure (|ω| sous [FF_RATE_MIN])
+    // le comportement est strictement celui de P6 ; en rotation franche, la courbure de la
+    // trajectoire des coins est reprise. Gain mesuré (banc hôte, OverlayTrackerFeedForwardTest) :
+    // voir le commentaire de [FF_BLEND_MAX].
+    /** Fenêtre d'estimation de la vitesse angulaire (s) — assez longue pour lisser le bruit gyro. */
+    private val FF_RATE_WINDOW_S = 0.060f
+    /** En dessous de cette vitesse angulaire (rad/s), aucun feed-forward : bruit gyro / main stable. */
+    private val FF_RATE_MIN = 0.60f
+    /** Au-dessus, feed-forward plein (rampe linéaire entre les deux : pas de saut visible). */
+    private val FF_RATE_FULL = 1.60f
+    /** Borne dure de la rotation extrapolée par image dessinée : ±15°. */
+    private val FF_MAX_ANGLE_RAD = 0.2618f
+    /** Part maximale de la prédiction rotationnelle dans le mélange (0 = P6 seul, 1 = gyro seule). */
+    private val FF_BLEND_MAX = 0.7f
+    /**
+     * Interrupteur du feed-forward (P7). `false` ⇒ comportement P6 strictement inchangé : sert aux
+     * tests A/B (même entrée, même tracker, seule la correction change) et à une mesure de terrain
+     * sans rebuild.
+     */
+    @Volatile var gyroFeedForward = true
+    /** Base de projection (cible gyro, sans l'avance de P6) et tampon de projection. */
+    private val ffBase = FloatArray(8)
+    private val ffProj = FloatArray(8)
+    private val ffRate = FloatArray(3)
+
+    /**
+     * Rotation que la gyro prédit sur l'horizon NON couvert par [rotatedTarget] (l'horizon restant
+     * après le crédit mesuré), bornée à [FF_MAX_ANGLE_RAD]. Null si rien d'exploitable.
+     */
+    private fun feedForwardRotation(nowNs: Long, hFf: Float): FloatArray? {
+        val src = rotationSource ?: return null
+        val wNs = (FF_RATE_WINDOW_S * 1e9f).toLong()
+        val rvWin = src.rotationBetween(nowNs - wNs, nowNs) ?: return null
+        ffRate[0] = rvWin[0] / FF_RATE_WINDOW_S
+        ffRate[1] = rvWin[1] / FF_RATE_WINDOW_S
+        ffRate[2] = rvWin[2] / FF_RATE_WINDOW_S
+        val rate = sqrt(ffRate[0] * ffRate[0] + ffRate[1] * ffRate[1] + ffRate[2] * ffRate[2])
+        if (rate < FF_RATE_MIN) return null
+        var a0 = ffRate[0] * hFf
+        var a1 = ffRate[1] * hFf
+        var a2 = ffRate[2] * hFf
+        val mag = sqrt(a0 * a0 + a1 * a1 + a2 * a2)
+        if (mag <= 1e-6f) return null
+        if (mag > FF_MAX_ANGLE_RAD) {
+            val k = FF_MAX_ANGLE_RAD / mag
+            a0 *= k; a1 *= k; a2 *= k
+            return floatArrayOf(a0, a1, a2)
+        }
+        return floatArrayOf(a0, a1, a2)
+    }
+
+    /**
+     * Correction angulaire additive sur la prédiction affichée : `px ← px + β·(rot(px0) − px)` où
+     * px0 est la base gyro ([ffBase]) et `rot` sa projection par la rotation extrapolée. β monte
+     * linéairement avec |ω| jusqu'à [FF_BLEND_MAX].
+     */
+    private fun applyGyroFeedForward(px: FloatArray, nowNs: Long) {
+        if (!gyroFeedForward) return
+        if (!hasTarget || lastDetectNs == 0L) return
+        if (rotationSource == null) return
+        val proj = projector ?: return
+        val ageS = (nowNs - lastDetectNs) / 1e9f
+        // MÊME invariant que P1 : la gyro ne porte le cadre que sur une mesure FRAÎCHE (≤ 150 ms).
+        // En COASTING au-delà, on n'extrapole rien — sinon le cadre tournerait indéfiniment sur une
+        // détection morte (c'est exactement ce que vérifie OverlayTrackerStateTest).
+        if (ageS >= T_MAX_S) return
+        // Fondu de sortie identique à [rotatedTarget] : la correction disparaît progressivement
+        // sur les [ROT_FADE_S] derniers ms du crédit gyro, sans marche d'escalier.
+        val fade = if (ageS > T_MAX_S - ROT_FADE_S) (T_MAX_S - ageS) / ROT_FADE_S else 1f
+        var h = ageS + predictionLatencyMs / 1000f
+        if (h > PRED_MAX_HORIZON_S) h = PRED_MAX_HORIZON_S
+        // Part de l'horizon déjà couverte par la gyro MESURÉE (rotatedTarget) : ne pas compter deux
+        // fois la même rotation. Ne reste donc que la latence d'affichage.
+        val hFf = h - ageS
+        if (hFf <= 0.001f) return
+        val rv = feedForwardRotation(nowNs, hFf) ?: return
+        if (fade < 0.999f) { rv[0] *= fade; rv[1] *= fade; rv[2] *= fade }
+        val rot = proj.project(ffBase, rv) ?: return
+        rot.copyInto(ffProj)
+        val rate = sqrt(ffRate[0] * ffRate[0] + ffRate[1] * ffRate[1] + ffRate[2] * ffRate[2])
+        val beta = FF_BLEND_MAX * ((rate - FF_RATE_MIN) / (FF_RATE_FULL - FF_RATE_MIN)).coerceIn(0f, 1f)
+        if (beta <= 0f) return
+        for (i in 0 until 8) px[i] += beta * (ffProj[i] - px[i])
     }
 
     // --- Couche gyro (P1) -----------------------------------------------------------------------
@@ -387,7 +528,10 @@ class OverlayTracker {
      */
     fun onFrame(quad: FloatArray?, nowNs: Long, cornerConf: FloatArray? = null) {
         if (quad == null) {
-            if (lostNs < 0L) lostNs = nowNs
+            if (lostNs < 0L) {
+                lostNs = nowNs
+                postEvent(Event.TARGET_LOST)   // P7 : tic « verrou perdu » (une seule fois par perte)
+            }
             return
         }
         val gyroOn = rotationSource != null && projector != null
@@ -425,6 +569,9 @@ class OverlayTracker {
         quad.copyInto(prevDet)
         prevDetValid = true
         hasTarget = true
+        // P7 : une mesure qui revient APRÈS une perte = re-verrouillage (tic). L'acquisition
+        // initiale n'émet rien (aucune cible avant).
+        val regained = lostNs >= 0L
         lostNs = -1L
         lastDetectNs = nowNs
         // Résidu réinjecté : le cadre reste LÀ OÙ la gyro le prédisait (aucune marche d'escalier au
@@ -436,6 +583,7 @@ class OverlayTracker {
                 residual[i] = (predicted[i] - target[i]).coerceIn(-maxResid, maxResid)
             }
         }
+        if (regained) postEvent(Event.TARGET_REGAINED)
     }
 
     /**
@@ -632,8 +780,12 @@ class OverlayTracker {
         val lead = min(((nowNs - lastDetectNs) / 1e9f), LEAD_MAX_S)
         // Cible = détection lissée + rotation gyro accumulée depuis l'instant de PRISE DE VUE.
         val px = rotatedTarget(nowNs)
+        // P7 : base de projection pour le feed-forward = cible gyro SANS l'avance de P6.
+        px.copyInto(ffBase)
         // P6 : avance prédite (Kalman par coin) — géométrie d'affichage uniquement.
         applyPrediction(px, nowNs)
+        // P7 : correction angulaire additive (rotation extrapolée, bornée ±15°) sur la prédiction.
+        applyGyroFeedForward(px, nowNs)
         if (lead > 0f) for (i in 0 until 8) px[i] += vel[i] * lead
         // Résidu de recalage : décroît vers zéro avec τ = 40 ms (le cadre rejoint sa vraie place
         // sans marche d'escalier).
@@ -783,5 +935,6 @@ class OverlayTracker {
         residual.fill(0f); errHist.fill(0f); errN = 0; errIdx = 0; rejectStreak = 0
         rigidInit = false; rigidShape.fill(0f); rigidPose.fill(0f); confW.fill(1f)
         target.fill(0f); vel.fill(0f); prevDet.fill(0f); disp.fill(0f); dispVel.fill(0f)
+        pendingEvent = Event.NONE; lastSwitchNs = 0L
     }
 }
