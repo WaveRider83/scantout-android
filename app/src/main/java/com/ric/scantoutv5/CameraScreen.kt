@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material.icons.filled.LinearScale
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.RequestQuote
@@ -104,6 +105,12 @@ private const val HOLD_MS = 650L
 /** Fenêtre du double tap : au-delà, le tap simple agit (S1) ; rayon élargi 96 → 120 px (S6). */
 private const val DOUBLE_TAP_MS = 350L
 private const val DOUBLE_TAP_SLOP_PX = 120f
+/**
+ * P2.1 — Péremption de la mesure pour la machine à états d'affichage : le détecteur ne publie que
+ * des frames valides, donc le tracker n'apprend la perte que par péremption. 300 ms ≈ 6 périodes du
+ * détecteur à 20 fps : une frame sautée ne doit pas faire basculer l'overlay en COASTING.
+ */
+private const val STALE_NS = 300_000_000L
 /** Seuil du niveau : en dessous, la bulle et l'angle passent au vert + haptique. */
 private const val NIVEAU_THRESHOLD_DEG = 1.5f
 /** Haptique : un coup court quand on repasse sur 0 (à ±0,5°, bruit capteur). */
@@ -244,6 +251,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var afState by remember { mutableStateOf(0) } // 0=idle 1=recherche 2=verrouillé 3=échec
     var overlayResetTick by remember { mutableStateOf(0L) }
+    // P5.1 — gel de l'overlay (appui long ~450 ms sur le quad). État UI pur : le tracker reçoit le
+    // drapeau à chaque recomposition et se contente de figer l'affichage (voir OverlayTracker.frozen).
+    var overlayFrozen by remember { mutableStateOf(false) }
+    // P5.2 — indicateur « droit » : l'horizon gyro existe déjà (horizonTilt) ; ce drapeau ne fait que
+    // l'exposer en pastille compacte dans la chip d'état de l'overlay.
+    var levelBadgeOn by remember { mutableStateOf(Settings.levelBadgeEnabled(context)) }
+    var droitOn by remember { mutableStateOf(false) }
+    val rightIndicator = remember { RightIndicator() }
     var manualAnchored by remember { mutableStateOf(false) }
     // Quad tenu au doigt (repère vue, 4 pts) : non null pendant un glisser/redimensionnement.
     var heldQuad by remember { mutableStateOf<List<Pt>?>(null) }
@@ -306,6 +321,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Les deux analyseurs partagent l'executor « doc-detect » et UN SEUL est attaché à la fois.
     var docMode by remember { mutableStateOf(Settings.docDetectMode(context)) }
     var sensitivity by remember { mutableStateOf(Settings.ocvSensitivity(context)) }
+    // Flag de terrain P3 (prior de forme rigide de l'overlay) : OFF par défaut.
+    var overlayRigid by remember { mutableStateOf(Settings.overlayRigidPrior(context)) }
+    // Flag d'outillage P4 (capture « shake » de calibration gyro) : OFF par défaut.
+    var calibCapture by remember { mutableStateOf(Settings.gyroCalibCapture(context)) }
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
     // Trait ancré (double tap sur un long bord) : overlay + pastille dédiés.
     val docLineState = remember { mutableStateOf<List<LineAnchorFrame>>(emptyList()) }
@@ -688,7 +707,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // croisée avec la netteté globale de l'image (analyse OCV en cours). true si stable, false si timeout.
     suspend fun awaitStableWindow(timeoutMs: Long, updateUi: Boolean): Boolean {
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        // Gyro : plus d'abonnement propre (P1.1) — on consomme le flux unique d'ImuSource.
+        val imu = ImuSource.get(context)
+        val gyro = if (imu.available) imu else null
         val linAcc = sm?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
         val acc = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         if (gyro == null && linAcc == null && acc == null) return true
@@ -708,41 +729,60 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val sh = docFrameState.value?.sharpness ?: return true  // pas d'image analysée : ne bloque pas
             return sh.isNaN() || sh >= AF_SHARP_SKIP * 0.6f
         }
+        fun onSample() {
+            val now = System.currentTimeMillis()
+            val motionScore = if (gyro != null) ((0.9f - gyroMag) / 0.9f).coerceIn(0f, 1f) else 1f
+            val target = if (imageOk()) motionScore else motionScore * 0.5f
+            if (updateUi) {
+                if (kotlin.math.abs(target - stabQuality) > 0.05f) stabQuality = target
+                val tier = (target * 4f).toInt().coerceIn(0, 4)
+                if (tier > lastTier && tier >= 2) {
+                    CamHaptics.play(context, CamHaptics.TICK)
+                    lastTier = tier
+                } else if (tier < lastTier) lastTier = tier
+            }
+            if (motionOk() && imageOk()) {
+                if (stableSince == 0L) stableSince = now
+                if (now - stableSince >= 350L) stableAt.complete(Unit)
+            } else stableSince = 0L
+        }
         val listener = object : SensorEventListener {
             override fun onSensorChanged(e: SensorEvent) {
                 when (e.sensor.type) {
-                    Sensor.TYPE_GYROSCOPE -> gyroMag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
                     Sensor.TYPE_LINEAR_ACCELERATION -> linMag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
                     Sensor.TYPE_ACCELEROMETER -> {
                         val m = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
                         accDev = kotlin.math.abs(m - SensorManager.GRAVITY_EARTH)
                     }
+                    else -> return
                 }
-                val now = System.currentTimeMillis()
-                val motionScore = if (gyro != null) ((0.9f - gyroMag) / 0.9f).coerceIn(0f, 1f) else 1f
-                val target = if (imageOk()) motionScore else motionScore * 0.5f
-                if (updateUi) {
-                    if (kotlin.math.abs(target - stabQuality) > 0.05f) stabQuality = target
-                    val tier = (target * 4f).toInt().coerceIn(0, 4)
-                    if (tier > lastTier && tier >= 2) {
-                        CamHaptics.play(context, CamHaptics.TICK)
-                        lastTier = tier
-                    } else if (tier < lastTier) lastTier = tier
-                }
-                if (motionOk() && imageOk()) {
-                    if (stableSince == 0L) stableSince = now
-                    if (now - stableSince >= 350L) stableAt.complete(Unit)
-                } else stableSince = 0L
+                onSample()
             }
             override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
         }
-        gyro?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
-        linAcc?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
-        if (linAcc == null) acc?.let { sm.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val gyroConsumer: (Long, Float, Float, Float) -> Unit = { _, wx, wy, wz ->
+            // ImuSource fan-out tourne sur le thread « scantout-imu » : ne jamais écrire
+            // l'état Compose (stabQuality…) hors du thread principal.
+            val m = sqrt(wx * wx + wy * wy + wz * wz)
+            mainHandler.post {
+                gyroMag = m
+                onSample()
+            }
+        }
+        if (gyro != null) gyro.addListener(gyroConsumer)
+        try {
+            linAcc?.let { sm?.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+            if (linAcc == null) acc?.let { sm?.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        } catch (e: Exception) {
+            gyro?.removeListener(gyroConsumer)
+            throw e
+        }
         return try {
             kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { stableAt.await() } != null
         } finally {
-            sm.unregisterListener(listener)
+            gyro?.removeListener(gyroConsumer)
+            sm?.unregisterListener(listener)
         }
     }
 
@@ -1102,13 +1142,45 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             pendingManualCommit = true   // heldQuad libéré quand le 1er frame manuel arrive
                         }
                     }
+                    // P5.1 — appui long ≈450 ms sur le quad AFFICHÉ = gel/dégel de l'overlay.
+                    // Hit-test ≥ 44 dp (dans le quad ou à 22 dp d'un bord) ; le geste est annulé dès
+                    // qu'on pince (2 doigts = zoom, conservé) ou qu'on dépasse le touchSlop (glisser =
+                    // repositionner le cadre), et il ne peut pas être confondu avec le double tap qui
+                    // se décide au relâchement (S1 conservé). Aucun autre geste n'est ajouté.
+                    var longPressFired = false
+                    val longPressHit = grabQuad != null && OverlayGesture.hitsQuad(
+                        grabQuad, down.position.x, down.position.y, uiDensity
+                    )
                     while (true) {
-                        val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                        // Doigt immobile : aucun PointerEvent n'arrive. On borne donc l'attente par
+                        // l'échéance du long press, seule façon de déclencher le gel sans mouvement.
+                        val left = if (longPressHit && !longPressFired && !pinching &&
+                            totalPan.getDistance() <= viewConfiguration.touchSlop
+                        ) OverlayGesture.LONG_PRESS_MS - (System.currentTimeMillis() - downTime) else -1L
+                        val ev = if (left > 0L) {
+                            withTimeoutOrNull(left) {
+                                awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                            }
+                        } else awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                        if (ev == null) {
+                            // Échéance atteinte, doigt immobile sur le cadre : BASCULE gel/dégel.
+                            longPressFired = true
+                            grabMode = 0          // le gel prime : plus de translation/redimensionnement
+                            pendingTap.job?.cancel()
+                            overlayFrozen = !overlayFrozen
+                            CamHaptics.play(context, CamHaptics.TICK)
+                            AppToast.post(
+                                if (overlayFrozen) "Cadre gelé — appui long pour dégeler" else "Cadre dégelé"
+                            )
+                            continue
+                        }
                         if (ev.changes.all { it.isConsumed }) break  // un enfant (boutons/vignette…) gère
                         val pressed = ev.changes.filter { it.pressed }
                         if (pressed.isEmpty()) {
                             commitHold()
-                            if (!pinching && totalPan.getDistance() < viewConfiguration.touchSlop &&
+                            // P5.1 : un appui long n'est jamais un tap — sinon le gel déclencherait
+                            // aussi AF + verrou OCV au relâchement (S1 : un geste = une intention).
+                            if (!pinching && !longPressFired && totalPan.getDistance() < viewConfiguration.touchSlop &&
                                 System.currentTimeMillis() - downTime < 300) {
                                 val nowTap = System.currentTimeMillis()
                                 val isDoubleTap = nowTap - lastTapAt < DOUBLE_TAP_MS &&
@@ -1116,6 +1188,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 if (isDoubleTap) {
                                     // 2e tap : le tap simple du 1er tap ne doit pas partir.
                                     pendingTap.job?.cancel()
+                                    // P2.4 : le double tap annule la correction en cours et repart du
+                                    // quad AFFICHÉ (force LOCKED) — sans ça, l'ancrage manuel est
+                                    // immédiatement « tiré » par l'aimant.
+                                    overlayResetTick++
                                     // Double tap : poser un coin (4 taps = contour ancré) ; 5e tap = effacer
                                     if (docMode != Settings.DOC_DETECT_OPENCV) {
                                         docMode = Settings.DOC_DETECT_OPENCV
@@ -1206,8 +1282,21 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 future.addListener({
                     val provider = future.get()
                     cameraProviderHolder.provider = provider
+                    logVideoStabilizationModesOnce(ctx)
                     val previewBuilder = Preview.Builder()
                         .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9)
+                    // Stabilisation de l'aperçu explicitement DÉSACTIVÉE et prouvée : elle recadre
+                    // et décale les pixels affichés par rapport aux frames d'analyse, ce qui
+                    // décollerait l'overlay du document. On ne se contente pas de ne rien demander
+                    // (défaut) : on l'affirme, et on journalise les modes réellement disponibles au
+                    // premier bind (logVideoStabilizationModesOnce).
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        try {
+                            previewBuilder.setPreviewStabilizationEnabled(false)
+                        } catch (t: Throwable) {
+                            android.util.Log.w("ScantoutCam", "setPreviewStabilizationEnabled indisponible : ${t.message}")
+                        }
+                    }
                     val preview = previewBuilder.build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
@@ -1278,24 +1367,21 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // (verrou, contour ancré, traits) en silence — l'overlay qui part est le feedback.
         // 3 rad/s (172 °/s) était atteint en ré-aimant normalement ; plus de toast « accroche perdue ».
         DisposableEffect(Unit) {
-            val sm2 = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-            val gyro = sm2?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            // Gyro : consommateur du flux unique ImuSource (P1.1) — plus d'abonnement dédié.
+            val imu = ImuSource.get(context)
             var lastUnlock = 0L
-            val l = object : SensorEventListener {
-                override fun onSensorChanged(e: SensorEvent) {
-                    val mag = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
-                    if (mag > 4.5f) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastUnlock > 1500L) {
-                            lastUnlock = now
-                            docAnalyzer.requestUnlock()
-                        }
+            val consumer: (Long, Float, Float, Float) -> Unit = { _, wx, wy, wz ->
+                val mag = sqrt(wx * wx + wy * wy + wz * wz)
+                if (mag > 4.5f) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastUnlock > 1500L) {
+                        lastUnlock = now
+                        docAnalyzer.requestUnlock()
                     }
                 }
-                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
             }
-            gyro?.let { sm2.registerListener(l, it, SensorManager.SENSOR_DELAY_GAME) }
-            onDispose { sm2?.unregisterListener(l) }
+            if (imu.available) imu.addListener(consumer)
+            onDispose { imu.removeListener(consumer) }
         }
         // Niveau : ligne d'horizon (vert quand horizontal, masquée téléphone à plat)
         var horizonTilt by remember { mutableStateOf(Float.NaN) }
@@ -1307,7 +1393,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
-        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad)
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, rigidPrior = overlayRigid, calibCapture = calibCapture, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad, frozen = overlayFrozen)
+        // Un changement de moteur de détection (OFF → OCV → ML Kit) remet le gel à zéro : sinon on
+        // rouvrirait l'overlay déjà gelé, sans raison visible pour l'utilisateur.
+        LaunchedEffect(docMode) { overlayFrozen = false }
         // Trait ancré : surlignage au-dessus du cadre OCV (ambre), visible même sans quad.
         LineAnchorOverlay(docLineState, niveauLevel)
         DisposableEffect(Unit) {
@@ -1351,6 +1440,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         flatVecY = -syy / mag
                         smooth = Float.NaN
                         horizonTilt = Float.NaN
+                        // P5.2 : téléphone à plat ⇒ aucun angle d'horizon ⇒ jamais « droit ».
+                        rightIndicator.reset()
+                        droitOn = false
                         niveauLevel = if (niveauLevel == true) ang < FLAT_RELEASE_DEG else ang < FLAT_LOCK_DEG
                         // haptique à l'entrée dans le verrouillage à plat
                         if (ang < FLAT_LOCK_DEG && !flatWasLevel) {
@@ -1385,6 +1477,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     if (shownDeg.isNaN() || shownDeg != quant) shownDeg = quant
                     horizonTilt = Math.toRadians(shownDeg.toDouble()).toFloat()
                     niveauLevel = zeroLock
+                    // P5.2 — indicateur « droit » : hystérésis 1° / 2° + maintien 200 ms sur l'angle
+                    // RÉEL (deg7raw, non compressé) — un frémissement ou un passage transitoire de
+                    // la verticale ne peut donc pas afficher « DROIT » à tort.
+                    droitOn = rightIndicator.update(kotlin.math.abs(deg7raw), System.currentTimeMillis())
                     // Angle vertical réel : angle entre l'axe « haut » de l'écran et la verticale monde
                     val mag = kotlin.math.sqrt(gx * gx + gy * gy + gz * gz)
                     if (mag > 0.5f) {
@@ -1525,6 +1621,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val docLocked = docFrameNow?.lockState == DocLockState.LOCKED
             val docCible = docLocked && docFrameNow?.approx == false
             val (docLabel, docFg, docBg) = when {
+                // P5.1 — cadre gelé : état PRIORITAIRE (l'overlay ne suit plus la mesure ; afficher
+                // « Document / Recherche » mentirait sur ce que l'utilisateur voit).
+                overlayFrozen -> Triple("Cadre gelé ($docTag)", Color(0xFFFFC400), Color(0x9905070F))
                 // Trait ancré : état prioritaire (le cadre est aimanté sur ce trait).
                 lineAnchored -> Triple(
                     if (docLineState.value.size > 1) "Traits ancrés ×${docLineState.value.size} ($docTag)"
@@ -1536,6 +1635,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
                 else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
+            // P5.2 — horizon gyro exposé comme indicateur « droit » : on réutilise l'angle DÉJÀ
+            // calculé pour le niveau (horizonTilt), sans dessiner la grande ligne. NaN = téléphone à
+            // plat (aucun horizon) ⇒ rien n'est affiché, donc aucun faux positif possible.
+            val droitDeg = if (levelBadgeOn && !horizonTilt.isNaN()) {
+                Math.toDegrees(horizonTilt.toDouble()).toFloat()
+            } else Float.NaN
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -1560,6 +1665,17 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             if (docCible) " — cadre OCV verrouillé" else " — en attente du cadre OCV",
                         modifier = Modifier.size(12.dp),
                         tint = if (docCible) Color(0xFF00E676) else Color(0x99FFFFFF)
+                    )
+                }
+                // P5.2 : « DROIT » (vert) seulement quand l'angle est tenu sous 1° pendant 200 ms ;
+                // sinon l'écart réel en degrés, neutre — jamais un vert de complaisance.
+                if (!droitDeg.isNaN()) {
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        text = if (droitOn) "DROIT" else String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(droitDeg)),
+                        color = if (droitOn) Color(0xFF00E676) else Color(0xFF9EA7B8),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                     )
                 }
             }
@@ -1687,6 +1803,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     }) {
                         Icon(Icons.Default.LinearScale, contentDescription = "Niveau (ligne d'horizon et angle)",
                             tint = if (niveauOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+                    }
+                    // P5.2 — indicateur « droit » compact : même capteur que le niveau, sans la grande
+                    // ligne. Toggle indépendant, persisté (défaut ON).
+                    IconButton(modifier = Modifier.size(48.dp), onClick = {
+                        levelBadgeOn = !levelBadgeOn
+                        if (!levelBadgeOn) droitOn = false
+                        Settings.setLevelBadgeEnabled(context, levelBadgeOn)
+                    }) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = "Indicateur « droit » (horizon gyro)",
+                            tint = if (levelBadgeOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
                     }
                     IconButton(modifier = Modifier.size(48.dp), onClick = {
                         gridOn = !gridOn
@@ -2041,6 +2167,27 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 Settings.setOcvSensitivity(context, sensitivity)
                             }
                         )
+                        // P3 — flag de terrain (retiré après validation S22/S25) : prior de forme
+                        // rigide de l'overlay, OFF par défaut.
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.OpenWith, contentDescription = null) },
+                            text = { Text(if (overlayRigid) "Prior rigide : ON" else "Prior rigide : OFF") },
+                            onClick = {
+                                overlayRigid = !overlayRigid
+                                Settings.setOverlayRigidPrior(context, overlayRigid)
+                            }
+                        )
+                        // P4.2 — outillage de terrain : capture « shake » pour la calibration gyro
+                        // (gyro + quads haute confiance → CSV dans filesDir). Aucune constante n'est
+                        // déduite dans l'app : le fit se fait hors app. OFF par défaut.
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Science, contentDescription = null) },
+                            text = { Text(if (calibCapture) "Capture calib gyro : ON" else "Capture calib gyro : OFF") },
+                            onClick = {
+                                calibCapture = !calibCapture
+                                Settings.setGyroCalibCapture(context, calibCapture)
+                            }
+                        )
                     }
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Brightness6, contentDescription = null) },
@@ -2291,15 +2438,189 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
 }
 
 /**
+ * Journalise UNE fois, au premier bind, la stabilisation que le matériel propose réellement
+ * (`CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES`, API 33+). Objectif : **prouver** l'état de la
+ * stabilisation au lieu de le supposer — une preview stabilisée décale les pixels affichés par
+ * rapport aux frames d'analyse et décollerait l'overlay du document. Lecture seule via
+ * CameraManager : aucun coût, aucune dépendance CameraX supplémentaire.
+ */
+private var videoStabLogged = false
+
+private fun logVideoStabilizationModesOnce(ctx: android.content.Context) {
+    if (videoStabLogged) return
+    videoStabLogged = true
+    try {
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            android.util.Log.i(
+                "ScantoutCam",
+                "stabilisation: preview=off (demandé) | modes vidéo dispo=n/a (SDK ${android.os.Build.VERSION.SDK_INT} < 33)"
+            )
+            return
+        }
+        val cm = ctx.getSystemService(android.content.Context.CAMERA_SERVICE)
+            as? android.hardware.camera2.CameraManager ?: return
+        val id = cm.cameraIdList.firstOrNull { cid ->
+            cm.getCameraCharacteristics(cid)
+                .get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ==
+                android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+        } ?: return
+        val modes = cm.getCameraCharacteristics(id)
+            .get(android.hardware.camera2.CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            ?.joinToString(",") ?: "aucun"
+        android.util.Log.i("ScantoutCam", "stabilisation: preview=off (demandé) | modes vidéo dispo=[$modes] cam=$id")
+    } catch (t: Throwable) {
+        android.util.Log.w("ScantoutCam", "lecture des modes de stabilisation impossible : ${t.message}")
+    }
+}
+
+/**
+ * Pont entre le gyroscope et l'overlay (P1.3) : implémente les deux contrats attendus par
+ * [OverlayTracker] et concentre TOUT le remap de repères :
+ *
+ *  - [rotationBetween] : rotation accumulée (repère capteur `SensorManager`) → vecteur rotation
+ *    dans le repère **image brut camera2** (`GyroProjector.deviceToRaw`, via `SENSOR_ORIENTATION`).
+ *  - [project] : quad px ÉCRAN → px image redressée (inverse du cadrage FILL_CENTER, réutilise
+ *    `DocGeometry`) → `K·ΔR·K⁻¹` en px image (`GyroProjector.project`) → px écran. Ce remap
+ *    `brut → redressé` de la ROTATION utilise `rotationDegrees` de la frame ([rotDeg]), donc
+ *    portrait et paysage passent par le même chemin : rien n'est calculé deux fois, rien n'est
+ *    recalculé par coin.
+ *
+ * État de frame (dimensions image/vue, rotation) posé par la boucle de dessin : mono-thread, pas
+ * de synchronisation nécessaire.
+ */
+private class OverlayRotator(context: android.content.Context) :
+    RotationSource, QuadProjector {
+
+    private val imu = ImuSource.get(context)
+    /**
+     * Calibration rotation-seule du modèle (P4) : identité tant qu'aucune capture « shake » n'a
+     * été fittée pour ce `Build.MODEL` (voir [ImuCalibration.byModel]).
+     */
+    private val calib = ImuCalibration.forThisDevice()
+    private var sensorOrientation = 90
+    private var focalRatio = GyroProjector.FALLBACK_FOCAL_RATIO
+    private val imgBuf = FloatArray(8)
+    private val outBuf = FloatArray(8)
+
+    /** Valeurs réellement utilisées, pour l'outillage de capture de calibration. */
+    val focalRatioUsed: Float get() = focalRatio
+    val sensorOrientationUsed: Int get() = sensorOrientation
+
+    var rotDeg = 0
+        set(v) { field = ((v % 360) + 360) % 360 }
+    var imgW = 0
+    var imgH = 0
+    var viewW = 0f
+    var viewH = 0f
+
+    init {
+        loadCharacteristics(context)
+        android.util.Log.i("ScantoutDoc", "gyro-calib: modèle=${android.os.Build.MODEL} → ${calib.describe()}")
+    }
+
+    /** Vrai si la chaîne gyro est utilisable (capteur présent + géométrie connue). */
+    val enabled: Boolean get() = imu.available && imgW > 0 && imgH > 0 && viewW > 0f && viewH > 0f
+
+    private fun loadCharacteristics(ctx: android.content.Context) {
+        try {
+            val cm = ctx.getSystemService(android.content.Context.CAMERA_SERVICE)
+                as? android.hardware.camera2.CameraManager ?: return
+            val id = cm.cameraIdList.firstOrNull { cid ->
+                cm.getCameraCharacteristics(cid)
+                    .get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ==
+                    android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+            } ?: return
+            val c = cm.getCameraCharacteristics(id)
+            sensorOrientation = c.get(android.hardware.camera2.CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            val f = c.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull()
+            val ps = c.get(android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            if (f != null && ps != null && f > 0.1f && ps.width > 0.1f) focalRatio = f / ps.width
+            android.util.Log.i(
+                "ScantoutDoc",
+                String.format(
+                    java.util.Locale.US,
+                    "gyro-proj: sensorOrientation=%d° focalRatio=%.3f (f=%s mm / largeur=%s mm)",
+                    sensorOrientation, focalRatio, f, ps?.width
+                )
+            )
+        } catch (t: Throwable) {
+            android.util.Log.w("ScantoutDoc", "caractéristiques caméra indisponibles : ${t.message}")
+        }
+    }
+
+    override fun rotationBetween(fromNs: Long, toNs: Long): FloatArray? {
+        val rv = imu.rotationBetween(fromNs, toNs) ?: return null
+        val raw = GyroProjector.deviceToRaw(rv, sensorOrientation)
+        // P4 : calibration rotation-seule du modèle, appliquée DANS le repère caméra brut (là où
+        // vivent les offsets de montage). Identité ⇒ retour strictement identique à P1.
+        return if (calib.isIdentity) raw else calib.apply(raw)
+    }
+
+    override fun project(quadScreen: FloatArray, rvRaw: FloatArray): FloatArray? {
+        val w = imgW; val h = imgH
+        if (w <= 0 || h <= 0 || viewW <= 0f || viewH <= 0f) return null
+        val rvUp = GyroProjector.rawToUpright(rvRaw, rotDeg)
+        // Focale de l'image : px le long de l'axe x du CAPTEUR (pixels carrés ⇒ identique en y).
+        val sensorWidthPx = if (rotDeg == 90 || rotDeg == 270) h else w
+        val k = GyroProjector.intrinsics(GyroProjector.focalPx(focalRatio, sensorWidthPx), w, h)
+        for (i in 0 until 4) {
+            val p = DocGeometry.unmapFromView(
+                Pt(quadScreen[i * 2], quadScreen[i * 2 + 1]), w, h, viewW, viewH
+            ) ?: return null
+            imgBuf[i * 2] = p.x
+            imgBuf[i * 2 + 1] = p.y
+        }
+        val proj = GyroProjector.project(imgBuf, w, h, k, rvUp) ?: return null
+        val vp = DocGeometry.mapToView(List(4) { Pt(proj[it * 2], proj[it * 2 + 1]) }, w, h, viewW, viewH)
+        if (vp.size != 4) return null
+        for (i in 0 until 4) {
+            outBuf[i * 2] = vp[i].x
+            outBuf[i * 2 + 1] = vp[i].y
+        }
+        return outBuf
+    }
+}
+
+/**
  * Overlay « détection document » : projette le quad analysé dans la vue (cadrage FILL_CENTER,
  * identique à la preview) et le trace en cyan, ou en vert quand le document est aligné.
  * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
  */
 @Composable
-private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null) {
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, rigidPrior: Boolean = false, calibCapture: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null, frozen: Boolean = false) {
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
+    // P5.1 : gel/dégel piloté par l'appui long (état UI). Affectation à chaque recomposition : le
+    // gel prend effet à la passe de dessin suivante et se lève de même.
+    tracker.frozen = frozen
+    // P3 : prior de forme rigide, piloté par le flag Settings (OFF par défaut). Affectation à
+    // chaque recomposition : un basculement du menu prend effet sur la mesure suivante.
+    tracker.rigidPrior = rigidPrior
+    // Couche gyro (P1) : source unique [ImuSource] + projection K·ΔR·K⁻¹. Sans gyroscope (ou sans
+    // géométrie connue), `project` renvoie null et le tracker se comporte EXACTEMENT comme avant.
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val rotator = remember { OverlayRotator(ctx) }
+    val imu = remember { ImuSource.get(ctx) }
+    DisposableEffect(imu) {
+        imu.retain()
+        onDispose {
+            imu.release()
+            tracker.rotationSource = null
+            tracker.projector = null
+        }
+    }
+    LaunchedEffect(rotator) {
+        tracker.rotationSource = rotator
+        tracker.projector = rotator
+    }
+    // P4.2 : outil de capture de calibration (« shake ») armé par le flag Settings. Armé ⇒ chaque
+    // quad publié + chaque échantillon gyro partent dans un CSV de filesDir (GyroCalibCapture) ;
+    // désarmé ⇒ aucune écriture, aucun abonnement. Aucun effet sur l'overlay lui-même.
+    LaunchedEffect(calibCapture) {
+        if (calibCapture) GyroCalibCapture.start(ctx) else GyroCalibCapture.stop()
+    }
+    DisposableEffect(Unit) { onDispose { GyroCalibCapture.stop() } }
     // Taille de la vue : le tracker travaille en px ÉCRAN (contrat de OverlayTracker) → on lui passe
     // le quad déjà projeté (mapToView), et le dessin n'applique plus aucune projection.
     val viewSize = remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
@@ -2310,19 +2631,41 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     // Détection -> tracker, drainée dans la boucle de rendu ci-dessous (plus de LaunchedEffect
     // par frame : une coroutine de moins par image, et un seul point d'entrée main thread).
     val fedPostNs = remember { longArrayOf(-1L) }
-    // Double tap → reset du lissage (recâblage immédiat sur la détection fraîche)
-    LaunchedEffect(resetTick) { if (resetTick != 0L) tracker.reset() }
+    // Instant (elapsedRealtimeNanos) de la dernière mesure réellement injectée : sert à la
+    // péremption P2.1 qui alimente COASTING/LOST/RESET.
+    val fedAtNs = remember { longArrayOf(0L) }
+    // Double tap → P2.4 : on repart du quad AFFICHÉ (état LOCKED forcé, correction en cours
+    // annulée) sans perdre la position : `resync` ne touche pas à la géométrie affichée.
+    LaunchedEffect(resetTick) { if (resetTick != 0L) tracker.resync() }
     // Boucle de rendu : interpolation temporelle à chaque vsync (60/120 Hz)
     var out by remember { mutableStateOf<OverlayTracker.Out?>(null) }
     val lastDrawnPostNs = remember { longArrayOf(0L) }
+    // Compteur debug de jitter : position du dessin précédent, pour mesurer le déplacement par
+    // coin entre deux dessins (px écran) — publié en p95 dans le log perf (DocLatency).
+    val jitPrev = remember { FloatArray(8) }
+    val jitHasPrev = remember { booleanArrayOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
             androidx.compose.runtime.withFrameNanos {
-                // Latence publication → premier dessin (M1/M6) : une mesure par nouvelle frame.
+                // Horloge unique de la boucle de dessin : elapsedRealtimeNanos, même base que
+                // imageInfo.timestamp (imageNs) et que les timestamps IMU à venir.
+                val drawNs = android.os.SystemClock.elapsedRealtimeNanos()
+                // Latence image → premier dessin (M1/M6) : une mesure par nouvelle frame.
                 val pub = meta.value
+                // Géométrie de la projection gyro pour CETTE frame (image redressée + vue + rotation).
+                if (pub != null) {
+                    rotator.imgW = pub.width
+                    rotator.imgH = pub.height
+                    rotator.rotDeg = pub.rotDeg
+                    rotator.viewW = viewSize.value.width.toFloat()
+                    rotator.viewH = viewSize.value.height.toFloat()
+                }
                 if (pub != null && pub.postNs != 0L && pub.postNs != lastDrawnPostNs[0]) {
                     lastDrawnPostNs[0] = pub.postNs
-                    DocLatency.add(DocLatency.K.DRAW, pub.postNs, android.os.SystemClock.elapsedRealtimeNanos())
+                    DocLatency.add(DocLatency.K.DRAW, pub.postNs, drawNs)
+                    // Latence PERÇUE : prise de vue → pixels à l'écran. 0 = horodatage image
+                    // inconnu (producteur ML Kit) → pas d'échantillon plutôt qu'un faux chiffre.
+                    if (pub.imageNs != 0L) DocLatency.add(DocLatency.K.IMGNOW, pub.imageNs, drawNs)
                 }
                 // Détection → tracker, une fois par nouvelle publication (drain dans la boucle).
                 // Coordonnées converties en px ÉCRAN ici : les seuils du tracker (SNAP, MOVE_ENTER…)
@@ -2335,14 +2678,42 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                     else emptyList()
                     if (p.size == 4) {
                         fedPostNs[0] = key
+                        fedAtNs[0] = drawNs
+                        // P4.2 : capture de calibration — quad en px IMAGE (repère du fit, pas celui
+                        // de l'affichage) + géométrie de la frame, uniquement si l'outil est armé.
+                        if (GyroCalibCapture.active && pub.quad.size == 4) {
+                            val q = pub.quad
+                            val imgPx = FloatArray(8) { i ->
+                                if (i % 2 == 0) q[i / 2].x else q[i / 2].y
+                            }
+                            GyroCalibCapture.onQuad(
+                                pub, rotator.focalRatioUsed, rotator.sensorOrientationUsed, imgPx
+                            )
+                        }
+                        tracker.viewWidthPx = vs.width.toFloat()
+                        tracker.viewHeightPx = vs.height.toFloat()
                         tracker.onFrame(
                             FloatArray(8) { i ->
                                 val pt = p[i / 2]
                                 if (i % 2 == 0) pt.x else pt.y
                             },
-                            System.nanoTime()
+                            // Heure de PRISE DE VUE de l'image mesurée (base elapsedRealtimeNanos) :
+                            // les vitesses du tracker sont alors des px/s réels. Repli sur l'instant
+                            // de dessin si le producteur n'horodate pas son image (ML Kit).
+                            if (pub.imageNs != 0L) pub.imageNs else drawNs,
+                            // P3 : confiance par coin de la mesure (même ordre que le quad, la
+                            // projection mapToView ne réordonne rien). Zéros = inconnue (ML Kit).
+                            pub.conf
                         )
                     }
+                }
+                // P2.1 : le détecteur ne publie QUE des frames valides (jamais null) ⇒ sans ce
+                // signal de péremption, le tracker ne saurait jamais qu'il a perdu la mesure et
+                // l'overlay resterait affiché indéfiniment sur une détection morte. Grâce de
+                // STALE_MS (≈6 périodes du détecteur à 20 fps) : une frame sautée ne déclenche
+                // pas COASTING.
+                if (fedPostNs[0] != -1L && (pub == null || drawNs - fedAtNs[0] > STALE_NS)) {
+                    tracker.onFrame(null, drawNs)
                 }
                 // Aimantation renforcée : tel droit + objet centré dans le viseur → accroche franche.
                 val f = meta.value
@@ -2353,7 +2724,30 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                     val ky = (cy / 4f - f.height / 2f) / f.height
                     kotlin.math.abs(kx) < 0.12f && kotlin.math.abs(ky) < 0.12f
                 }
-                out = tracker.sample(System.nanoTime())
+                val sampled = tracker.sample(drawNs)
+                out = sampled
+                // P2.1 : comptage des états d'affichage (transitions/min = critère de validation
+                // §8 « pas de LOST/RESET parasite sur pan lent »).
+                if (sampled != null) DocLatency.overlayState(sampled.state.ordinal)
+                // p95 de déplacement par coin : ce que l'œil voit réellement bouger (clamp et
+                // zone morte comprises). Pas d'échantillon quand le cadre est FIGÉ (maintien au
+                // doigt) ou GELÉ (appui long), ni absent — sinon on mesurerait un mouvement que
+                // l'écran n'affiche pas.
+                val heldNow = heldQuadState?.value != null
+                if (sampled != null && jitHasPrev[0] && !heldNow && !sampled.frozen) {
+                    for (c in 0 until 4) {
+                        DocLatency.addJitter(
+                            kotlin.math.hypot(
+                                sampled.x[c * 2] - jitPrev[c * 2],
+                                sampled.x[c * 2 + 1] - jitPrev[c * 2 + 1]
+                            )
+                        )
+                    }
+                    sampled.x.copyInto(jitPrev)
+                } else {
+                    jitHasPrev[0] = sampled != null
+                    if (sampled != null) sampled.x.copyInto(jitPrev)
+                }
             }
         }
     }
@@ -2386,8 +2780,12 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         drawnQuad?.value = List(4) { Pt(mapped[it].x, mapped[it].y) }
         val alpha = if (held != null) 1f else o!!.alpha
         val approx = m?.approx ?: false
+        // P5.1 — cadre gelé : ambre + pointillés, pour que l'immobilité soit lue comme un ÉTAT
+        // voulu et non comme une détection perdue (la chip d'état affiche « Cadre gelé »).
+        val frozenNow = held == null && o!!.frozen
         val col = when {
             held != null -> Color(0xFF00E5FF)
+            frozenNow -> Color(0xFFFFC400)
             m!!.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
             m.lockState == com.ric.scantoutv5.DocLockState.SEARCH -> Color(0xFFFFC400) // recherche : ambre
             m.aligned -> Color(0xFF00E676)
@@ -2398,8 +2796,9 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             for (i in 1 until 4) lineTo(mapped[i].x, mapped[i].y)
             close()
         }
+        val strokeDash = approx || frozenNow
         drawPath(path, color = col.copy(alpha = col.alpha * (if (approx) 0.9f else 0.28f)),
-            style = if (approx) {
+            style = if (strokeDash) {
                 androidx.compose.ui.graphics.drawscope.Stroke(
                     width = 2.5.dp.toPx(),
                     pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
@@ -2407,6 +2806,31 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             } else {
                 androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
             })
+        // P5.1 — badge « gelé » DANS le cadre : pictogramme pause sur pastille sombre. Redondant
+        // avec la chip d'état exprès : le gel est un état modal, il doit se voir sans lire le texte.
+        if (frozenNow) {
+            var cx = 0f; var cy = 0f
+            mapped.forEach { cx += it.x; cy += it.y }
+            val c = Offset(cx / 4f, cy / 4f)
+            drawCircle(Color(0x8A05070F), radius = 15.dp.toPx(), center = c)
+            val bh = 14.dp.toPx()
+            val bw = 3.5.dp.toPx()
+            drawLine(Color(0xFFFFC400), Offset(c.x - 4.dp.toPx(), c.y - bh / 2f), Offset(c.x - 4.dp.toPx(), c.y + bh / 2f),
+                strokeWidth = bw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            drawLine(Color(0xFFFFC400), Offset(c.x + 4.dp.toPx(), c.y - bh / 2f), Offset(c.x + 4.dp.toPx(), c.y + bh / 2f),
+                strokeWidth = bw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+        // P2.1 — état LOST : correction gelée à 60 % d'opacité ⇒ indicateur explicite au centre du
+        // cadre, pour que l'utilisateur voie que le cadre n'est plus mesuré (jamais mentir).
+        if (held == null && o!!.state == OverlayTracker.State.LOST) {
+            var cx = 0f; var cy = 0f
+            mapped.forEach { cx += it.x; cy += it.y }
+            val badge = androidx.compose.ui.geometry.Offset(cx / 4f, cy / 4f)
+            val amber = Color(0xFFFFC400).copy(alpha = 0.9f)
+            drawCircle(amber, radius = 5.dp.toPx(), center = badge)
+            drawCircle(amber, radius = 13.dp.toPx(), center = badge,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+        }
         if (approx) {
             for (p in mapped) drawCircle(col, radius = 3.dp.toPx(), center = p)
             for (p in mapped) {
