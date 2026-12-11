@@ -744,8 +744,12 @@ class DocAnalyzer(
             if (d < bestDist) { bestDist = d; best = aligned; bestCand = c }
         }
         if (best == null || bestDist > diag * 0.35f) {
-            // plus rien de proche de l'ancienne cible : on accepte le meilleur score de forme, sans lissage
-            val pick = cands.maxByOrNull { it.score }!!
+            // plus rien de proche de l'ancienne cible : on accepte le meilleur score de forme, sans lissage.
+            // Biaisé centre : sans cela, une bande de bord (table, horizon) gagne le score et le
+            // cadre « part en haut/en bas ». On préfère le meilleur candidat dans ½ diagonale du centre.
+            val cxy = center ?: Pt(w / 2f, h / 2f)
+            val near = cands.filter { DocGeometry.centroidDist(it.pts, cxy) <= diag * 0.5f }
+            val pick = (near.ifEmpty { cands }).maxByOrNull { it.score }!!
             lastQuad = pick.pts; lastQuadAt = now
             lastConf = pick.conf?.copyOf()
             return pick
@@ -798,7 +802,10 @@ class DocAnalyzer(
             return near.maxByOrNull { it.score }
         }
         acquireSteps = CENTER_RATIOS.size + 1
-        return cands.maxByOrNull { it.score }
+        // Tous les paliers de balayage ont échoué : on garde la préférence pour le centre
+        // (½ diagonale) plutôt que le meilleur score absolu — sinon le cadre accroche un bord.
+        val nearC = cands.filter { DocGeometry.centroidDist(it.pts, Pt(cx, cy)) <= 0.5f * diag }
+        return (nearC.ifEmpty { cands }).maxByOrNull { it.score }
     }
 
     // -------------------------------------------------------------------------------------

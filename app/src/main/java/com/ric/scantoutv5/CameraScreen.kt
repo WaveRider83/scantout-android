@@ -300,6 +300,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var ecoOn by remember { mutableStateOf(Settings.ecoCameraEnabled(context)) }
     var ecoTimeout by remember { mutableStateOf(Settings.ecoCameraTimeout(context)) }
     var camSleeping by remember { mutableStateOf(false) }
+    val camSleepingRef = androidx.compose.runtime.rememberUpdatedState(camSleeping)
     var stabTotal by remember { mutableStateOf(1) }
     val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(holdingShutter) {
@@ -1030,7 +1031,27 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
             }
             sm.registerListener(listener, acc, SensorManager.SENSOR_DELAY_UI)
-            onDispose { sm.unregisterListener(listener) }
+            // Réveil de la veille par le GYROSCOPE : >= 2 échantillons consécutifs au-delà de
+            // 0.8 rad/s (saisir le téléphone, le tourner) → réveil ; filtre le bruit de table.
+            val gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            var gyroStreak = 0
+            val gyroListener = object : SensorEventListener {
+                override fun onSensorChanged(e: SensorEvent) {
+                    if (!camSleepingRef.value) { gyroStreak = 0; return }
+                    val v = e.values
+                    val mag = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+                    if (mag > 0.8f) {
+                        gyroStreak += 1
+                        if (gyroStreak >= 2) { gyroStreak = 0; wakeCamera() }
+                    } else gyroStreak = 0
+                }
+                override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
+            }
+            if (gyro != null) sm.registerListener(gyroListener, gyro, SensorManager.SENSOR_DELAY_UI)
+            onDispose {
+                sm.unregisterListener(listener)
+                if (gyro != null) sm.unregisterListener(gyroListener)
+            }
         }
     }
 
@@ -1073,7 +1094,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 Text(EcoIdle.sleepHint(ecoTimeout), color = Color(0xCCFFFFFF),
                     style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(20.dp))
-                Text("Touchez l'écran pour réactiver", color = Color(0x99FFFFFF),
+                Text("Touchez l'écran ou bougez le téléphone pour réactiver", color = Color(0x99FFFFFF),
                     style = MaterialTheme.typography.labelLarge)
             }
         }
