@@ -15,11 +15,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-private const val THROTTLE_MS = 20L * 60 * 60 * 1000 // 20 h
-
 /**
- * Vérifie au lancement (max 1 fois / 20 h) si une release GitHub plus récente existe.
- * Silencieux en cas d'échec réseau. Affiche un dialogue si une mise à jour est dispo.
+ * Vérifie à chaque lancement si une release GitHub plus récente existe.
+ * Silencieux en cas d'échec réseau. « Plus tard » mémorise la version refusée :
+ * pas de rappel pour CETTE version, mais une version plus récente re-proposera.
  */
 @Composable
 fun UpdateLaunchCheck() {
@@ -30,15 +29,14 @@ fun UpdateLaunchCheck() {
     var installError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        val now = System.currentTimeMillis()
-        if (now - Settings.lastUpdateCheck(context) < THROTTLE_MS) return@LaunchedEffect
-        // Horodater avant l'appel : évite de marteler GitHub si le réseau est KO.
-        Settings.setLastUpdateCheck(context, now)
-        info = try {
+        val dismissed = Settings.updateDismissedVersion(context)
+        val found = try {
             checkForUpdate(context)
         } catch (_: Exception) {
             null
         }
+        // Ne pas reproposer une version que l'utilisateur a déjà refusée.
+        info = if (found != null && found.version == dismissed) null else found
     }
 
     val update = info ?: return
@@ -82,7 +80,10 @@ fun UpdateLaunchCheck() {
             ) { Text("Télécharger") }
         },
         dismissButton = {
-            TextButton(enabled = progress == null, onClick = { info = null }) { Text("Plus tard") }
+            TextButton(enabled = progress == null, onClick = {
+                Settings.setUpdateDismissedVersion(context, update.version)
+                info = null
+            }) { Text("Plus tard") }
         },
     )
 }
