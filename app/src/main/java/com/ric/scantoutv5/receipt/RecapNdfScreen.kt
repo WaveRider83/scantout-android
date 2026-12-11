@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.RequestQuote
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -52,9 +54,11 @@ import com.ric.scantoutv5.TicketsStore
 import com.ric.scantoutv5.cropBitmap
 import com.ric.scantoutv5.loadRotatedBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import com.ric.scantoutv5.AppToast
 
 /**
  * Récap NDF **in-app** (carte [NDF 9]) : Compose natif, **jamais de WebView**.
@@ -82,6 +86,29 @@ fun RecapNdfScreen(onClose: () -> Unit) {
     // Fiche NDF ouverte (nom de capture) / écran de classement OCR des captures.
     var ficheOuverte by remember { mutableStateOf<String?>(null) }
     var classement by remember { mutableStateOf(false) }
+    var partageEnCours by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun partagerHtml() {
+        if (partageEnCours || entrees.isEmpty()) return
+        partageEnCours = true
+        AppToast.post("Génération du HTML…")
+        scope.launch {
+            val out = withContext(Dispatchers.IO) { buildRecapHtml(context, entrees, rotations, crops) }
+            partageEnCours = false
+            if (out == null) {
+                AppToast.post("Échec de la génération HTML")
+                return@launch
+            }
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", out)
+            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/html"
+                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(android.content.Intent.createChooser(intent, "Partager le récap NDF"))
+        }
+    }
 
     LaunchedEffect(reload) {
         chargement = true
@@ -143,6 +170,9 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                IconButton(onClick = { partagerHtml() }, enabled = !partageEnCours && entrees.isNotEmpty()) {
+                    Icon(Icons.Default.Share, contentDescription = "Partager le récap en HTML")
                 }
                 IconButton(onClick = { classement = true }) {
                     Icon(Icons.Default.RequestQuote, contentDescription = "Analyse des captures")
@@ -399,3 +429,51 @@ private fun euros(v: Double?): String = v?.let { String.format(Locale.FRANCE, "%
 
 private fun pourcent(v: Double): String =
     (if (v == v.toLong().toDouble()) v.toLong().toString() else String.format(Locale.FRANCE, "%.1f", v)) + " %"
+
+
+/**
+ * Génère le récap NDF en HTML autonome (mêmes sections par mois, mêmes images rendues
+ * [recadrage + rotation] et notes dynamiques que le partage HTML des captures), écrit dans
+ * cacheDir/update/recap-ndf.html et prêt à partager via FileProvider.
+ */
+private fun buildRecapHtml(
+    context: android.content.Context,
+    entrees: List<RecapEntree>,
+    rotations: Map<String, Int>,
+    crops: Map<String, FloatArray>,
+): File? = runCatching {
+    val dirScans = CapturesStore.scansDir(context)
+    fun dataUri(nom: String): String? = runCatching {
+        val b = loadRotatedBitmap(context, File(dirScans, nom), 1280, rotations[nom] ?: 0) ?: return@runCatching null
+        val c = cropBitmap(b, crops[nom])
+        val bytes = java.io.ByteArrayOutputStream()
+        c.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bytes)
+        if (c !== b) c.recycle()
+        b.recycle()
+        "data:image/jpeg;base64," + java.util.Base64.getEncoder().encodeToString(bytes.toByteArray())
+    }.getOrNull()
+    val sections = RecapNdf.grouperParMois(entrees).map { rm ->
+        HtmlSection(
+            titre = RecapNdf.libelleMois(rm.mois),
+            notes = null,
+            captures = rm.entrees.map { e ->
+                HtmlCapture(
+                    nom = e.nom,
+                    imageDataUri = dataUri(e.nom),
+                    fiche = e.fiche,
+                    notes = e.notes,
+                    ocr = OcrSelectionStore.textOf(context, e.nom),
+                )
+            },
+        )
+    }
+    val horodatage = java.text.SimpleDateFormat("dd/MM/yyyy à HH:mm", Locale.FRANCE).format(java.util.Date())
+    val html = RecapHtml.render(
+        titre = "Récap notes de frais",
+        sections = sections,
+        genereLe = "Généré le $horodatage",
+    )
+    val out = File(File(context.cacheDir, "update").apply { mkdirs() }, "recap-ndf.html")
+    out.writeText(html, Charsets.UTF_8)
+    out
+}.getOrNull()
