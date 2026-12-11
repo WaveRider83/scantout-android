@@ -45,7 +45,7 @@ object Settings {
     private const val KEY_DOC_DETECT_MODE = "doc_detect_mode"
     private const val KEY_DOC_DETECT_MODE_MIGRATED = "doc_detect_mode_migrated_v1"
     private const val KEY_OCV_SENSITIVITY = "ocv_contour_sensitivity"
-    private const val KEY_UPDATE_CHECK_TS = "update_check_last_ts"
+    private const val KEY_UPDATE_DISMISSED = "update_dismissed_version"
     private const val KEY_ECO_CAMERA = "eco_camera_enabled"
     private const val KEY_ECO_CAMERA_TIMEOUT = "eco_camera_timeout_s"
     private const val KEY_OVERLAY_RIGID = "overlay_rigid_prior"
@@ -379,12 +379,14 @@ object Settings {
     fun setBarcodesEnabled(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BARCODES, value).apply()
 
-    /** Dernière vérif de mise à jour (epoch ms), 0 si jamais. */
-    fun lastUpdateCheck(context: Context): Long =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_UPDATE_CHECK_TS, 0L)
+    /** Version de maj que l'utilisateur a refusée via « Plus tard » (ex. "0.7.1"). */
+    fun updateDismissedVersion(context: Context): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_UPDATE_DISMISSED, null)
 
-    fun setLastUpdateCheck(context: Context, ts: Long) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_UPDATE_CHECK_TS, ts).apply()
+    fun setUpdateDismissedVersion(context: Context, version: String?) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+            if (version == null) remove(KEY_UPDATE_DISMISSED) else putString(KEY_UPDATE_DISMISSED, version)
+        }.apply()
 
     /**
      * Économie caméra : coupe la caméra (veille de l'écran caméra) après inactivité.
