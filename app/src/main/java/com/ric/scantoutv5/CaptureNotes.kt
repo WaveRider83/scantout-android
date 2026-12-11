@@ -110,12 +110,12 @@ object CaptureNotes {
      * zones sélectionnées). Une note vide **retire** la clé : `ocr_selection.json` ne contient
      * jamais de note fantôme.
      */
-    internal fun write(f: File, captureName: String, champs: List<TicketChamp>) {
-        if (captureName.isBlank()) return
+    internal fun write(f: File, captureName: String, champs: List<TicketChamp>): Boolean {
+        if (captureName.isBlank()) return true
         val obj = runCatching { if (f.isFile) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
         if (NotesCapture.aDuContenu(champs)) obj.put(captureName + SUFFIX, NotesCapture.toJson(champs))
         else obj.remove(captureName + SUFFIX)
-        writeAtomic(f, obj)
+        return writeAtomic(f, obj)
     }
 
     /**
@@ -124,9 +124,9 @@ object CaptureNotes {
      * `ocr_selection.json` tronqué (qui perdrait aussi l'OCR : les notes vivent dans le même
      * fichier).
      */
-    internal fun writeAtomic(f: File, obj: JSONObject) {
+    internal fun writeAtomic(f: File, obj: JSONObject): Boolean {
         f.parentFile?.mkdirs()
-        try {
+        return try {
             if (f.isFile) runCatching {
                 f.copyTo(File(f.parentFile, f.name + ".bak"), overwrite = true)
             }
@@ -134,11 +134,12 @@ object CaptureNotes {
             tmp.writeText(obj.toString())
             if (!tmp.renameTo(f)) {
                 // rename impossible (fichier verrouillé) : copier puis supprimer plutôt que perdre l'écriture
-                runCatching { tmp.copyTo(f, overwrite = true); tmp.delete() }
-            }
+                runCatching { tmp.copyTo(f, overwrite = true); tmp.delete() }.isSuccess
+            } else true
         } catch (e: Exception) {
             // disque plein / permission : les .bak et .tmp permettent de remonter l'état.
             // Pas de Log ici : code testé en JVM pure.
+            false
         }
     }
 }

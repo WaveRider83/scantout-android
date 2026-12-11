@@ -101,6 +101,8 @@ object CapturesStore {
         File(filesDir, "scans_opt").listFiles()?.forEach { it.delete() }
         TicketsStore.clear(File(filesDir, TicketsStore.FILE_NAME))
         NdfDetectStore.clear(File(filesDir, NdfDetectStore.FILE_NAME))
+        // Texte OCR + notes + recadrages : ne pas laisser de données personnelles sur disque
+        OcrSelectionStore.clear(File(filesDir, "ocr_selection.json"))
     }
 
     /** Copie une image choisie (URI) dans le dossier des scans. Retourne le fichier créé. */

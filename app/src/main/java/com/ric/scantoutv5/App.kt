@@ -76,7 +76,7 @@ fun App() {
                 Screen.Captures -> CapturesScreen(onBack = { screen = Screen.Camera; capturesFocus = null }, onOpenTemplates = { screen = Screen.Templates }, onOpenBase = { screen = Screen.Base }, focusName = capturesFocus)
                 Screen.Base -> com.ric.scantoutv5.wo.BaseScreen(onClose = { screen = Screen.Camera })
                 Screen.Templates -> com.ric.scantoutv5.wo.TemplatesScreen(onClose = { screen = Screen.Camera }, onGenerate = null)
-                Screen.Ndf -> com.ric.scantoutv5.receipt.ReceiptScreen(onClose = { screen = Screen.Camera })
+                Screen.Ndf -> com.ric.scantoutv5.receipt.RecapNdfScreen(onClose = { screen = Screen.Camera })
             }
             AppToastHost()
         }
