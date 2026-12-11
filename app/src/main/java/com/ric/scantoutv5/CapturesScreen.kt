@@ -969,20 +969,64 @@ private fun renderCaptureJpeg(
     maxDim: Int = 2048,
 ): java.io.File? {
     val rot = ((rotation % 360) + 360) % 360
-    if (crop == null && rot == 0) {
+    // Les notes dynamiques de la capture sont brûlées dans le JPEG : un partage « image » emporte
+    // les notes avec lui, pas seulement les formats texte/PDF/HTML.
+    val notes = runCatching { NotesCapture.texte(CaptureNotes.load(context, file.name)) }.getOrNull()
+    if (crop == null && rot == 0 && notes == null) {
         val src = CapturesStore.displayFile(context, file)
         return if (runCatching { src.copyTo(dest, overwrite = true) }.isSuccess) dest else null
     }
     // Recadrage/rotation ⇒ décodage à la résolution native du dérivé (sinon le recadrage hérite du
     // sous-échantillonnage inSampleSize et perd la moitié de sa résolution).
     val bmp = loadRotatedBitmap(context, file, renderDecodeMaxDim(crop, rot, maxDim), rot) ?: return null
-    val rendu = cropBitmap(bmp, crop)
+    val recadre = cropBitmap(bmp, crop)
+    val rendu = if (notes != null) appendNotesBand(recadre, notes) else recadre
     val ok = runCatching {
         java.io.FileOutputStream(dest).use { out -> rendu.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out) }
     }.isSuccess
-    if (rendu !== bmp) rendu.recycle()
+    if (rendu !== recadre) rendu.recycle()
+    if (recadre !== bmp) recadre.recycle()
     bmp.recycle()
     return if (ok) dest else null
+}
+
+/**
+ * Ajoute sous l'image un bandeau blanc « NOTES » avec le texte des notes dynamiques de la
+ * capture. Rendu vectoriel (StaticLayout) : pas de dépendance supplémentaire. Ne modifie jamais
+ * le bitmap source.
+ */
+private fun appendNotesBand(src: android.graphics.Bitmap, notes: String): android.graphics.Bitmap {
+    val w = src.width
+    val pad = (w * 0.04f).toInt().coerceAtLeast(16)
+    val textSizePx = (w / 42f).coerceAtLeast(24f)
+    val paint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(33, 33, 33)
+        textSize = textSizePx
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.NORMAL)
+    }
+    val headerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(97, 97, 97)
+        this.textSize = paint.textSize * 0.72f
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT_BOLD, android.graphics.Typeface.BOLD)
+        letterSpacing = 0.12f
+    }
+    val textWidth = w - 2 * pad
+    val layout = android.text.StaticLayout.Builder
+        .obtain(notes, 0, notes.length, paint, textWidth)
+        .setLineSpacing(0f, 1.18f)
+        .build()
+    val headerH = (headerPaint.textSize * 1.6f).toInt()
+    val bandH = pad + headerH + layout.height + pad
+    val out = android.graphics.Bitmap.createBitmap(w, src.height + bandH, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(out)
+    canvas.drawColor(android.graphics.Color.WHITE)
+    canvas.drawBitmap(src, 0f, 0f, null)
+    canvas.drawText("NOTES", pad.toFloat(), src.height + pad + headerH * 0.62f, headerPaint)
+    canvas.save()
+    canvas.translate(pad.toFloat(), src.height + pad + headerH.toFloat())
+    layout.draw(canvas)
+    canvas.restore()
+    return out
 }
 
 fun rotateBitmapTop(src: android.graphics.Bitmap, degrees: Float): android.graphics.Bitmap {
