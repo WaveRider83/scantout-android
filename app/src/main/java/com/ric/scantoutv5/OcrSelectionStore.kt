@@ -178,7 +178,8 @@ object OcrSelectionStore {
         if (!f.exists()) return null
         return runCatching {
             val obj = JSONObject(f.readText())
-            effectiveCrop(rectOf(obj.optString(fileName + "#crop", ""), 4), rectOf(obj.optString(fileName + "#quad", ""), 8))
+            effectiveCrop(rectOf(obj.optString(fileName + "#crop", ""), 4),
+                if (Settings.autoCrop(context)) rectOf(obj.optString(fileName + "#quad", ""), 8) else null)
         }.getOrNull()
     }
 
@@ -188,7 +189,7 @@ object OcrSelectionStore {
         if (!f.exists()) return emptyMap()
         return runCatching {
             val obj = JSONObject(f.readText())
-            effectiveCrops(cropsOf(obj), quadsOf(obj))
+            effectiveCrops(cropsOf(obj), if (Settings.autoCrop(context)) quadsOf(obj) else emptyMap())
         }.getOrDefault(emptyMap())
     }
 

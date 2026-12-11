@@ -23,6 +23,10 @@ package com.ric.scantoutv5.receipt
  *
  * [SEUIL] = 5 : un ticket plausible montre au minimum un total (+2) et une date (+2) plus un
  * indice corroborant. En dessous, on considère qu'il n'y a pas de ticket — pas de fiche NDF.
+ *
+ * Verrouillage champs réels (retour Ric 12/12) : le score seul ne suffit plus. Il faut EN PLUS
+ * une date valide ET au moins un marqueur d'argent (ligne TVA ou ligne « TOTAL … »). Une photo de
+ * document quelconque avec une date et un nombre ne devient donc jamais une fiche NDF.
  * (Le montant TTC du parseur n'est **pas** un indice à part : il vient presque toujours de la
  * ligne de total, le compter deux fois ferait passer « total + date » seul au-dessus du seuil.)
  */
@@ -89,7 +93,15 @@ object ReceiptClassifier {
             indices += "paiement"
         }
 
-        return DetectionNdf(estTicket = score >= SEUIL, score = score, seuil = SEUIL, indices = indices)
+        // Verrou champs réels : date obligatoire + au moins un marqueur d'argent (TVA ou TOTAL).
+        val hasDate = record.date != null
+        val hasMoney = record.tvaParTaux.isNotEmpty() || ligneTotal(norm)
+        val estTicket = score >= SEUIL && hasDate && hasMoney
+        val finalIndices = if (estTicket) indices else indices + listOf(
+            if (!hasDate) "rejet:pas-de-date" else "",
+            if (!hasMoney) "rejet:pas-de-marqueur-montant" else "",
+        ).filter { it.isNotEmpty() }
+        return DetectionNdf(estTicket = estTicket, score = score, seuil = SEUIL, indices = finalIndices)
     }
 
     /** Ligne de total : mot-clé de total sur une ligne qui n'est pas une ligne de TVA. */
