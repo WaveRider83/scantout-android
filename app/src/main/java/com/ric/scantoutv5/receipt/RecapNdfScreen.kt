@@ -21,7 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -145,7 +145,7 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                     )
                 }
                 IconButton(onClick = { classement = true }) {
-                    Icon(Icons.Default.Receipt, contentDescription = "Analyse des captures")
+                    Icon(Icons.Default.RequestQuote, contentDescription = "Analyse des captures")
                 }
             }
             HorizontalDivider()
