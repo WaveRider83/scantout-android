@@ -377,6 +377,7 @@ object GroupsStore {
         TicketsStore.renameKey(context, oldName, newName)
         // Une détection en attente (ou refusée) suit le fichier de la même façon.
         NdfDetectStore.renameKey(context, oldName, newName)
+        CaptureTypeStore.renameKey(context, oldName, newName)
     }
 
     /** Noms de fichiers appartenant à au moins un groupe. */

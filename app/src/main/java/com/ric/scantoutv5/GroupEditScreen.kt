@@ -346,12 +346,23 @@ fun GroupEditScreen(
                 }
 
                 // neverAnalyzed calculé en arrière-plan (voir LaunchedEffect)
-                val startOnlyNewBatch: () -> Unit = {
-                    batchMode = "onlyNew"
+                // Batch OCR mutualisé : lecture + OCR + sauvegarde + renommage + typage de capture.
+                // mode "onlyNew" = captures jamais analysées ; "all" = celles sans texte OCR.
+                val runBatchOcr: (String) -> Unit = { mode ->
+                    batchMode = mode
                     batchRunning = true
                     batchScope.launch {
                         var done = 0
-                        val todo = captures.filter { OcrSelectionStore.loadText(context, it.name) == null && OcrSelectionStore.load(context, it.name).isEmpty() }
+                        val todo = if (mode == "onlyNew") {
+                            captures.filter { OcrSelectionStore.loadText(context, it.name) == null && OcrSelectionStore.load(context, it.name).isEmpty() }
+                        } else {
+                            captures.filter { OcrSelectionStore.loadText(context, it.name) == null }
+                        }
+                        if (todo.isEmpty()) {
+                            batchRunning = false
+                            AppToast.post(if (mode == "all") "Toutes les captures sont déjà validées ✓" else "Rien à analyser")
+                            return@launch
+                        }
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                             for (f in todo) {
                                 batchProgress = "OCR ${done + 1}/${todo.size}…"
@@ -363,6 +374,7 @@ fun GroupEditScreen(
                                     if (text.isNotBlank()) {
                                         OcrSelectionStore.save(context, f.name, zones.map { it.text })
                                         OcrSelectionStore.saveText(context, f.name, text)
+                                        CaptureTypeStore.put(context, f.name, com.ric.scantoutv5.receipt.CaptureTypeClassifier.classer(text))
                                         AutoRename.maybeRename(context, f)
                                     }
                                 }
@@ -372,9 +384,10 @@ fun GroupEditScreen(
                         batchProgress = ""
                         batchRunning = false
                         reload++
-                        AppToast.post("OCR auto ($done nouvelle(s) capture(s))")
+                        AppToast.post(if (mode == "onlyNew") "OCR auto ($done nouvelle(s) capture(s))" else "OCR auto : $done capture(s) traitée(s)")
                     }
                 }
+                val startOnlyNewBatch: () -> Unit = { runBatchOcr("onlyNew") }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     // En-tête compact : une seule ligne, jamais de retour à la ligne
                     Text(
@@ -407,40 +420,7 @@ fun GroupEditScreen(
                     TextButton(
                         enabled = !batchRunning && captures.isNotEmpty(),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        onClick = {
-                        batchMode = "all"
-                        batchRunning = true
-                        batchScope.launch {
-                            var done = 0
-                            val todo = captures.filter { OcrSelectionStore.loadText(context, it.name) == null }
-                            if (todo.isEmpty()) {
-                                batchRunning = false
-                                AppToast.post("Toutes les captures sont déjà validées ✓")
-                                return@launch
-                            }
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                for (f in todo) {
-                                    batchProgress = "OCR ${done + 1}/${todo.size}…"
-                                    runCatching {
-                                        val rot = OcrSelectionStore.loadRotation(context, f.name)
-                                        val bmp = loadRotatedBitmap(context, f, 1600, rot) ?: return@runCatching
-                                        val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context))
-                                        val text = zones.joinToString("\n") { it.text }.trim()
-                                        if (text.isNotBlank()) {
-                                            OcrSelectionStore.save(context, f.name, zones.map { it.text })
-                                            OcrSelectionStore.saveText(context, f.name, text)
-                                            AutoRename.maybeRename(context, f)
-                                        }
-                                    }
-                                    done++
-                                }
-                            }
-                            batchProgress = ""
-                            batchRunning = false
-                            reload++
-                            AppToast.post("OCR auto : $done capture(s) traitée(s)")
-                        }
-                    }) {
+                        onClick = { runBatchOcr("all") }) {
                         Text(
                             if (batchRunning && batchMode == "all") (batchProgress.ifBlank { "OCR…" }) else "Tout valider",
                             style = MaterialTheme.typography.labelSmall,
