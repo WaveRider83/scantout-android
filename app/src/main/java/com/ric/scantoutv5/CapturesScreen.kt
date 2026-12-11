@@ -3176,6 +3176,14 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     var badgeNdf by remember(file.name) {
         mutableStateOf(NdfAuto.badge(context, file.name, OcrSelectionStore.textOf(context, file.name)))
     }
+    // Rafraîchissement : la détection post-capture écrit la fiche en arrière-plan (NdfAuto.revision
+    // change). Sans cela, l'état NDF restait celui du premier affichage — l'icône fiche n'apparaissait
+    // pas sur une capture tout juste détectée, et un état périmé pouvait rester affiché.
+    LaunchedEffect(file.name, NdfAuto.revision) {
+        badgeNdf = withContext(kotlinx.coroutines.Dispatchers.Default) {
+            NdfAuto.badge(context.applicationContext, file.name)
+        }
+    }
     val estNdf = badgeNdf != BadgeNdf.AUCUN
     // Note dynamique de la capture : MÊME donnée que la section « Notes dynamiques » de la fiche
     // NDF — stockée avec l'OCR ([CaptureNotes]), jamais recopiée dans tickets.json. Écriture
@@ -3470,27 +3478,16 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
         }
 
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        // Contrôle manuel NDF (post-capture) : forcer une fiche quand la détection n'a rien vu,
-        // ouvrir la fiche (en cours ou dispo), ou la supprimer — un refus ne laisse aucune fiche.
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                when (badgeNdf) {
-                    BadgeNdf.DISPO -> "Fiche NDF dispo"
-                    BadgeNdf.EN_COURS -> "Fiche NDF en cours (créée automatiquement)"
-                    BadgeNdf.AUCUN -> "Pas de fiche NDF"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = when (badgeNdf) {
-                    BadgeNdf.DISPO -> MaterialTheme.colorScheme.onSurface
-                    BadgeNdf.EN_COURS -> MaterialTheme.colorScheme.tertiary
-                    BadgeNdf.AUCUN -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.weight(1f)
-            )
-            if (badgeNdf == BadgeNdf.AUCUN) {
+        // Fiche NDF : plus aucune bulle de statut ici. La fiche est créée automatiquement après la
+        // capture (NdfAuto) et n'a qu'un point d'entrée : l'icône badge de la barre d'outils.
+        // Reste uniquement le recours manuel quand rien n'a été détecté (aucune fiche, donc aucune
+        // bulle « fiche créée » à retirer).
+        if (badgeNdf == BadgeNdf.AUCUN) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
+            ) {
                 TextButton(onClick = {
                     if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
                     scope.launch {
@@ -3498,16 +3495,6 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                         badgeNdf = NdfAuto.badge(context, file.name)
                     }
                 }) { Text("Forcer NDF") }
-            }
-            if (badgeNdf != BadgeNdf.AUCUN) {
-                TextButton(onClick = {
-                    if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
-                    showFiche = true
-                }) { Text("Ouvrir") }
-                TextButton(onClick = {
-                    NdfAuto.refuser(context, file.name)
-                    badgeNdf = NdfAuto.badge(context, file.name)
-                }) { Text("Supprimer la fiche") }
             }
         }
         val curBitmap = viewBitmap
