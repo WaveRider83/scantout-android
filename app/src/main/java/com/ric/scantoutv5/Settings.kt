@@ -39,6 +39,7 @@ object Settings {
     private const val KEY_PDF_QUALITY_MIG1280 = "pdf_quality_mig_1280"
     private const val KEY_SHARE_FORMAT = "share_format"
     private const val KEY_NIVEAU = "niveau_enabled"
+    private const val KEY_LEVEL_BADGE = "level_badge_enabled"
     private const val KEY_GRID = "grid_enabled"
     private const val KEY_DOC_DETECT = "doc_detect_enabled"
     private const val KEY_DOC_DETECT_MODE = "doc_detect_mode"
@@ -47,6 +48,8 @@ object Settings {
     private const val KEY_UPDATE_CHECK_TS = "update_check_last_ts"
     private const val KEY_ECO_CAMERA = "eco_camera_enabled"
     private const val KEY_ECO_CAMERA_TIMEOUT = "eco_camera_timeout_s"
+    private const val KEY_OVERLAY_RIGID = "overlay_rigid_prior"
+    private const val KEY_GYRO_CALIB = "gyro_calib_capture"
 
     /** Détection document : 0 = OFF (défaut), 1 = OpenCV, 2 = ML Kit. */
     const val DOC_DETECT_OFF = 0
@@ -287,6 +290,18 @@ object Settings {
     fun setNiveauEnabled(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_NIVEAU, value).apply()
 
+    /**
+     * Indicateur « droit » de l'horizon gyro (P5.2) : expose l'angle d'horizon DÉJÀ calculé pour le
+     * niveau (`horizonTilt`) comme une pastille compacte dans la chip d'état de l'overlay, sans
+     * afficher la grande ligne d'horizon. Défaut ON : c'est l'exposition de l'existant décidée par
+     * Ric, pas une fonctionnalité nouvelle.
+     */
+    fun levelBadgeEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_LEVEL_BADGE, true)
+
+    fun setLevelBadgeEnabled(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_LEVEL_BADGE, value).apply()
+
     /** Grille de cadrage (tiers + diagonales), défaut OFF. */
     fun gridEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_GRID, false)
@@ -335,6 +350,28 @@ object Settings {
 
     fun setOcvSensitivity(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OCV_SENSITIVITY, value.coerceIn(0, 2)).apply()
+
+    /**
+     * Prior de forme rigide de l'overlay (P3) — **flag de terrain, OFF par défaut** : le tracker
+     * reste alors exactement celui validé en P2. À retirer du code après la session S22/S25
+     * (décision Ric, plan #198).
+     */
+    fun overlayRigidPrior(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_OVERLAY_RIGID, false)
+
+    fun setOverlayRigidPrior(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_OVERLAY_RIGID, value).apply()
+
+    /**
+     * Capture « shake » de calibration gyro (P4.2) — **outil de terrain, OFF par défaut**. Tant
+     * qu'aucune capture n'a été faite pour un modèle, `ImuCalibration.byModel` reste vide et le
+     * repli identité s'applique (aucune constante inventée).
+     */
+    fun gyroCalibCapture(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_GYRO_CALIB, false)
+
+    fun setGyroCalibCapture(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_GYRO_CALIB, value).apply()
 
     fun barcodesEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARCODES, true)
