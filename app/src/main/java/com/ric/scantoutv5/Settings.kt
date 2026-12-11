@@ -37,6 +37,7 @@ object Settings {
     private const val KEY_PDF_LAYOUT = "pdf_layout"
     private const val KEY_PDF_QUALITY = "pdf_quality_maxdim"
     private const val KEY_PDF_QUALITY_MIG1280 = "pdf_quality_mig_1280"
+    private const val KEY_SHARE_FORMAT = "share_format"
     private const val KEY_NIVEAU = "niveau_enabled"
     private const val KEY_GRID = "grid_enabled"
     private const val KEY_DOC_DETECT = "doc_detect_enabled"
@@ -263,6 +264,18 @@ object Settings {
 
     fun setPdfQualityMaxDim(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_PDF_QUALITY, value).apply()
+
+    /**
+     * Dernier format de partage choisi (carte NDF 11) : "image", "pdf", "texte" ou "html".
+     * Défaut "pdf" (l'ancien bouton principal). Une valeur inconnue retombe sur le défaut.
+     */
+    fun shareFormat(context: Context): String {
+        val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SHARE_FORMAT, "pdf")
+        return if (v in setOf("image", "pdf", "texte", "html")) v!! else "pdf"
+    }
+
+    fun setShareFormat(context: Context, value: String) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SHARE_FORMAT, value).apply()
 
     /** Assistance cadrage : ligne d'horizon + lecture de l'angle (défaut ON). */
     fun niveauEnabled(context: Context): Boolean =

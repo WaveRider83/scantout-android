@@ -270,6 +270,30 @@ private enum class PdfLayout(val key: String, val cols: Int, val rows: Int) {
     }
 }
 
+/**
+ * Format de partage (carte NDF 11). Le dernier choix est mémorisé dans [Settings.shareFormat] et
+ * pré-sélectionné à la réouverture du dialogue.
+ *
+ * [requiresFiles] : format impossible sans capture (Image). [usesOcr] : le texte OCR entre dans le
+ * livrable, donc l'analyse des captures sans OCR est proposée avant l'export.
+ */
+internal enum class ShareFormat(
+    val key: String,
+    val label: String,
+    val aide: String,
+    val requiresFiles: Boolean = false,
+    val usesOcr: Boolean = false,
+) {
+    IMAGE("image", "Image", "Captures en JPEG ; texte OCR et notes dans le corps du message."),
+    PDF("pdf", "PDF", "Une page par capture : image, texte OCR et notes."),
+    TEXTE("texte", "Texte", "Texte seul : OCR et notes, aucune pièce jointe.", usesOcr = true),
+    HTML("html", "HTML", "Récapitulatif autonome : images, montants, TVA et notes.", usesOcr = true);
+
+    companion object {
+        fun fromKey(k: String?): ShareFormat = entries.firstOrNull { it.key == k } ?: PDF
+    }
+}
+
 private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
     // recadrages mémorisés, lus une seule fois pour tout le document
@@ -477,11 +501,68 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     doc.close()
     out
 }.getOrNull()
-private suspend fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280) {
+
+/**
+ * Récapitulatif HTML autonome (carte NDF 11) : aucune WebView, aucun fichier annexe — les images
+ * sont encodées en data URI base64. Le rendu est fait par [com.ric.scantoutv5.receipt.RecapHtml]
+ * (Kotlin pur, testé en JVM) ; ici on ne fait que rassembler les données déjà présentes :
+ * fiche NDF ([TicketsStore]), notes dynamiques ([CaptureNotes]), texte OCR et image rendue
+ * (rotation + recadrage effectif, comme le PDF).
+ */
+private fun buildShareHtml(
+    context: android.content.Context,
+    files: List<File>,
+    baseName: String,
+    sections: List<ShareSection>? = null,
+    qualityMaxDim: Int = 1280,
+): File? = runCatching {
+    val safe = sanitizeFileName(baseName)
+    val fiches = runCatching { TicketsStore.load(context) }.getOrDefault(emptyMap())
+    val notes = runCatching { CaptureNotes.loadAll(context) }.getOrDefault(emptyMap())
+    val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
+    val rotations = OcrSelectionStore.loadAllRotations(context)
+
+    fun imageDataUri(f: File): String? = runCatching {
+        val bmp = loadPdfBitmap(context, f, qualityMaxDim, crops[f.name]) ?: return@runCatching null
+        val bytes = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bytes)
+        bmp.recycle()
+        "data:image/jpeg;base64," + java.util.Base64.getEncoder().encodeToString(bytes.toByteArray())
+    }.getOrNull()
+
+    fun captureOf(f: File) = com.ric.scantoutv5.receipt.HtmlCapture(
+        nom = f.name,
+        imageDataUri = imageDataUri(f),
+        fiche = fiches[f.name],
+        notes = notes[f.name].orEmpty(),
+        ocr = ocrTextOf(context, f),
+    )
+
+    val htmlSections = (sections ?: listOf(ShareSection(null, null, files))).map { sec ->
+        com.ric.scantoutv5.receipt.HtmlSection(
+            titre = sec.title,
+            notes = sec.notes,
+            captures = sec.files.map { captureOf(it) },
+        )
+    }
+    val horodatage = java.text.SimpleDateFormat("dd/MM/yyyy à HH:mm", java.util.Locale.FRANCE)
+        .format(java.util.Date())
+    val html = com.ric.scantoutv5.receipt.RecapHtml.render(
+        titre = baseName.trim().ifBlank { "Récapitulatif" },
+        sections = htmlSections,
+        genereLe = "Généré le $horodatage",
+    )
+    val dir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
+    val out = java.io.File(dir, "$safe.html")
+    out.writeText(html, Charsets.UTF_8)
+    out
+}.getOrNull()
+
+private suspend fun shareCaptures(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
     val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files, sections) }
     val safe = sanitizeFileName(baseName)
-    if (asPdf) {
+    if (format == ShareFormat.PDF) {
         val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) }
         if (pdfFile != null) {
             val pdfUri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", pdfFile)
@@ -496,7 +577,26 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
             return
         }
     }
-    if (files.isEmpty()) {
+    if (format == ShareFormat.HTML) {
+        val htmlFile = withContext(Dispatchers.IO) { buildShareHtml(context, files, baseName, sections, qualityMaxDim) }
+        if (htmlFile != null) {
+            val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", htmlFile)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/html"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
+                if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
+                clipData = android.content.ClipData.newUri(context.contentResolver, "recap", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Partager le récap HTML"))
+            return
+        }
+        // HTML impossible (décodage/écriture) : repli texte plutôt qu'un partage vide.
+        AppToast.post("HTML indisponible — partage en texte")
+    }
+    // TEXTE explicite, ou Image sans capture possible (groupe vide) : texte seul.
+    if (format == ShareFormat.TEXTE || files.isEmpty()) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, plainText)
@@ -600,7 +700,7 @@ private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDis
     )
 }
 
-private suspend fun saveToPhone(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): Boolean = withContext(Dispatchers.IO) {
+private suspend fun saveToPhone(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): Boolean = withContext(Dispatchers.IO) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return@withContext false
     val safe = sanitizeFileName(baseName)
     fun putFile(displayName: String, mime: String, source: File): Boolean = runCatching {
@@ -618,30 +718,45 @@ private suspend fun saveToPhone(context: android.content.Context, files: List<Fi
             true
         }
     }.getOrDefault(false)
-    if (asPdf) {
-        val pdf = buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) ?: return@withContext false
-        putFile("$safe.pdf", "application/pdf", pdf)
-    } else {
-        // Rendu image : recadrage effectif (NDF 7b) + rotation, comme le partage image. Sans
-        // rotation ni recadrage, le fichier d'origine est enregistré tel quel (rendu inchangé).
-        val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
-        val rotations = OcrSelectionStore.loadAllRotations(context)
-        val tmpDir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
-        files.indices.all { i ->
-            val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
-            val f = files[i]
-            val crop = crops[f.name]
-            val rot = rotations[f.name] ?: 0
-            val rendu = if (crop == null && rot % 360 == 0) null
-                        else renderCaptureJpeg(context, f, java.io.File(tmpDir, "save_${i}_$name"), crop, rot)
-            val ok = putFile(name, "image/jpeg", rendu ?: f)
-            rendu?.let { runCatching { it.delete() } }
-            ok
+    when (format) {
+        ShareFormat.PDF -> {
+            val pdf = buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) ?: return@withContext false
+            putFile("$safe.pdf", "application/pdf", pdf)
+        }
+        ShareFormat.HTML -> {
+            val html = buildShareHtml(context, files, safe, sections, qualityMaxDim) ?: return@withContext false
+            putFile("$safe.html", "text/html", html)
+        }
+        ShareFormat.TEXTE -> {
+            // Même contenu que le partage texte : OCR + notes, une capture par bloc.
+            val texte = if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files, sections)
+            val tmp = java.io.File(context.cacheDir, "update").apply { mkdirs() }
+            val out = java.io.File(tmp, "$safe.txt")
+            out.writeText(texte, Charsets.UTF_8)
+            putFile("$safe.txt", "text/plain", out)
+        }
+        ShareFormat.IMAGE -> {
+            // Rendu image : recadrage effectif (NDF 7b) + rotation, comme le partage image. Sans
+            // rotation ni recadrage, le fichier d'origine est enregistré tel quel (rendu inchangé).
+            val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
+            val rotations = OcrSelectionStore.loadAllRotations(context)
+            val tmpDir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
+            files.indices.all { i ->
+                val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
+                val f = files[i]
+                val crop = crops[f.name]
+                val rot = rotations[f.name] ?: 0
+                val rendu = if (crop == null && rot % 360 == 0) null
+                            else renderCaptureJpeg(context, f, java.io.File(tmpDir, "save_${i}_$name"), crop, rot)
+                val ok = putFile(name, "image/jpeg", rendu ?: f)
+                rendu?.let { runCatching { it.delete() } }
+                ok
+            }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyList(), onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -655,7 +770,9 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
             + Suggestions.default(context, files = files, groupIds = groupIds))
             .distinctBy { it.text.uppercase() }
     }
-    var asPdf by remember { mutableStateOf<Boolean?>(null) }
+    // Format du partage (NDF 11) : menu déroulant, dernier choix mémorisé et pré-sélectionné.
+    var format by remember { mutableStateOf(ShareFormat.fromKey(Settings.shareFormat(context))) }
+    var formatOpen by remember { mutableStateOf(false) }
     var pdfLayoutKey by remember { mutableStateOf(Settings.pdfLayout(context)) }
     var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
     var name by remember(files) { mutableStateOf(groupNameSugs.firstOrNull() ?: allSuggestions.firstOrNull()?.text ?: "captures_ocr") }
@@ -664,30 +781,48 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     var analyzing by remember { mutableStateOf(false) }
     var analyzeProgress by remember { mutableStateOf(0 to 0) }
     val suggestions = allSuggestions
-    val step = asPdf
-    if (step == null) {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text(if (files.isEmpty()) "Partager ${groupIds.size} groupe(s)" else "Partager ${files.size} capture(s)") },
-            text = { Text("Format du partage — le texte OCR est toujours inclus dans le corps du mail.") },
-            confirmButton = {
-                TextButton(onClick = { asPdf = true }) { Text("PDF") }
-            },
-            dismissButton = {
-                TextButton(onClick = { asPdf = false }, enabled = files.isNotEmpty()) { Text("Images") }
-            }
-        )
-        return
-    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Nom du fichier") },
+        title = { Text(if (files.isEmpty()) "Partager ${groupIds.size} groupe(s)" else "Partager ${files.size} capture(s)") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                // Menu déroulant : le format mémorisé est déjà sélectionné (Settings.shareFormat).
+                ExposedDropdownMenuBox(expanded = formatOpen, onExpandedChange = { formatOpen = it }) {
+                    OutlinedTextField(
+                        value = format.label,
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = true,
+                        label = { Text("Format") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = formatOpen) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(),
+                    )
+                    ExposedDropdownMenu(expanded = formatOpen, onDismissRequest = { formatOpen = false }) {
+                        ShareFormat.entries.forEach { f ->
+                            val indisponible = f.requiresFiles && files.isEmpty()
+                            DropdownMenuItem(
+                                text = { Text(if (indisponible) "${f.label} (captures requises)" else f.label) },
+                                enabled = !indisponible,
+                                onClick = {
+                                    format = f
+                                    Settings.setShareFormat(context, f.key)
+                                    formatOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+                Text(
+                    format.aide,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Spacer(Modifier.height(8.dp))
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
                                     SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth(), rememberKey = "share")
-                if (step == true && missingOcr > 0) {
+                if (format.usesOcr && missingOcr > 0) {
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = analyzeMissing, onCheckedChange = { analyzeMissing = it }, enabled = !analyzing)
@@ -697,7 +832,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                         )
                     }
                 }
-                if (step == true) {
+                if (format == ShareFormat.PDF) {
                     Spacer(Modifier.height(8.dp))
                     Text("Disposition", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), maxItemsInEachRow = 4) {
@@ -716,6 +851,8 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                             )
                         }
                     }
+                }
+                if (format == ShareFormat.PDF || format == ShareFormat.HTML) {
                     Spacer(Modifier.height(4.dp))
                     Text("Qualité", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -729,20 +866,23 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
         confirmButton = {
             fun startExport(toPhone: Boolean) {
                 if (analyzing) return
+                val fmt = format
                 analyzing = true
-                if (step) AppToast.post("Génération du PDF…")
-                if (!toPhone && !(step == true && analyzeMissing && missingOcr > 0)) onDismiss()
+                if (fmt == ShareFormat.PDF) AppToast.post("Génération du PDF…")
+                if (fmt == ShareFormat.HTML) AppToast.post("Génération du HTML…")
+                val needOcr = fmt.usesOcr && analyzeMissing && missingOcr > 0
+                if (!toPhone && !needOcr) onDismiss()
                 appShareScope.launch {
-                    if (step == true && analyzeMissing && missingOcr > 0) {
+                    if (needOcr) {
                         analyzeMissingOcr(context, files) { done, total -> analyzeProgress = done to total }
                     }
                     if (toPhone) {
-                        val ok = saveToPhone(context, files, step, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
+                        val ok = saveToPhone(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
                         AppToast.post(if (ok) "Enregistré dans Téléchargements/Scantout" else "Échec de l'enregistrement")
                         if (ok) onDismiss() else analyzing = false
                     } else {
                         onDismiss()
-                        shareCaptures(context, files, step, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
+                        shareCaptures(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
                     }
                 }
             }
@@ -752,7 +892,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
             }
         },
         dismissButton = {
-            TextButton(onClick = { asPdf = null }) { Text("Retour") }
+            TextButton(onClick = onDismiss) { Text("Annuler") }
         }
     )
 }
