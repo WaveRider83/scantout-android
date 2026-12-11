@@ -2295,7 +2295,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         tint = MaterialTheme.colorScheme.primary)
                 }
                 IconButton(modifier = Modifier.size(48.dp), onClick = { historyGroupPickerOpen = true }) {
-                    Icon(Icons.Default.CreateNewFolder, modifier = Modifier.size(20.dp), contentDescription = "Nouveau groupe",
+                    Icon(Icons.Default.Folder, modifier = Modifier.size(20.dp), contentDescription = "Choisir le groupe actif",
                         tint = MaterialTheme.colorScheme.primary)
                 }
                 IconButton(modifier = Modifier.size(48.dp), onClick = {
