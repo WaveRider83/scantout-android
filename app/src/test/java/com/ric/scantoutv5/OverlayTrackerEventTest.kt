@@ -67,6 +67,23 @@ class OverlayTrackerEventTest {
     }
 
     @Test
+    fun `un cadre qui reapparait apres l effacement 3 s est un re-verrouillage`() {
+        val t = OverlayTracker()
+        val t0 = 1_000_000_000L
+        t.onFrame(quad(), t0)
+        t.sample(t0 + 16_000_000L)
+        t.drain()
+        // Perte : le tic tombe, puis l'overlay est EFFACÉ après 3 s (RESET).
+        t.onFrame(null, t0 + 33_000_000L)
+        assertEquals(listOf(OverlayTracker.Event.TARGET_LOST), t.drain())
+        assertEquals(null, t.sample(t0 + 4_000_000_000L))
+        assertEquals(OverlayTracker.Event.NONE, t.takeEvent())
+        // Le cadre revient : re-verrouillage (et non « acquisition initiale »).
+        t.onFrame(quad(), t0 + 4_100_000_000L)
+        assertEquals(listOf(OverlayTracker.Event.TARGET_REGAINED), t.drain())
+    }
+
+    @Test
     fun `bascule de quad = un evenement, pas un par coin`() {
         val t = OverlayTracker()
         var now = 1_000_000_000L

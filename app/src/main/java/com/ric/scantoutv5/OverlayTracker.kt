@@ -72,6 +72,9 @@ class OverlayTracker {
     /** Événement en attente (un seul à la fois : le plus ancien non consommé est conservé). */
     private var pendingEvent = Event.NONE
 
+    /** Vrai dès la première cible vue : distingue un re-verrouillage d'une acquisition initiale. */
+    private var everHadTarget = false
+
     private fun postEvent(e: Event) {
         if (pendingEvent == Event.NONE) pendingEvent = e
     }
@@ -568,10 +571,12 @@ class OverlayTracker {
         kfUpdate(target, nowNs)        // P6 : filtre de prédiction (affichage seul)
         quad.copyInto(prevDet)
         prevDetValid = true
-        hasTarget = true
         // P7 : une mesure qui revient APRÈS une perte = re-verrouillage (tic). L'acquisition
-        // initiale n'émet rien (aucune cible avant).
-        val regained = lostNs >= 0L
+        // initiale n'émet rien (aucune cible avant) ; un cadre qui RÉAPPARAÎT après l'effacement de
+        // l'overlay (RESET 3 s) en revanche est bien un re-verrouillage.
+        val regained = lostNs >= 0L || (everHadTarget && !hasTarget)
+        hasTarget = true
+        everHadTarget = true
         lostNs = -1L
         lastDetectNs = nowNs
         // Résidu réinjecté : le cadre reste LÀ OÙ la gyro le prédisait (aucune marche d'escalier au
