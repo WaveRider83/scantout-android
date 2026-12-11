@@ -44,6 +44,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.Highlight
@@ -210,6 +211,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val subCounts = remember(groups) { groups.groupBy { it.parentId }.mapValues { it.value.size } }
     var barcodesOn by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
     var autoAnalyze by remember { mutableStateOf(Settings.autoAnalyze(context)) }
+    var autoCrop by remember { mutableStateOf(Settings.autoCrop(context)) }
     var autoCompress by remember { mutableStateOf(Settings.autoCompress(context)) }
     var compressProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val backfillRunning = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
@@ -2161,6 +2163,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             }
                         )
                     }
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Crop, contentDescription = null) },
+                        text = { Text(if (autoCrop) "Recadrage auto (quad) : ON" else "Recadrage auto (quad) : OFF") },
+                        onClick = {
+                            autoCrop = !autoCrop
+                            Settings.setAutoCrop(context, autoCrop)
+                        }
+                    )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
                         text = { Text("Détection doc : ${docModeName(docMode)}") },

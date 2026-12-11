@@ -48,6 +48,7 @@ object Settings {
     private const val KEY_UPDATE_DISMISSED = "update_dismissed_version"
     private const val KEY_ECO_CAMERA = "eco_camera_enabled"
     private const val KEY_ECO_CAMERA_TIMEOUT = "eco_camera_timeout_s"
+    private const val KEY_AUTO_CROP = "auto_crop_enabled"
     private const val KEY_OVERLAY_RIGID = "overlay_rigid_prior"
     private const val KEY_GYRO_CALIB = "gyro_calib_capture"
 
@@ -397,6 +398,17 @@ object Settings {
 
     fun setEcoCameraEnabled(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ECO_CAMERA, value).apply()
+
+    /**
+     * Recadrage auto (quad détecté appliqué aux rendus). DÉFAUT OFF : une capture est cadrée
+     * telle qu'elle a été prise ; le recadrage est manuel. Le quad reste mémorisé (#quad) et
+     * ce réglage le réactive sans perte.
+     */
+    fun autoCrop(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_CROP, false)
+
+    fun setAutoCrop(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_AUTO_CROP, value).apply()
 
     /** Seuil d'inactivité avant veille caméra, en secondes (défaut 60 s, borné). */
     fun ecoCameraTimeout(context: Context): Int =

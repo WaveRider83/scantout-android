@@ -3278,12 +3278,12 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     var crop by remember(file.absolutePath) { mutableStateOf(OcrSelectionStore.loadCrop(context, file.name)) }
     // Quad de recadrage mémorisé (NDF 7b) : rectangle de rendu quand aucun recadrage manuel.
     // Jamais cuit dans le JPEG — supprimer #crop/#quad restitue la photo entière.
-    var quadBounds by remember(file.absolutePath) { mutableStateOf(QuadMapping.boundsOf(OcrSelectionStore.loadQuad(context, file.name))) }
+    var quadBounds by remember(file.absolutePath) { mutableStateOf(if (Settings.autoCrop(context)) QuadMapping.boundsOf(OcrSelectionStore.loadQuad(context, file.name)) else null) }
     // Recadrage EFFECTIF affiché : le manuel (#crop) fait foi, sinon le quad de la détection.
     val effectiveCrop = crop ?: quadBounds
     fun refreshCropState() {
         crop = OcrSelectionStore.loadCrop(context, file.name)
-        quadBounds = QuadMapping.boundsOf(OcrSelectionStore.loadQuad(context, file.name))
+        quadBounds = if (Settings.autoCrop(context)) QuadMapping.boundsOf(OcrSelectionStore.loadQuad(context, file.name)) else null
     }
     var cropMode by remember(file.absolutePath) { mutableStateOf(false) }
     var cropDraft by remember(file.absolutePath) { mutableStateOf(Rect(0.1f, 0.1f, 0.9f, 0.9f)) }

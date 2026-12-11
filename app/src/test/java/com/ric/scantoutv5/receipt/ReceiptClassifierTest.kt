@@ -81,6 +81,21 @@ class ReceiptClassifierTest {
     }
 
     @Test
+    fun `score suffisant mais sans marqueur montant ni date ne cree pas de fiche`() {
+        // En-tête + date + montant en bas, mais AUCUNE ligne TVA / TOTAL : rejeté par le verrou
+        // « champs réels » (retour Ric 12/12 : une capture quelconque ne devient pas une NDF).
+        val d = ReceiptClassifier.classer("BOULANGERIE DU COIN\n12/03/2026\nPAIN 2,50\nCROISSANT 1,20")
+        assertFalse(d.estTicket)
+    }
+
+    @Test
+    fun `total et date sans TVA ni second indice restent sous le seuil`() {
+        // date(+2) + total(+2) = 4 < 5 : pas de fiche.
+        val d = ReceiptClassifier.classer("TOTAL TTC 12,30\n12/03/2026")
+        assertFalse(d.estTicket)
+    }
+
+    @Test
     fun `un nombre a deux decimales ne suffit jamais`() {
         val d = ReceiptClassifier.classer("Mesures : 12,30 puis 45,60")
         assertFalse(d.estTicket)

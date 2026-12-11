@@ -70,7 +70,7 @@ class TicketPrefillTest {
 
     @Test
     fun `texte non vide classe en ticket est NDF`() {
-        val texte = "ESSO LA CIOTAT\nSTATION SERVICE\nTOTAL TTC 8,58\nTVA 20% 1,40"
+        val texte = "ESSO LA CIOTAT\nSTATION SERVICE\n12/03/2026\nTOTAL TTC 8,58\nTVA 20% 1,40"
         assertTrue(texteEstNdf(texte))
     }
 
