@@ -382,6 +382,15 @@ class DocAnalyzer(
                     } else {
                         val lineFirst = pickLineUnder(p, rotationDeg, srcW, srcH)
                         if (lineFirst != null) {
+                            // Option A : seuls les traits proches de l'axe horizontal ou vertical sont
+                            // ancrés (±25°) — les diagonales (bords de table, ombres) sont rejetées.
+                            val ang = angleInUpright(lineFirst[0], lineFirst[1], rotationDeg, srcW, srcH)
+                            val dHoriz = minOf(ang, 180f - ang)
+                            val dVert = kotlin.math.abs(ang - 90f)
+                            if (minOf(dHoriz, dVert) > 25f) {
+                                AppToast.post("Trait ignoré : diagonale (visez un bord horizontal ou vertical)")
+                                tapHandled = true
+                            } else {
                             if (lineAnchors.size >= MAX_LINE_ANCHORS) {
                                 AppToast.post("$MAX_LINE_ANCHORS traits max — double tap sur un trait pour le détacher")
                             } else {
@@ -398,6 +407,7 @@ class DocAnalyzer(
                                 AppToast.post("Trait ancré (${lineAnchors.size}/$MAX_LINE_ANCHORS)")
                             }
                             tapHandled = true
+                            }
                         }
                     }
                 }
