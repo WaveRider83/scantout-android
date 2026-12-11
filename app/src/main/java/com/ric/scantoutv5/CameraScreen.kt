@@ -69,7 +69,7 @@ import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material3.*
 import kotlin.math.roundToInt
 import androidx.compose.runtime.*
@@ -1409,7 +1409,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 if (ndfMode != NdfToggle.OFF) {
                     if (docMode != Settings.DOC_DETECT_OFF) Spacer(Modifier.size(6.dp))
                     Icon(
-                        Icons.Default.Receipt,
+                        Icons.Default.RequestQuote,
                         contentDescription = NdfToggle.libelle(ndfMode) +
                             if (docCible) " — cadre OCV verrouillé" else " — en attente du cadre OCV",
                         modifier = Modifier.size(12.dp),
@@ -1605,7 +1605,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    Icons.Default.Receipt,
+                    Icons.Default.RequestQuote,
                     contentDescription = NdfToggle.description(ndfMode),
                     tint = when (ndfMode) {
                         NdfToggle.OFF -> Color(0x55FFFFFF)
@@ -1874,7 +1874,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Receipt, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Default.RequestQuote, contentDescription = null) },
                         text = { Text("Notes de frais…") },
                         onClick = { menuOpen = false; onOpenNdf() }
                     )
