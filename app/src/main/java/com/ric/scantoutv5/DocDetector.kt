@@ -145,6 +145,7 @@ class DocAnalyzer(
     private var lastQuadAt = 0L
     /** Voie de détection retenue à la dernière frame (canny / adaptive / approx), pour le log. */
     private var lastPath = "none"
+    private var kernelBig: Mat? = null
     private var rejArea = 0
     private var rejShape = 0
     private var seenContours = 0
@@ -1174,7 +1175,7 @@ class DocAnalyzer(
             if (c != null) c.apply(roi, enhR) else roi.copyTo(enhR)
             Imgproc.bilateralFilter(enhR, blurR, BILATERAL_D, BILATERAL_SIGMA, BILATERAL_SIGMA)
             Imgproc.Canny(blurR, binR, CANNY_LOW_ROI, CANNY_HIGH_ROI)
-            val core = kernel ?: return null
+            val core = morphKernel() ?: return null
             Imgproc.morphologyEx(binR, binR, Imgproc.MORPH_CLOSE, core)
             var local = quadCandidatesIn(
                 binR, roi, hierR,
@@ -1226,7 +1227,7 @@ class DocAnalyzer(
         val blur = blurred ?: return emptyList()
         val canny = edges ?: return emptyList()
         val hier = hierarchy ?: return emptyList()
-        val core = kernel ?: return emptyList()
+        val core = morphKernel() ?: return emptyList()
         val sensCannyLow: Double
         val sensCannyHigh: Double
         val sensMinArea: Double
@@ -1251,11 +1252,9 @@ class DocAnalyzer(
         quadCandidatesIn(canny, src, hier, sensMinArea, sensMaxAngleDev, sensMinRect).let { if (it.isNotEmpty()) { lastPath = "canny"; return it } }
         val bw = adaptive ?: return emptyList()
         for (type in intArrayOf(Imgproc.THRESH_BINARY, Imgproc.THRESH_BINARY_INV)) {
-            if (sensitivity == 3) {
-                kernel?.let { Imgproc.dilate(bw, bw, it) }
-            }
             Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type, ADAPTIVE_BLOCK, sensAdaptiveC)
             Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
+            if (sensitivity == 3) Imgproc.dilate(bw, bw, core)
             quadCandidatesIn(bw, src, hier, sensMinArea, sensMaxAngleDev, sensMinRect).let {
                 if (it.isNotEmpty()) {
                     lastPath = if (type == Imgproc.THRESH_BINARY) "adaptive" else "adaptive-inv"
@@ -1528,6 +1527,8 @@ class DocAnalyzer(
         return String.format(Locale.US, "mean=%.1f p95=%.1f n=%d", mean, p95, a.size)
     }
 
+    private fun morphKernel(): Mat? = if (sensitivity == 3) kernelBig ?: kernel else kernel
+
     private fun ensureOpenCv(): Boolean {
         if (openCvState == 1) return true
         if (openCvState == -1) return false
@@ -1540,6 +1541,7 @@ class DocAnalyzer(
         if (openCvState == 1) {
             hierarchy = Mat()
             kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
+            kernelBig = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0))
             adaptive = Mat()
             lap = Mat()
             clahe = Imgproc.createCLAHE(CLAHE_CLIP, Size(CLAHE_TILE, CLAHE_TILE))
@@ -1581,7 +1583,7 @@ class DocAnalyzer(
         closed = true
         enabled = false
         gray?.release(); blurred?.release(); edges?.release(); enhanced?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release(); lap?.release()
-        gray = null; blurred = null; edges = null; enhanced = null; hierarchy = null; kernel = null; adaptive = null; lap = null
+        gray = null; blurred = null; edges = null; enhanced = null; hierarchy = null; kernel?.release(); kernel = null; kernelBig?.release(); kernelBig = null; adaptive = null; lap = null
         manualPrev?.release(); manualPrev = null
         for (a in lineAnchors) a.prev?.release()
         lineAnchors.clear()
