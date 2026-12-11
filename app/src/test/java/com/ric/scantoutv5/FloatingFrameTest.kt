@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 /**
  * Cadre flottant piloté au gyro — logique PURE (aucune dépendance Android) : seuil de « geste
@@ -32,12 +33,36 @@ class FloatingFrameTest {
     // --- (c) seuil « geste franc » -------------------------------------------------------------
 
     @Test
-    fun seuil_de_geste_franc_est_entre_1_et_2_rad_s() {
-        assertFalse(FloatingFramePolicy.isDecisive(1.0f))
-        assertFalse(FloatingFramePolicy.isDecisive(1.7f))
-        assertTrue(FloatingFramePolicy.isDecisive(2.0f))
-        assertTrue(FloatingFramePolicy.isDecisive(4.5f))
-        assertEquals(1.75f, FloatingFramePolicy.DECISIVE_RAD_S, 0.001f)
+    fun seuil_de_geste_franc_accepte_une_rotation_naturelle_du_poignet() {
+        // Rotation lente normale de la main (0,8–1,0 rad/s) : le cadre doit suivre.
+        assertTrue(FloatingFramePolicy.isDecisive(0.80f))
+        assertTrue(FloatingFramePolicy.isDecisive(1.00f))
+        // Visée fine / main qui tremble / marche : rien ne bouge.
+        assertFalse(FloatingFramePolicy.isDecisive(0.60f))
+        assertFalse(FloatingFramePolicy.isDecisive(0.74f))
+        assertEquals(0.75f, FloatingFramePolicy.DECISIVE_RAD_S, 1e-4f)
+        assertEquals(0.50f, FloatingFramePolicy.DECISIVE_EXIT_RAD_S, 1e-4f)
+    }
+
+    @Test
+    fun hysteresis_garde_le_suivi_engage_jusqu_au_seuil_de_sortie() {
+        val g = DecisiveGate()
+        // Sous le seuil d'ENTRÉE : jamais de suivi, même à 0,70 rad/s soutenu.
+        repeat(20) { assertFalse(g.update(0.70f)) }
+        // Geste franc : engagement.
+        assertTrue(g.update(0.80f))
+        // Décélération : le suivi reste actif au-dessus du seuil de sortie (pas de saccade).
+        assertTrue(g.update(0.60f))
+        assertTrue(g.update(0.55f))
+        assertTrue(g.update(0.51f))
+        // Sous 0,50 rad/s : extinction.
+        assertFalse(g.update(0.49f))
+        // Réengagement impossible sans repasser 0,75.
+        assertFalse(g.update(0.70f))
+        assertTrue(g.update(0.76f))
+        // reset() (verrou acquis, sortie de RECHERCHE) : la porte repart à l'arrêt.
+        g.reset()
+        assertFalse(g.update(0.70f))
     }
 
     @Test
@@ -107,6 +132,72 @@ class FloatingFrameTest {
         assertEquals(0f, f.vx, 0.001f)
     }
 
+    /**
+     * « Rester sur l'image » inclut ce qui est DESSINÉ : le réticule occupe 48 dp autour de son
+     * centre (rayon 34 dp + chevron 14 dp). Sur un écran 3× l'écran passe donc 144 px comme marge
+     * minimale — avec un plancher de 48 px, les chevrons sortaient de l'image près des bords.
+     */
+    @Test
+    fun la_marge_de_clamp_couvre_le_reticule_dessine() {
+        val f = FloatingFrame(minMarginPx = 144f)
+        repeat(600) { f.step(flowDx = 200f, flowDy = 200f, decisive = true) }
+        assertEquals(viewH / 2f - 144f, f.dy, 1f)
+        assertEquals(viewW / 2f - 144f, f.dx, 1f)
+        assertTrue("chevrons hors image : dy=${f.dy}", f.dy <= viewH / 2f - 144f + 0.5f)
+    }
+
+    /**
+     * Changement de format après reset d'orientation (portrait 1080×2340 → paysage 1280×720) : les
+     * bornes sont recalculées et l'offset est ramené DANS LA MÊME FRAME, sans attendre qu'un geste
+     * le repousse.
+     */
+    @Test
+    fun une_vue_plus_petite_ramene_immediatement_le_cadre_dans_l_image() {
+        val f = FloatingFrame()
+        repeat(600) { f.step(frameMs, 1080f, 2340f, 200f, 200f, decisive = true) }
+        assertEquals(2340f / 2f - 108f, f.dy, 1f) // collé en bas de la vue portrait
+        // Vue paysage, aucun geste : le clamp doit agir seul.
+        f.step(frameMs, 1280f, 720f, 0f, 0f, decisive = false)
+        val margin = maxOf(FloatingFramePolicy.MIN_MARGIN_PX, 0.10f * 720f)
+        assertTrue("dy=${f.dy}", abs(f.dy) <= 720f / 2f - margin + 0.5f)
+        assertTrue("dx=${f.dx}", abs(f.dx) <= 1280f / 2f - margin + 0.5f)
+    }
+
+    /**
+     * Au bord, la vitesse qui POUSSE contre le bord est annulée ; celle qui RAMÈNE est conservée.
+     * L'ancienne règle les annulait toutes les deux, si bien qu'un cadre posé au bord ne revenait
+     * que sur un nouveau geste franc — « je n'arrive pas à ramener le cadre » (device S25).
+     */
+    @Test
+    fun au_bord_l_inertie_qui_ramene_le_cadre_est_conservee() {
+        val f = FloatingFrame()
+        repeat(600) { f.step(flowDy = -200f, decisive = true) }
+        assertEquals(-f.maxDy, f.dy, 1f)
+        assertEquals("poussée vers le bord : vitesse annulée", 0f, f.vy, 0.001f)
+        // Geste inverse d'une frame, puis plus rien : l'inertie doit continuer à ramener le cadre.
+        f.step(flowDy = 40f, decisive = true)
+        val afterGesture = f.dy
+        assertTrue(afterGesture > -f.maxDy)
+        f.step()
+        assertTrue("le cadre doit revenir : ${f.dy} vs $afterGesture", f.dy > afterGesture)
+    }
+
+    /**
+     * Une cible de snap HORS bornes (candidat projeté près du bord) ne doit pas laisser le cadre en
+     * `snapping` indéfiniment : dans cet état, plus rien ne le pilote (ni gyro, ni aimant).
+     */
+    @Test
+    fun une_cible_de_snap_hors_bornes_finit_par_se_caler() {
+        val f = FloatingFrame()
+        f.step() // installe les bornes (vue 1080×2340)
+        val maxX = f.maxDx
+        f.snapTo(maxX + 800f, 5000f)
+        assertTrue(f.snapping)
+        repeat(60) { f.step() }
+        assertFalse("snapping bloqué : le cadre ne suivrait plus rien", f.snapping)
+        assertTrue("dx=${f.dx} hors bornes ${f.maxDx}", abs(f.dx) <= maxX + 0.5f)
+    }
+
     @Test
     fun vue_inconnue_ne_deplace_rien() {
         val f = FloatingFrame()
@@ -158,12 +249,70 @@ class FloatingFrameTest {
         assertEquals(0f, f.dy, 0.001f)
     }
 
+    /**
+     * Accroche NETTE ET VISIBLE (retour Ric : « le guide n'accroche pas ») : 30 % de l'écart
+     * rattrapé par frame, soit un calage en ~0,12 s — assez rapide pour être lu comme un aimant,
+     * assez progressif pour ne pas être un saut (une frame ne fait pas plus d'un tiers de l'écart).
+     */
+    @Test
+    fun aimantation_rattrape_l_essentiel_de_l_ecart_en_0_12_s() {
+        val f = FloatingFrame()
+        f.step(flowDx = 100f, decisive = true)
+        val start = f.dx
+        val target = 400f
+        val gap = target - start
+        f.step(attractX = target)
+        val first = (f.dx - start) / gap
+        assertTrue("1re frame = $first × l'écart : c'est un saut", first < 0.35f)
+        assertTrue("1re frame = $first × l'écart : accroche trop molle", first > 0.25f)
+        repeat(6) { f.step(attractX = target) } // 7 frames au total ≈ 117 ms
+        assertTrue("reste ${(target - f.dx) / gap} de l'écart", (target - f.dx) / gap < 0.10f)
+    }
+
+    @Test
+    fun rayon_d_accroche_elargi_a_13_pour_cent_de_la_diagonale() {
+        assertEquals(0.13f, FloatingFramePolicy.ATTRACT_DIST_RATIO, 1e-6f)
+        // Le rayon d'acceptation du VERROU sur un candidat reste indépendant et inchangé.
+        assertEquals(0.10f, MagneticSnap.SNAP_DIST_RATIO, 1e-6f)
+    }
+
     @Test
     fun aimantation_sans_filet_ne_deplace_pas_un_cadre_immobile() {
         val f = FloatingFrame()
         repeat(90) { f.step(attractX = null, attractY = null) }
         assertEquals(0f, f.dx, 0f)
         assertEquals(0f, f.dy, 0f)
+    }
+
+    /**
+     * DÉCROCHAGE SANS SAUT (bug device S25 : « si je descends et qu'il décroche, il part en haut »).
+     *
+     * Pendant l'aimantation, le filet tient l'axe et la vitesse gyro de CET axe ne doit pas
+     * s'accumuler : sinon elle est restituée d'un bloc à la frame où le filet disparaît.
+     */
+    @Test
+    fun decrochage_du_filet_ne_projette_pas_le_cadre() {
+        val f = FloatingFrame()
+        f.step(flowDx = 100f, decisive = true)
+        // L'utilisateur pivote (le contenu monte, flowDy < 0) alors qu'un filet horizontal tient y.
+        repeat(30) { f.step(flowDy = -12f, decisive = true, attractY = 0f) }
+        assertEquals("la vitesse de l'axe aimanté doit être nulle", 0f, f.vy, 0.001f)
+        val atRelease = f.dy
+        // Décrochage : plus d'aimant, la main s'arrête.
+        f.step(flowDy = 0f, decisive = false)
+        assertEquals("saut au décrochage", 0f, f.dy - atRelease, 0.5f)
+        // Et aucune inertie résiduelle ne le fait dériver sur les frames suivantes.
+        repeat(10) { f.step(flowDy = 0f, decisive = false) }
+        assertEquals("dérive après décrochage", 0f, f.dy - atRelease, 0.5f)
+    }
+
+    @Test
+    fun l_axe_non_aimante_continue_de_suivre_le_contenu() {
+        val f = FloatingFrame()
+        // Filet horizontal (y tenu) : l'axe x doit continuer de suivre le geste.
+        f.step(flowDx = 100f, flowDy = -12f, decisive = true, attractY = 0f)
+        assertTrue("x doit suivre : dx=${f.dx}", f.dx > 50f)
+        assertEquals(0f, f.dy, 0.5f)
     }
 
     // --- Avenant 3 : reset d'orientation sur changement d'axe gravité --------------------------

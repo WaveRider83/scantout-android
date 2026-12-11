@@ -341,7 +341,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val guideAlignedState = remember { mutableStateOf(0) }
     // Cadre flottant piloté au gyro : porte l'offset (dx, dy) du réticule de RECHERCHE. Vit ici (et
     // non dans l'overlay) pour que les gestes — double tap = recentrage — y aient accès.
-    val floatingFrame = remember { FloatingFrame() }
+    // La marge de clamp couvre la demi-extension du réticule DESSINÉ (34 dp de rayon + 14 dp de
+    // chevron = 48 dp) : sans ça, le cadre et ses chevrons sortaient de l'image près des bords.
+    val reticleExtentPx = 48f * uiDensity
+    val floatingFrame = remember(reticleExtentPx) {
+        FloatingFrame(minMarginPx = reticleExtentPx)
+    }
     val docAnalyzer = remember {
         DocAnalyzer(
             onFrame = { f -> docFrameState.value = f },
@@ -2611,6 +2616,60 @@ private class OverlayRotator(context: android.content.Context) :
 }
 
 /**
+ * Alpha du trait du réticule de RECHERCHE (cadre flottant) et de ses chevrons.
+ * Retour Ric : « rester discret par défaut » — 0,35, haut de la plage demandée (0,25–0,35), pour
+ * garder de la marge de lisibilité au soleil.
+ */
+private const val RETICLE_ALPHA = 0.35f
+
+/**
+ * Halo sombre dessiné SOUS le trait : à 35 % d'ambre, le réticule disparaît sur du papier blanc en
+ * plein soleil. Le halo rétablit le contraste sur fond clair sans remonter l'opacité du trait.
+ */
+private const val RETICLE_HALO_ALPHA = 0.28f
+
+/** Repère du centre de l'objectif (point d'origine du cadre), encore plus discret que le cadre. */
+private const val RETICLE_ORIGIN_ALPHA = 0.22f
+
+/**
+ * Réticule de RECHERCHE (= cadre flottant) : cercle pointillé + 4 chevrons, centré sur [c].
+ *
+ * Géométrie INCHANGÉE (rayon 34 dp, chevrons jusqu'à 48 dp du centre — c'est cette extension que
+ * `FloatingFrame` doit réserver dans sa marge de clamp) ; seule l'opacité change, avec un halo
+ * sombre dessous pour rester lisible sur fond clair.
+ */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSearchReticle(
+    c: androidx.compose.ui.geometry.Offset,
+    r: Float
+) {
+    val w = 2.dp.toPx()
+    val haloW = w + 1.5.dp.toPx()
+    val ext = r + 14.dp.toPx()
+    val inner = r * 0.35f
+    val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
+    fun ring(color: Color, width: Float) {
+        drawCircle(color, radius = r, center = c,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = width, pathEffect = dash))
+    }
+    fun arms(color: Color, width: Float) {
+        drawLine(color, androidx.compose.ui.geometry.Offset(c.x - ext, c.y),
+            androidx.compose.ui.geometry.Offset(c.x - inner, c.y), strokeWidth = width)
+        drawLine(color, androidx.compose.ui.geometry.Offset(c.x + inner, c.y),
+            androidx.compose.ui.geometry.Offset(c.x + ext, c.y), strokeWidth = width)
+        drawLine(color, androidx.compose.ui.geometry.Offset(c.x, c.y - ext),
+            androidx.compose.ui.geometry.Offset(c.x, c.y - inner), strokeWidth = width)
+        drawLine(color, androidx.compose.ui.geometry.Offset(c.x, c.y + inner),
+            androidx.compose.ui.geometry.Offset(c.x, c.y + ext), strokeWidth = width)
+    }
+    val halo = Color.Black.copy(alpha = RETICLE_HALO_ALPHA)
+    ring(halo, haloW)
+    arms(halo, haloW)
+    val amber = Color(0xFFFFC400).copy(alpha = RETICLE_ALPHA)
+    ring(amber, w)
+    arms(amber, w)
+}
+
+/**
  * Overlay « détection document » : projette le quad analysé dans la vue (cadrage FILL_CENTER,
  * identique à la preview) et le trace en cyan, ou en vert quand le document est aligné.
  * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
@@ -2681,7 +2740,16 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     // listes + Pt alloués par frame pour les filets et l'accroche magnétique (revue N5).
     val projBuf = remember { FloatArray(2) }
     val lastFlowNs = remember { longArrayOf(0L) }
+    // Hystérésis du « geste franc » (0,75 rad/s à l'entrée, 0,50 à la sortie) : porte à ÉTAT, donc
+    // mémorisée avec la boucle de dessin et remise à zéro en même temps que le cadre flottant.
+    val decisiveGate = remember { DecisiveGate() }
     LaunchedEffect(Unit) {
+        // Diagnostic device (tag ScantoutGyroAImant) : état précédent des TRANSITIONS qui expliquent
+        // un saut du cadre flottant, plus l'horodatage du dernier point (throttle 250 ms).
+        var dbgAttX = false
+        var dbgAttY = false
+        var dbgDecisive = false
+        val dbgLastNs = longArrayOf(0L)
         while (true) {
             androidx.compose.runtime.withFrameNanos {
                 // Horloge unique de la boucle de dessin : elapsedRealtimeNanos, même base que
@@ -2735,9 +2803,9 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                             vw / 2f + ff.dx, vh / 2f + ff.dy, lastFlowNs[0], drawNs, flowBuf
                         )
                         val decisive = flowOk &&
-                            FloatingFramePolicy.isDecisive(flowBuf[2] / (dtMs / 1000f))
+                            decisiveGate.update(flowBuf[2] / (dtMs / 1000f))
                         // Aimantation sur les filets : le réticule est rappelé sur le filet dès que
-                        // son écart passe sous 8 % de la diagonale de la vue (rappel amorti, il
+                        // son écart passe sous 13 % de la diagonale de la vue (rappel amorti, il
                         // glisse — il ne saute pas). Projection SCALAIRE (aucune liste/Pt alloué
                         // par frame — revue N5).
                         var attractX: Float? = null
@@ -2769,9 +2837,43 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                             if (flowOk) flowBuf[1] else 0f,
                             decisive, attractX, attractY
                         )
+                        // ------------------------------------------------------------------
+                        // Diagnostic device (tag ScantoutGyroAImant). Ne logue QUE les transitions
+                        // (entrée/sortie d'aimantation par axe, entrée/sortie de geste franc) plus un
+                        // point toutes les 250 ms tant qu'un axe est aimanté — de quoi lire un saut
+                        // au décrochage sans noyer le logcat : dy doit être CONTINU sur la frame où
+                        // attY passe de 1 à 0, et v doit y valoir (0,0).
+                        // ------------------------------------------------------------------
+                        val attXNow = attractX != null
+                        val attYNow = attractY != null
+                        if (attXNow != dbgAttX || attYNow != dbgAttY || decisive != dbgDecisive ||
+                            (attXNow || attYNow) && drawNs - dbgLastNs[0] > 250_000_000L
+                        ) {
+                            dbgLastNs[0] = drawNs
+                            android.util.Log.i(
+                                "ScantoutGyroAImant",
+                                java.lang.String.format(
+                                    java.util.Locale.US,
+                                    "attX=%s attY=%s dec=%s ω=%.2f flow=(%.1f,%.1f) off=(%.1f,%.1f) " +
+                                        "v=(%.0f,%.0f) butee=(%s,%s)",
+                                    if (attXNow) "1" else "0",
+                                    if (attYNow) "1" else "0",
+                                    if (decisive) "1" else "0",
+                                    if (flowOk) flowBuf[2] / (dtMs / 1000f) else 0f,
+                                    if (flowOk) flowBuf[0] else 0f,
+                                    if (flowOk) flowBuf[1] else 0f,
+                                    ff.dx, ff.dy, ff.vx, ff.vy,
+                                    if (kotlin.math.abs(ff.dx) >= ff.maxDx - 0.5f) "1" else "0",
+                                    if (kotlin.math.abs(ff.dy) >= ff.maxDy - 0.5f) "1" else "0"
+                                )
+                            )
+                            dbgAttX = attXNow
+                            dbgAttY = attYNow
+                            dbgDecisive = decisive
+                        }
                         // Retour visuel « calé sur le filet » (chevrons verts) : UNIQUEMENT quand le
                         // cadre est effectivement dessus (≤ 2,5 % de diagonale), pas dès l'entrée
-                        // dans la zone d'attraction (8 %) — sinon on affiche « calé » sur un cadre
+                        // dans la zone d'attraction (13 %) — sinon on affiche « calé » sur un cadre
                         // encore décalé (revue N6).
                         val alignTol = FloatingFramePolicy.ALIGNED_DIST_RATIO *
                             kotlin.math.hypot(vw, vh)
@@ -2798,6 +2900,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                             if (mi.locked) {
                                 CamHaptics.play(ctx, CamHaptics.LOCK)
                                 ff.reset()
+                                decisiveGate.reset()
                             } else {
                                 // Tick doux : cycle propre à l'haptique (ré-armé par l'analyseur).
                                 if (mi.tick) CamHaptics.play(ctx, CamHaptics.TICK)
@@ -2817,6 +2920,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                         // Hors RECHERCHE (verrou, cadre ancré, détection OFF) : le cadre flottant
                         // n'a plus de sens — le quad détecté (ou rien) occupe l'écran.
                         ff.reset()
+                        decisiveGate.reset()
                         analyzer?.clearFloatingFrame()
                         if (floatPos.value.x != 0f || floatPos.value.y != 0f) {
                             floatPos.value = androidx.compose.ui.geometry.Offset.Zero
@@ -2942,17 +3046,9 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         ) {
             drawnQuad?.value = null
             val c2 = androidx.compose.ui.geometry.Offset(size.width / 2f + ffo.x, size.height / 2f + ffo.y)
-            val r2 = 34.dp.toPx()
-            val amber2 = Color(0xFFFFC400).copy(alpha = 0.9f)
-            val dash2 = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
-            drawCircle(amber2, radius = r2, center = c2,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), pathEffect = dash2))
-            drawCircle(Color(0xFFFFC400).copy(alpha = 0.35f), radius = 2.5.dp.toPx(),
+            drawSearchReticle(c2, 34.dp.toPx())
+            drawCircle(Color(0xFFFFC400).copy(alpha = RETICLE_ORIGIN_ALPHA), radius = 2.5.dp.toPx(),
                 center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f))
-            drawLine(amber2, androidx.compose.ui.geometry.Offset(c2.x - r2 - 14.dp.toPx(), c2.y), androidx.compose.ui.geometry.Offset(c2.x - r2 * 0.35f, c2.y), strokeWidth = 2.dp.toPx())
-            drawLine(amber2, androidx.compose.ui.geometry.Offset(c2.x + r2 * 0.35f, c2.y), androidx.compose.ui.geometry.Offset(c2.x + r2 + 14.dp.toPx(), c2.y), strokeWidth = 2.dp.toPx())
-            drawLine(amber2, androidx.compose.ui.geometry.Offset(c2.x, c2.y - r2 - 14.dp.toPx()), androidx.compose.ui.geometry.Offset(c2.x, c2.y - r2 * 0.35f), strokeWidth = 2.dp.toPx())
-            drawLine(amber2, androidx.compose.ui.geometry.Offset(c2.x, c2.y + r2 * 0.35f), androidx.compose.ui.geometry.Offset(c2.x, c2.y + r2 + 14.dp.toPx()), strokeWidth = 2.dp.toPx())
             return@Canvas
         }
         if (held == null && meta.value == null) {
@@ -2962,22 +3058,15 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             // aimantation sur les filets) — il suit le contenu quand on pivote franchement.
             val fo = floatPos.value
             val c = androidx.compose.ui.geometry.Offset(size.width / 2f + fo.x, size.height / 2f + fo.y)
-            val r = 34.dp.toPx()
             // Repère du centre de l'objectif : un point discret rappelle d'où le cadre est parti
             // (sans lui, un cadre décalé se lit comme un bug de cadrage).
             if (kotlin.math.abs(fo.x) > 1f || kotlin.math.abs(fo.y) > 1f) {
                 drawCircle(
-                    Color(0xFFFFC400).copy(alpha = 0.35f), radius = 2.5.dp.toPx(),
+                    Color(0xFFFFC400).copy(alpha = RETICLE_ORIGIN_ALPHA), radius = 2.5.dp.toPx(),
                     center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
                 )
             }
-            val amber = Color(0xFFFFC400).copy(alpha = 0.85f)
-            val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
-            drawCircle(amber, radius = r, center = c, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), pathEffect = dash))
-            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x - r - 14.dp.toPx(), c.y), androidx.compose.ui.geometry.Offset(c.x - r * 0.35f, c.y), strokeWidth = 2.dp.toPx())
-            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x + r * 0.35f, c.y), androidx.compose.ui.geometry.Offset(c.x + r + 14.dp.toPx(), c.y), strokeWidth = 2.dp.toPx())
-            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x, c.y - r - 14.dp.toPx()), androidx.compose.ui.geometry.Offset(c.x, c.y - r * 0.35f), strokeWidth = 2.dp.toPx())
-            drawLine(amber, androidx.compose.ui.geometry.Offset(c.x, c.y + r * 0.35f), androidx.compose.ui.geometry.Offset(c.x, c.y + r + 14.dp.toPx()), strokeWidth = 2.dp.toPx())
+            drawSearchReticle(c, 34.dp.toPx())
             return@Canvas
         }
         val o = out

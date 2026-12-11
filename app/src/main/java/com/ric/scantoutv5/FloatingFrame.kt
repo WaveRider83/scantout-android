@@ -31,11 +31,23 @@ import kotlin.math.pow
 internal object FloatingFramePolicy {
 
     /**
-     * Seuil de « geste franc » (rad/s, norme des composantes yaw/pitch). 1,75 rad/s ≈ 100 °/s :
-     * au-dessus, l'utilisateur a manifestement pointé ailleurs ; en dessous (visée fine, main qui
-     * tremble), le cadre reste strictement immobile.
+     * Seuil d'ENTRÉE du « geste franc » (rad/s, norme des composantes yaw/pitch). 0,75 rad/s ≈
+     * 43 °/s : c'est l'ordre de grandeur d'une rotation NATURELLE du poignet (0,8–1,0 rad/s mesurés
+     * au doigt). Au-dessus, le cadre suit le contenu ; en dessous (visée fine, main qui tremble,
+     * marche), il reste strictement immobile — aucune dérive.
+     *
+     * Historique : 1,75 rad/s (≈ 100 °/s) exigeait un coup de poignet — « il faut des mouvements
+     * trop brusques » (retour device S25).
      */
-    const val DECISIVE_RAD_S = 1.75f
+    const val DECISIVE_RAD_S = 0.75f
+
+    /**
+     * Seuil de SORTIE (hystérésis), en rad/s : une fois lancé, le cadre continue de suivre le
+     * contenu jusqu'à 0,50 rad/s. Sans hystérésis, un geste qui oscille autour du seuil d'entrée
+     * allumait/coupait le suivi d'une frame à l'autre (saccades) ; ici le suivi s'éteint franchement
+     * quand la main s'arrête, et il faut repasser 0,75 rad/s pour le rallumer.
+     */
+    const val DECISIVE_EXIT_RAD_S = 0.50f
 
     /** Friction exponentielle par frame de référence : 8 % de la vitesse perdue par frame. */
     const val FRICTION_PER_FRAME = 0.08f
@@ -46,7 +58,12 @@ internal object FloatingFramePolicy {
     /** Marge de clamp : fraction du plus petit côté écran, pour que le réticule reste visible. */
     const val MARGIN_RATIO = 0.10f
 
-    /** Marge de clamp minimale (px) : le réticule (r ≈ 34 dp) ne doit jamais sortir de l'écran. */
+    /**
+     * Marge de clamp minimale (px vue) = demi-extension du réticule DESSINÉ : rayon 34 dp + chevron
+     * 14 dp ⇒ 48 dp. L'appelant passe `48.dp.toPx()` (≈ 144 px à 3×) ; la valeur en px durs n'est
+     * qu'un plancher pour les tests JVM. Avec un plancher trop bas, le cadre et ses chevrons
+     * sortaient de l'IMAGE près des bords — « rester sur l'image » inclut ce qui est dessiné.
+     */
     const val MIN_MARGIN_PX = 48f
 
     /** Pulsation du ressort critique de snap (rad/s) : ~3 frames pour coller à la cible. */
@@ -56,14 +73,20 @@ internal object FloatingFramePolicy {
     const val RECENTER_OMEGA_PER_S = 25f
 
     /**
-     * Taux de rappel d'ALIGNEMENT sur un filet (1/s) : ~8 % de l'écart rattrapé par frame à 60 Hz
-     * ⇒ le cadre se cale en ~0,3 s, assez lent pour être lu comme une aimantation et pas comme
-     * un saut. Rappel POSITIONNEL (pas d'inertie) : pas de dépassement, donc pas d'oscillation.
+     * Taux de rappel d'ALIGNEMENT sur un filet (1/s) : 18 /s ⇒ **30 % de l'écart rattrapé par frame
+     * à 60 Hz** (le « recall » de 0,30–0,35 demandé), soit un calage net et visible en ~0,12 s.
+     * Rappel POSITIONNEL (pas d'inertie) : pas de dépassement, donc pas d'oscillation même à ce
+     * taux. Historique : 8 /s (13 %/frame) était lu comme « le guide n'accroche pas ».
      */
-    const val ATTRACT_RATE = 8f
+    const val ATTRACT_RATE = 18f
 
-    /** Distance d'accroche d'un filet, en fraction de la diagonale de la vue (8 %). */
-    const val ATTRACT_DIST_RATIO = 0.08f
+    /**
+     * Distance d'accroche d'un filet, en fraction de la diagonale de la vue (13 %) : un peu plus
+     * d'un tiers de la largeur d'écran, pour que le calage se déclenche quand on vise à peu près
+     * juste. [MagneticSnap.SNAP_DIST_RATIO] (10 %) reste le rayon d'acceptation du VERROU sur un
+     * candidat : les deux réglages sont indépendants.
+     */
+    const val ATTRACT_DIST_RATIO = 0.13f
 
     /**
      * Écart résiduel au filet en dessous duquel le cadre est déclaré RÉELLEMENT calé (2,5 % de la
@@ -76,7 +99,36 @@ internal object FloatingFramePolicy {
     /** Pas d'intégration interne du ressort (s) : Euler explicite stable même en 120 Hz. */
     const val SUBSTEP_S = 0.004f
 
+    /** Test d'ENTRÉE seul (sans mémoire) — c'est [DecisiveGate] qui porte l'hystérésis en runtime. */
     fun isDecisive(magRadS: Float): Boolean = magRadS > DECISIVE_RAD_S
+}
+
+/**
+ * Porte à HYSTÉRÉSIS du « geste franc » : entrée à [FloatingFramePolicy.DECISIVE_RAD_S] (0,75 rad/s),
+ * sortie à [FloatingFramePolicy.DECISIVE_EXIT_RAD_S] (0,50 rad/s).
+ *
+ * Une fois engagée, le suivi reste actif tant que la rotation ne retombe pas sous le seuil de sortie :
+ * sur un geste qui décélère (cas normal), le cadre continue de suivre au lieu de s'arrêter au milieu
+ * du mouvement puis de repartir — c'est ce qui produisait des saccades avec un seuil unique.
+ *
+ * `reset()` quand le cadre flottant est remis à zéro (verrou acquis, sortie de RECHERCHE) : la porte
+ * ne doit pas rester « engagée » d'une session à l'autre.
+ */
+internal class DecisiveGate(
+    private val enterRadS: Float = FloatingFramePolicy.DECISIVE_RAD_S,
+    private val exitRadS: Float = FloatingFramePolicy.DECISIVE_EXIT_RAD_S
+) {
+    private var engaged = false
+
+    /** Vrai si le cadre doit suivre le contenu pour ce pas. */
+    fun update(magRadS: Float): Boolean {
+        engaged = if (engaged) magRadS > exitRadS else magRadS > enterRadS
+        return engaged
+    }
+
+    fun reset() {
+        engaged = false
+    }
 }
 
 /**
@@ -169,12 +221,22 @@ internal class FloatingFrame(
             // Geste franc : le cadre COLLE au contenu sur cette frame. La vitesse est IMPOSÉE (et
             // non accumulée) : une rotation continue ne fait donc pas diverger l'offset, c'est la
             // position qui suit la scène.
-            vx = flowDx / dt
-            vy = flowDy / dt
+            // Un axe AIMANTÉ à un filet est exclu : c'est le ressort d'aimantation qui tient cet
+            // axe, pas le gyroscope (voir juste en dessous).
+            vx = if (attractX == null) flowDx / dt else 0f
+            vy = if (attractY == null) flowDy / dt else 0f
         }
-        // Accroche sur un FILET (guide magnétique) : rappel amorti vers l'alignement, sans couper
-        // l'intégration gyro — un appel nul (cible atteinte) ne fait rien, et si l'utilisateur
-        // repart, le terme s'éteint de lui-même.
+        // Accroche sur un FILET (guide magnétique) : rappel amorti vers l'alignement.
+        //
+        // Un axe aimanté ne reçoit AUCUNE vitesse gyro et sa vitesse résiduelle est remise à zéro.
+        // Sans ça, l'intégration gyro continuait sur cet axe PENDANT l'aimantation (le filet tenait
+        // la position, la vitesse s'accumulait à côté) : à la frame de DÉCROCHAGE la vitesse était
+        // restituée d'un bloc et le cadre « partait » d'un coup dans le sens du geste (vécu S25 :
+        // « si je descends et qu'il décroche, il part en haut »). L'intégration gyro étant RELATIVE
+        // au point de visée courant, repartir de la position courante à vitesse nulle est
+        // exactement le comportement voulu : aucun saut, rien à re-synchroniser.
+        if (attractX != null) vx = 0f
+        if (attractY != null) vy = 0f
         val alpha = (FloatingFramePolicy.ATTRACT_RATE * dt).coerceIn(0f, 1f)
         attractX?.let { dx += (it - dx) * alpha }
         attractY?.let { dy += (it - dy) * alpha }
@@ -237,9 +299,14 @@ internal class FloatingFrame(
             dy += vy * h
         }
         clamp()
-        if (abs(targetX - dx) < 0.5f && abs(targetY - dy) < 0.5f && speed() < 30f) {
-            dx = targetX.coerceIn(-maxDx, maxDx)
-            dy = targetY.coerceIn(-maxDy, maxDy)
+        // Cible RAMENÉE dans les bornes : une cible de snap hors clamp (candidat projeté près du
+        // bord) ne pouvait jamais être atteinte, donc `snapping` restait vrai INDÉFINIMENT et le
+        // cadre ne suivait plus rien (ni gyro, ni aimant) jusqu'au prochain reset.
+        val tx = targetX.coerceIn(-maxDx, maxDx)
+        val ty = targetY.coerceIn(-maxDy, maxDy)
+        if (abs(tx - dx) < 0.5f && abs(ty - dy) < 0.5f && speed() < 30f) {
+            dx = tx
+            dy = ty
             vx = 0f
             vy = 0f
             snapping = false
@@ -250,15 +317,24 @@ internal class FloatingFrame(
         val margin = maxOf(minMarginPx, marginRatio * minOf(viewW, viewH))
         maxDx = (viewW / 2f - margin).coerceAtLeast(0f)
         maxDy = (viewH / 2f - margin).coerceAtLeast(0f)
+        // Une vue qui RÉTRÉCIT (changement de format après reset d'orientation, rotation d'écran,
+        // 21:9 → 4:3) doit ramener l'offset dans les NOUVELLES bornes tout de suite : sinon le cadre
+        // reste hors image au moins jusqu'au prochain pas d'intégration.
+        clamp()
     }
 
     private fun clamp() {
         dx = dx.coerceIn(-maxDx, maxDx)
         dy = dy.coerceIn(-maxDy, maxDy)
-        // Un clamp dur tue la composante de vitesse qui pousse contre le bord : sans ça le cadre
+        // Un clamp dur tue la composante de vitesse qui POUSSE VERS LE BORD : sans ça le cadre
         // « colle » au bord et repart d'un coup quand la rotation s'inverse.
-        if (abs(dx) >= maxDx) vx = 0f
-        if (abs(dy) >= maxDy) vy = 0f
+        // La composante qui RAMÈNE vers l'intérieur est CONSERVÉE : l'ancienne règle
+        // (`abs(dx) >= maxDx ⇒ vx = 0`) tuait aussi le retour, si bien qu'un cadre posé au bord ne
+        // pouvait revenir que sur un geste franc — « je n'arrive pas à ramener le cadre » (S25).
+        if (dx >= maxDx && vx > 0f) vx = 0f
+        if (dx <= -maxDx && vx < 0f) vx = 0f
+        if (dy >= maxDy && vy > 0f) vy = 0f
+        if (dy <= -maxDy && vy < 0f) vy = 0f
     }
 }
 
