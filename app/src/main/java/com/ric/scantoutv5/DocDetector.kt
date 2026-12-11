@@ -181,6 +181,29 @@ class DocAnalyzer(
     private var lkPrev: Mat? = null
     /** Tampon de ligne réutilisé pour la copie du plan Y (aucune allocation par frame). */
     private var rowBuf: ByteArray? = null
+    /** Tampon de ligne de la trame réduite (demi-résolution, VERROUILLÉ). */
+    private var rowBufHalf: ByteArray? = null
+    /**
+     * Trame grise RÉDUITE (÷2 en largeur et hauteur), remplie dans la même passe de copie que
+     * [gray] : la détection en VERROUILLÉ coûte 4× moins de pixels sans payer de resize.
+     * [gray] reste en pleine résolution (LK, netteté, Hough).
+     */
+    private var grayHalf: Mat? = null
+    /** Jeux de matrices de travail du balayage (plein cadre + réduit), voir [findQuadCandidates]. */
+    private var fullSetCache: SweepSet? = null
+    private var halfSetCache: SweepSet? = null
+    private var halfSetW = 0
+    private var halfSetH = 0
+    /** Vrai si le dernier balayage a tourné sur la trame réduite (coordonnées à ×2). */
+    private var lastSweepHalf = false
+    /** Masque des passes Canny réellement lancées à la dernière frame (bits 0..2). */
+    private var sweepMask = 0
+    /** Passes Canny sautées par le throttle depuis le démarrage (mesure). */
+    private var sweepSkippedPasses = 0L
+    /** Frames où le balayage a été suspendu (rotation rapide) depuis le démarrage (mesure). */
+    private var sweepSuspendedFrames = 0L
+    /** Début de la rotation rapide en cours (`elapsedRealtimeNanos`), 0 = pas de rotation rapide. */
+    @Volatile private var fastSinceNs = 0L
     /** Fenêtre glissante des durées de pipeline (ms) pour moyenner + p95 dans les logs. */
     private val perfRing = FloatArray(PERF_WINDOW)
     private var perfCount = 0
@@ -282,6 +305,20 @@ class DocAnalyzer(
         pendingLineClear = true
     }
 
+    /**
+     * Alimente la vitesse angulaire (rad/s, repère capteur) depuis le flux gyro **déjà abonné**
+     * par l'UI (`ImuSource`) : sert uniquement à suspendre le balayage pendant une rotation
+     * rapide. Appelé sur le thread « scantout-imu » ⇒ n'écrit que [fastSinceNs] (volatile).
+     */
+    fun updateMotion(wx: Float, wy: Float, wz: Float) {
+        val mag = kotlin.math.sqrt(wx * wx + wy * wy + wz * wz)
+        fastSinceNs = SweepPolicy.trackFast(fastSinceNs, mag, SystemClock.elapsedRealtimeNanos())
+    }
+
+    /** « 101 » = passes Canny 1 et 3 lancées, 2 sautée par le throttle (bits masqués). */
+    private fun maskStr(mask: Int): String =
+        "${if (mask and 1 != 0) 1 else 0}${if (mask and 2 != 0) 1 else 0}${if (mask and 4 != 0) 1 else 0}"
+
     override fun analyze(image: ImageProxy) {
         var t0 = 0L
         try {
@@ -297,7 +334,12 @@ class DocAnalyzer(
             // de la mesure et non sur l'heure du callback (voir DocFrame.imageNs).
             imageTsNs = image.imageInfo.timestamp
             DocLatency.add(DocLatency.K.IMG, image.imageInfo.timestamp, t0)
-            val src = toGray(image) ?: return
+            // Un tap/double tap en attente force la détection PLEINE résolution (le hit-test a
+            // besoin de candidats frais) ; sinon, en VERROUILLÉ, la détection tourne sur la trame
+            // réduite (÷2) : LK ne se sert pas de cette résolution et l'acquisition est déjà faite.
+            val wantTap = pendingAutoSelect != null || pendingLockAt != null || pendingUnlock
+            val halfDetect = lockState == DocLockState.LOCKED && !wantTap
+            val src = toGray(image, halfDetect) ?: return
             val rotationDeg = image.imageInfo.rotationDegrees
             val srcW = src.cols()
             val srcH = src.rows()
@@ -340,16 +382,41 @@ class DocAnalyzer(
             // seuillages) 2 frames sur 3 et on suit les 4 coins au flux optique ; une frame sur
             // [LK_REDETECT_EVERY] relance la détection pour recaler. Un tap/double tap en attente
             // force aussi la détection (le hit-test a besoin de candidats frais).
-            val wantTap = pendingAutoSelect != null || pendingLockAt != null || pendingUnlock
             val canTrack = !wantTap && lockState == DocLockState.LOCKED && lastQuad != null &&
                 lastQuadRot == rotationDeg && lkPrev != null &&
                 frameCount % LK_REDETECT_EVERY != 0L
             val tracked = if (canTrack) trackLockedQuad(src) else null
             if (tracked != null) lastPath = "lk"
+            // Suspension du balayage en rotation rapide (|ω| > 1,5 rad/s pendant ≥ 300 ms) : en
+            // mouvement, LK + prédiction portent le cadre ; balayer 3 passes Canny sur une image
+            // floue ne rend rien et coûte plein tarif. Reprise immédiate au calme.
+            val sweepOff = SweepPolicy.suspended(fastSinceNs, SystemClock.elapsedRealtimeNanos())
             val candidates = if (tracked == null) {
-                findQuadCandidates(src).also { cands ->
-                    // Mêmes candidats dans le repère écran, pour le hit-test du tap.
-                    lastCands = cands.map { it.pts to DocGeometry.rotateToUpright(it.pts, rotationDeg, srcW, srcH).first }
+                if (sweepOff && !wantTap) {
+                    // Balayage suspendu : aucun candidat frais, on garde le suivi / le HOLD.
+                    sweepSuspendedFrames++
+                    lastPath = "susp"
+                    approxQuad = null
+                    rejArea = 0; rejShape = 0; seenContours = 0
+                    sweepMask = 0
+                    emptyList()
+                } else {
+                    // Une trame réduite absente (dimension changée) ⇒ on reste en pleine résolution :
+                    // le facteur ×2 ne doit être appliqué QUE si les coordonnées viennent du réduit.
+                    val useHalf = halfDetect && grayHalf != null
+                    val detSrc = if (useHalf) grayHalf ?: src else src
+                    val set = if (useHalf) halfSet(srcW, srcH) else fullSet()
+                    val raw = if (set == null) emptyList() else findQuadCandidates(detSrc, set)
+                    lastSweepHalf = useHalf
+                    // Coordonnées ramenées au repère PLEINE résolution (LK, tap, projection).
+                    val cands = if (useHalf && raw.isNotEmpty()) raw.map { c ->
+                        QuadCand(c.pts.map { Pt(it.x * 2f, it.y * 2f) }, c.score, c.conf)
+                    } else raw
+                    if (useHalf) approxQuad = approxQuad?.map { Pt(it.x * 2f, it.y * 2f) }
+                    cands.also { cs ->
+                        // Mêmes candidats dans le repère écran, pour le hit-test du tap.
+                        lastCands = cs.map { it.pts to DocGeometry.rotateToUpright(it.pts, rotationDeg, srcW, srcH).first }
+                    }
                 }
             } else emptyList()
             // Re-ancrage périodique du trait sur une détection fraîche (anti-dérive du suivi LK).
@@ -609,11 +676,13 @@ class DocAnalyzer(
                     TAG,
                     String.format(
                         Locale.US,
-                        "detect[%d] %.1f ms %s (%dx%d rot=%d) path=%s quad=%s tilt=%s lock=%s rej[aire=%d forme=%d sur %d contours]",
+                        "detect[%d] %.1f ms %s (%dx%d rot=%d) path=%s quad=%s tilt=%s lock=%s rej[aire=%d forme=%d sur %d contours] sweep=%s%s skip=%d susp=%d",
                         frameCount, elapsedMs, perfStats(), srcW, srcH, rotationDeg, lastPath,
                         if (f == null) "non" else "oui",
                         if (f == null) "-" else String.format(Locale.US, "%.1f°", f.tiltDeg),
-                        lockState.name, rejArea, rejShape, seenContours
+                        lockState.name, rejArea, rejShape, seenContours,
+                        maskStr(sweepMask), if (lastSweepHalf) "H" else "",
+                        sweepSkippedPasses, sweepSuspendedFrames
                     )
                 )
             }
@@ -629,8 +698,14 @@ class DocAnalyzer(
         }
     }
 
-    /** Copie le plan Y (luminance) dans un Mat gris réutilisé — pas de conversion couleur. */
-    private fun toGray(image: ImageProxy): Mat? {
+    /**
+     * Copie le plan Y (luminance) dans un Mat gris réutilisé — pas de conversion couleur.
+     *
+     * [wantHalf] : remplit EN PLUS [grayHalf] (÷2 en x et y) dans la même passe de lecture du
+     * plan — la détection en VERROUILLÉ travaille alors sur 4× moins de pixels sans payer de
+     * `resize` ni relire le buffer. [gray] reste toujours pleine résolution (LK, netteté, Hough).
+     */
+    private fun toGray(image: ImageProxy, wantHalf: Boolean = false): Mat? {
         val w = image.width
         val h = image.height
         if (w <= 0 || h <= 0) return null
@@ -642,6 +717,9 @@ class DocAnalyzer(
             blurred = Mat(h, w, CvType.CV_8UC1)
             edges = Mat(h, w, CvType.CV_8UC1)
             enhanced = Mat(h, w, CvType.CV_8UC1)
+            // Les jeux de travail pointent sur ces Mats : ils doivent être reconstruits.
+            fullSetCache = null
+            grayHalf?.release(); grayHalf = null
         }
         val plane = image.planes[0]
         val buffer = plane.buffer
@@ -649,6 +727,18 @@ class DocAnalyzer(
         val pixelStride = plane.pixelStride
         if (rowStride < w * pixelStride) return null
         val rowBytes = rowBuf?.takeIf { it.size >= rowStride } ?: ByteArray(rowStride).also { rowBuf = it }
+        val hw = w / 2
+        val hh = h / 2
+        val halfDst = if (wantHalf && hw > 0 && hh > 0) {
+            var s = grayHalf
+            if (s == null || s.cols() != hw || s.rows() != hh) {
+                s?.release(); s = Mat(hh, hw, CvType.CV_8UC1); grayHalf = s
+            }
+            s
+        } else null
+        val halfRow = if (halfDst != null) {
+            rowBufHalf?.takeIf { it.size >= hw } ?: ByteArray(hw).also { rowBufHalf = it }
+        } else null
         for (y in 0 until h) {
             buffer.position(y * rowStride)
             val available = minOf(rowStride, buffer.remaining())
@@ -658,8 +748,42 @@ class DocAnalyzer(
                 for (x in 0 until w) rowBytes[x] = rowBytes[x * pixelStride]
             }
             dst.put(y, 0, rowBytes, 0, w)
+            // Sous-échantillonnage 2×2 (une ligne sur deux, un pixel sur deux) : coût marginal
+            // ~0,1 ms, aucun `resize` à payer.
+            if (halfDst != null && halfRow != null && (y and 1) == 0) {
+                for (i in 0 until hw) halfRow[i] = rowBytes[i * 2]
+                halfDst.put(y / 2, 0, halfRow, 0, hw)
+            }
         }
         return dst
+    }
+
+    /** Jeu de matrices de travail du balayage, à une résolution donnée (plein cadre ou réduit). */
+    private class SweepSet(val enh: Mat, val blur: Mat, val canny: Mat, val bw: Mat)
+
+    /** Jeu PLEIN CADRE : les Mats membres historiques (aucune allocation ajoutée). */
+    private fun fullSet(): SweepSet? {
+        fullSetCache?.let { return it }
+        val e = enhanced ?: return null
+        val b = blurred ?: return null
+        val c = edges ?: return null
+        val a = adaptive ?: return null
+        return SweepSet(e, b, c, a).also { fullSetCache = it }
+    }
+
+    /** Jeu RÉDUIT (demi-résolution de [w]×[h]), alloué une seule fois par dimension. */
+    private fun halfSet(w: Int, h: Int): SweepSet {
+        val hw = (w / 2).coerceAtLeast(1)
+        val hh = (h / 2).coerceAtLeast(1)
+        val c = halfSetCache
+        if (c != null && halfSetW == hw && halfSetH == hh) return c
+        c?.let { it.enh.release(); it.blur.release(); it.canny.release(); it.bw.release() }
+        val s = SweepSet(
+            Mat(hh, hw, CvType.CV_8UC1), Mat(hh, hw, CvType.CV_8UC1),
+            Mat(hh, hw, CvType.CV_8UC1), Mat(hh, hw, CvType.CV_8UC1)
+        )
+        halfSetCache = s; halfSetW = hw; halfSetH = hh
+        return s
     }
 
     /**
@@ -1030,6 +1154,10 @@ class DocAnalyzer(
      */
     private fun reanchorLine(anchor: LineAnchor) {
         val e = edges ?: return
+        // Balayage réduit (VERROUILLÉ) : [edges] date d'une frame pleine résolution antérieure —
+        // on ne recale pas un trait sur une trame Canny périmée, on attend la prochaine détection
+        // pleine résolution (retour en RECHERCHE ou frame de recalage).
+        if (lastSweepHalf) return
         val (cur0, cur1) = lineEnds(anchor.a, anchor.b)
         val curDx = cur1.x - cur0.x
         val curDy = cur1.y - cur0.y
@@ -1310,17 +1438,21 @@ class DocAnalyzer(
      * fenêtre (fond clair ou foncé) : indispensable sur papier sombre / sous ombre, où Canny 40/130
      * ne rend aucun contour.
      */
-    private fun findQuadCandidates(src: Mat): List<QuadCand> {
+    private fun findQuadCandidates(src: Mat, set: SweepSet): List<QuadCand> {
         approxQuad = null
         lastPath = "none"
         rejArea = 0; rejShape = 0; seenContours = 0
-        val enh = enhanced ?: return emptyList()
-        val blur = blurred ?: return emptyList()
-        val canny = edges ?: return emptyList()
+        sweepMask = 0
+        val enh = set.enh
+        val blur = set.blur
+        val canny = set.canny
         val hier = hierarchy ?: return emptyList()
         val core = kernel ?: return emptyList()
-        // Balayage : balaye 3 couples Canny (du strict au très tolérant) à chaque frame,
-        // le premier palier qui produit un quad crédible gagne (path = canny1/2/3).
+        // Balayage : 3 couples Canny (du strict au très tolérant), le premier palier qui produit un
+        // quad crédible gagne (path = canny1/2/3). Cadencé : passe 1 chaque frame, passe 2 une
+        // frame sur deux, passe 3 une frame sur quatre (voir [SweepPolicy]) — sur une scène à
+        // faible contraste c'est la voie « adaptive » qui gagne de toute façon, et sur 3 passes
+        // les deux dernières ne payaient que pour être jetées.
         val sweepArea = 0.03
         val sweepAngleDev = 45f
         val sweepRect = 0.52f
@@ -1336,13 +1468,16 @@ class DocAnalyzer(
         if (c != null) c.apply(src, enh) else src.copyTo(enh)
         // Bilateral : lisse le bruit en préservant les bords (le flou gaussien effaçait les bords fins).
         Imgproc.bilateralFilter(enh, blur, BILATERAL_D, BILATERAL_SIGMA, BILATERAL_SIGMA)
+        val f = frameCount
         for ((i, th) in sweepCanny.withIndex()) {
+            if (!SweepPolicy.passEnabled(i, f)) { sweepSkippedPasses++; continue }
+            sweepMask = sweepMask or (1 shl i)
             Imgproc.Canny(blur, canny, th[0], th[1])
             Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
             Imgproc.dilate(canny, canny, core)
             quadCandidatesIn(canny, src, hier, sweepArea, sweepAngleDev, sweepRect).let { if (it.isNotEmpty()) { lastPath = "canny" + (i + 1); return it } }
         }
-        val bw = adaptive ?: return emptyList()
+        val bw = set.bw
         for (type in intArrayOf(Imgproc.THRESH_BINARY, Imgproc.THRESH_BINARY_INV)) {
             Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type, ADAPTIVE_BLOCK, sensAdaptiveC)
             Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
@@ -1553,7 +1688,7 @@ class DocAnalyzer(
         manualReanchorTick++
         if (manualPts.size == 4 && manualReanchorTick % MANUAL_REANCHOR_EVERY == 0L) {
             try {
-                val cands = findQuadCandidates(src)
+                val cands = fullSet()?.let { findQuadCandidates(src, it) } ?: emptyList()
                 val diag = kotlin.math.hypot(src.cols().toDouble(), src.rows().toDouble()).toFloat()
                 val best = cands.map { it.pts }
                     .filter { c -> meanVertexDist(manualPts, alignCyclic(manualPts, c)) < diag * 0.35f }
@@ -1755,7 +1890,12 @@ class DocAnalyzer(
         for (a in lineAnchors) a.prev?.release()
         lineAnchors.clear()
         lkPrev?.release(); lkPrev = null
+        grayHalf?.release(); grayHalf = null
+        halfSetCache?.let { it.enh.release(); it.blur.release(); it.canny.release(); it.bw.release() }
+        halfSetCache = null
+        fullSetCache = null
         rowBuf = null
+        rowBufHalf = null
         clahe?.collectGarbage()
         clahe = null
     }
@@ -1868,5 +2008,47 @@ class DocAnalyzer(
         private val BAND_RATIOS = floatArrayOf(0.05f, 0.10f, 0.20f, 0.40f)
         /** Rayons de la recherche centrée initiale (fraction de la diagonale), paliers successifs. */
         private val CENTER_RATIOS = floatArrayOf(0.18f, 0.35f, 0.60f)  // R5bis : 3 paliers, plus sélectif au départ
+    }
+}
+
+/**
+ * Politique de balayage, **pure** (aucune dépendance OpenCV/Android) pour rester testable en JVM :
+ * cadence des passes Canny et suspension du balayage sur rotation rapide.
+ *
+ * Le balayage coûtait plein tarif à chaque frame : 3 passes Canny + 1 à 2 seuillages adaptatifs
+ * ≈ 45 ms mesurés sur S25 (1280×720). Or 1) la passe 1 (40/120) est la seule à couvrir le cas
+ * « document bien contrasté », 2) sur une scène à faible contraste c'est la voie « adaptive » qui
+ * gagne, après que les 3 passes aient été payées puis jetées, 3) en rotation rapide l'image est
+ * floue : aucun palier ne rend de quad crédible. D'où la cadence 1/1, 1/2, 1/4 et la suspension.
+ */
+internal object SweepPolicy {
+
+    /** Intervalle de frames par passe Canny (index 0..2) : passe 1 chaque frame. */
+    private val PASS_EVERY = longArrayOf(1L, 2L, 4L)
+
+    /** |ω| au-delà duquel la rotation est jugée rapide (rad/s) — 1,5 rad/s ≈ 86 °/s. */
+    const val FAST_RAD_S = 1.5f
+
+    /** Durée minimale de rotation rapide continue avant suspension du balayage (ms). */
+    const val HOLD_MS = 300L
+
+    /** Cette passe doit-elle tourner à la frame [frame] ? */
+    fun passEnabled(pass: Int, frame: Long): Boolean {
+        val every = if (pass in PASS_EVERY.indices) PASS_EVERY[pass] else 1L
+        return every <= 1L || frame % every == 0L
+    }
+
+    /** Balayage suspendu : rotation rapide ininterrompue depuis au moins [holdNs] nanosecondes. */
+    fun suspended(fastSinceNs: Long, nowNs: Long, holdNs: Long = HOLD_MS * 1_000_000L): Boolean =
+        fastSinceNs > 0L && nowNs - fastSinceNs >= holdNs
+
+    /**
+     * Nouvel état « début de rotation rapide » : posé au 1er échantillon au-dessus de [FAST_RAD_S],
+     * remis à zéro dès qu'un échantillon repasse en dessous (reprise immédiate au calme).
+     */
+    fun trackFast(fastSinceNs: Long, mag: Float, nowNs: Long): Long = when {
+        mag > FAST_RAD_S && fastSinceNs <= 0L -> nowNs
+        mag <= FAST_RAD_S -> 0L
+        else -> fastSinceNs
     }
 }

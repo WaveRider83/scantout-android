@@ -1387,6 +1387,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             var lastUnlock = 0L
             val consumer: (Long, Float, Float, Float) -> Unit = { _, wx, wy, wz ->
                 val mag = sqrt(wx * wx + wy * wy + wz * wz)
+                // Même flux, second usage : suspension du balayage Canny en rotation rapide
+                // (1,5 rad/s pendant 300 ms) — aucun abonnement gyro supplémentaire.
+                docAnalyzer.updateMotion(wx, wy, wz)
                 if (mag > 4.5f) {
                     val now = System.currentTimeMillis()
                     if (now - lastUnlock > 1500L) {
