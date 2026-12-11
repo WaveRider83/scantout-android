@@ -323,7 +323,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // HAL, aucune frame livrée à l'analyseur). Le flux est ajouté/retiré au basculement.
     // Les deux analyseurs partagent l'executor « doc-detect » et UN SEUL est attaché à la fois.
     var docMode by remember { mutableStateOf(Settings.docDetectMode(context)) }
-    var sensitivity by remember { mutableStateOf(Settings.ocvSensitivity(context)) }
     // Flag de terrain P3 (prior de forme rigide de l'overlay) : OFF par défaut.
     var overlayRigid by remember { mutableStateOf(Settings.overlayRigidPrior(context)) }
     // Flag d'outillage P4 (capture « shake » de calibration gyro) : OFF par défaut.
@@ -400,7 +399,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Un seul analyseur attaché au flux, jamais les deux (bascule 0 → 1 → 2 → 0).
     LaunchedEffect(docMode) {
         docAnalyzer.enabled = docMode == Settings.DOC_DETECT_OPENCV
-        docAnalyzer.sensitivity = sensitivity
         mlKitAnalyzer.enabled = docMode == Settings.DOC_DETECT_MLKIT
         docFrameState.value = null // aucun quad résiduel de l'ancien analyseur
         manualAnchored = false
@@ -452,7 +450,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
     // Réglage « formes rondes » : appliqué à chaud, sans re-binder le flux.
     // Sensibilité contours : appliquée à chaud.
-    LaunchedEffect(sensitivity) { docAnalyzer.sensitivity = sensitivity }
     DisposableEffect(Unit) {
         onDispose {
             val id = docExecutorSeq.get()
@@ -2138,14 +2135,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         onClick = { toggleDetection() }
                     )
                     if (docMode == Settings.DOC_DETECT_OPENCV) {
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Default.LinearScale, contentDescription = null) },
-                            text = { Text("Sensibilité contours : " + listOf("Faible", "Normale", "Élevée", "Ticket")[sensitivity]) },
-                            onClick = {
-                                sensitivity = (sensitivity + 1) % 4
-                                Settings.setOcvSensitivity(context, sensitivity)
-                            }
-                        )
                         // P3 — flag de terrain (retiré après validation S22/S25) : prior de forme
                         // rigide de l'overlay, OFF par défaut.
                         DropdownMenuItem(

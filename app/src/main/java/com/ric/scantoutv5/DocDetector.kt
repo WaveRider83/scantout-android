@@ -114,8 +114,6 @@ class DocAnalyzer(
     @Volatile
     var enabled: Boolean = false
 
-    /** 0 = faible, 1 = normale, 2 = élevée (contours plus tolérants). */
-    @Volatile var sensitivity: Int = 1
 
     private val main = Handler(Looper.getMainLooper())
     private var lastAttemptAt = 0L
@@ -145,7 +143,6 @@ class DocAnalyzer(
     private var lastQuadAt = 0L
     /** Voie de détection retenue à la dernière frame (canny / adaptive / approx), pour le log. */
     private var lastPath = "none"
-    private var kernelBig: Mat? = null
     private var rejArea = 0
     private var rejShape = 0
     private var seenContours = 0
@@ -577,11 +574,11 @@ class DocAnalyzer(
                     TAG,
                     String.format(
                         Locale.US,
-                        "detect[%d] %.1f ms %s (%dx%d rot=%d) path=%s quad=%s tilt=%s lock=%s sens=%d rej[aire=%d forme=%d sur %d contours]",
+                        "detect[%d] %.1f ms %s (%dx%d rot=%d) path=%s quad=%s tilt=%s lock=%s rej[aire=%d forme=%d sur %d contours]",
                         frameCount, elapsedMs, perfStats(), srcW, srcH, rotationDeg, lastPath,
                         if (f == null) "non" else "oui",
                         if (f == null) "-" else String.format(Locale.US, "%.1f°", f.tiltDeg),
-                        lockState.name, sensitivity, rejArea, rejShape, seenContours
+                        lockState.name, rejArea, rejShape, seenContours
                     )
                 )
             }
@@ -1175,7 +1172,7 @@ class DocAnalyzer(
             if (c != null) c.apply(roi, enhR) else roi.copyTo(enhR)
             Imgproc.bilateralFilter(enhR, blurR, BILATERAL_D, BILATERAL_SIGMA, BILATERAL_SIGMA)
             Imgproc.Canny(blurR, binR, CANNY_LOW_ROI, CANNY_HIGH_ROI)
-            val core = morphKernel() ?: return null
+            val core = kernel ?: return null
             Imgproc.morphologyEx(binR, binR, Imgproc.MORPH_CLOSE, core)
             var local = quadCandidatesIn(
                 binR, roi, hierR,
@@ -1227,35 +1224,35 @@ class DocAnalyzer(
         val blur = blurred ?: return emptyList()
         val canny = edges ?: return emptyList()
         val hier = hierarchy ?: return emptyList()
-        val core = morphKernel() ?: return emptyList()
-        val sensCannyLow: Double
-        val sensCannyHigh: Double
-        val sensMinArea: Double
-        val sensMaxAngleDev: Float
-        val sensMinRect: Float
-        val sensAdaptiveC: Double
-        when (sensitivity) {
-            0 -> { sensCannyLow = 70.0; sensCannyHigh = 180.0; sensMinArea = 0.08; sensMaxAngleDev = 30f; sensMinRect = 0.70f; sensAdaptiveC = 14.0 }
-            2 -> { sensCannyLow = 25.0; sensCannyHigh = 90.0; sensMinArea = 0.03; sensMaxAngleDev = 45f; sensMinRect = 0.52f; sensAdaptiveC = 6.0 }
-            3 -> { sensCannyLow = 15.0; sensCannyHigh = 60.0; sensMinArea = 0.02; sensMaxAngleDev = 50f; sensMinRect = 0.45f; sensAdaptiveC = 4.0 }
-            else -> { sensCannyLow = CANNY_LOW; sensCannyHigh = CANNY_HIGH; sensMinArea = MIN_AREA_RATIO; sensMaxAngleDev = MAX_ANGLE_DEV_DEG; sensMinRect = MIN_RECTANGULARITY; sensAdaptiveC = ADAPTIVE_C }
-        }
+        val core = kernel ?: return emptyList()
+        // Balayage : balaye 3 couples Canny (du strict au très tolérant) à chaque frame,
+        // le premier palier qui produit un quad crédible gagne (path = canny1/2/3).
+        val sweepArea = 0.03
+        val sweepAngleDev = 45f
+        val sweepRect = 0.52f
+        val sweepCanny = arrayOf(
+            doubleArrayOf(40.0, 120.0),
+            doubleArrayOf(25.0, 80.0),
+            doubleArrayOf(12.0, 45.0)
+        )
+        val sensAdaptiveC = 6.0
         // Égalisation de contraste locale AVANT tout : les bords du papier ressortent même en faible
         // lumière. Même image rehaussée pour les deux voies (Canny et seuillage adaptatif).
         val c = clahe
         if (c != null) c.apply(src, enh) else src.copyTo(enh)
         // Bilateral : lisse le bruit en préservant les bords (le flou gaussien effaçait les bords fins).
         Imgproc.bilateralFilter(enh, blur, BILATERAL_D, BILATERAL_SIGMA, BILATERAL_SIGMA)
-        Imgproc.Canny(blur, canny, sensCannyLow, sensCannyHigh)
-        Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
-        if (sensitivity == 3) Imgproc.dilate(canny, canny, core)
-        quadCandidatesIn(canny, src, hier, sensMinArea, sensMaxAngleDev, sensMinRect).let { if (it.isNotEmpty()) { lastPath = "canny"; return it } }
+        for ((i, th) in sweepCanny.withIndex()) {
+            Imgproc.Canny(blur, canny, th[0], th[1])
+            Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
+            Imgproc.dilate(canny, canny, core)
+            quadCandidatesIn(canny, src, hier, sweepArea, sweepAngleDev, sweepRect).let { if (it.isNotEmpty()) { lastPath = "canny" + (i + 1); return it } }
+        }
         val bw = adaptive ?: return emptyList()
         for (type in intArrayOf(Imgproc.THRESH_BINARY, Imgproc.THRESH_BINARY_INV)) {
             Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type, ADAPTIVE_BLOCK, sensAdaptiveC)
             Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
-            if (sensitivity == 3) Imgproc.dilate(bw, bw, core)
-            quadCandidatesIn(bw, src, hier, sensMinArea, sensMaxAngleDev, sensMinRect).let {
+            quadCandidatesIn(bw, src, hier, sweepArea, sweepAngleDev, sweepRect).let {
                 if (it.isNotEmpty()) {
                     lastPath = if (type == Imgproc.THRESH_BINARY) "adaptive" else "adaptive-inv"
                     return it
@@ -1276,7 +1273,7 @@ class DocAnalyzer(
     private fun approxQuadIn(bin: Mat, src: Mat, hier: Mat): List<Pt>? {
         val contours = ArrayList<MatOfPoint>()
         Imgproc.findContours(bin, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-        val sensRatio = when (sensitivity) { 0 -> 0.08; 2 -> 0.03; 3 -> 0.02; else -> MIN_AREA_RATIO }
+        val sensRatio = 0.03
         val minArea = src.cols().toDouble() * src.rows() * sensRatio
         var best: List<Pt>? = null
         var bestArea = 0.0
@@ -1527,8 +1524,6 @@ class DocAnalyzer(
         return String.format(Locale.US, "mean=%.1f p95=%.1f n=%d", mean, p95, a.size)
     }
 
-    private fun morphKernel(): Mat? = if (sensitivity == 3) kernelBig ?: kernel else kernel
-
     private fun ensureOpenCv(): Boolean {
         if (openCvState == 1) return true
         if (openCvState == -1) return false
@@ -1540,8 +1535,7 @@ class DocAnalyzer(
         }
         if (openCvState == 1) {
             hierarchy = Mat()
-            kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
-            kernelBig = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0))
+            kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0))
             adaptive = Mat()
             lap = Mat()
             clahe = Imgproc.createCLAHE(CLAHE_CLIP, Size(CLAHE_TILE, CLAHE_TILE))
@@ -1583,7 +1577,7 @@ class DocAnalyzer(
         closed = true
         enabled = false
         gray?.release(); blurred?.release(); edges?.release(); enhanced?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release(); lap?.release()
-        gray = null; blurred = null; edges = null; enhanced = null; hierarchy = null; kernel?.release(); kernel = null; kernelBig?.release(); kernelBig = null; adaptive = null; lap = null
+        gray = null; blurred = null; edges = null; enhanced = null; hierarchy = null; kernel?.release(); kernel = null; adaptive = null; lap = null
         manualPrev?.release(); manualPrev = null
         for (a in lineAnchors) a.prev?.release()
         lineAnchors.clear()
