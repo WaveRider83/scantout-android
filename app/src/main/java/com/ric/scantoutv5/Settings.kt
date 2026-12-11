@@ -37,6 +37,7 @@ object Settings {
     private const val KEY_PDF_LAYOUT = "pdf_layout"
     private const val KEY_PDF_QUALITY = "pdf_quality_maxdim"
     private const val KEY_PDF_QUALITY_MIG1280 = "pdf_quality_mig_1280"
+    private const val KEY_SHARE_FORMAT = "share_format"
     private const val KEY_NIVEAU = "niveau_enabled"
     private const val KEY_GRID = "grid_enabled"
     private const val KEY_DOC_DETECT = "doc_detect_enabled"
@@ -44,6 +45,8 @@ object Settings {
     private const val KEY_DOC_DETECT_MODE_MIGRATED = "doc_detect_mode_migrated_v1"
     private const val KEY_OCV_SENSITIVITY = "ocv_contour_sensitivity"
     private const val KEY_UPDATE_CHECK_TS = "update_check_last_ts"
+    private const val KEY_ECO_CAMERA = "eco_camera_enabled"
+    private const val KEY_ECO_CAMERA_TIMEOUT = "eco_camera_timeout_s"
 
     /** Détection document : 0 = OFF (défaut), 1 = OpenCV, 2 = ML Kit. */
     const val DOC_DETECT_OFF = 0
@@ -265,6 +268,18 @@ object Settings {
     fun setPdfQualityMaxDim(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_PDF_QUALITY, value).apply()
 
+    /**
+     * Dernier format de partage choisi (carte NDF 11) : "image", "pdf", "texte" ou "html".
+     * Défaut "pdf" (l'ancien bouton principal). Une valeur inconnue retombe sur le défaut.
+     */
+    fun shareFormat(context: Context): String {
+        val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SHARE_FORMAT, "pdf")
+        return if (v in setOf("image", "pdf", "texte", "html")) v!! else "pdf"
+    }
+
+    fun setShareFormat(context: Context, value: String) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SHARE_FORMAT, value).apply()
+
     /** Assistance cadrage : ligne d'horizon + lecture de l'angle (défaut ON). */
     fun niveauEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_NIVEAU, true)
@@ -333,4 +348,25 @@ object Settings {
 
     fun setLastUpdateCheck(context: Context, ts: Long) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_UPDATE_CHECK_TS, ts).apply()
+
+    /**
+     * Économie caméra : coupe la caméra (veille de l'écran caméra) après inactivité.
+     * Opt-in (défaut OFF) — la veille peut surprendre au premier usage.
+     */
+    fun ecoCameraEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ECO_CAMERA, false)
+
+    fun setEcoCameraEnabled(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ECO_CAMERA, value).apply()
+
+    /** Seuil d'inactivité avant veille caméra, en secondes (défaut 60 s, borné). */
+    fun ecoCameraTimeout(context: Context): Int =
+        EcoIdle.clampTimeout(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getInt(KEY_ECO_CAMERA_TIMEOUT, EcoIdle.DEFAULT_TIMEOUT_S)
+        )
+
+    fun setEcoCameraTimeout(context: Context, seconds: Int) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_ECO_CAMERA_TIMEOUT, EcoIdle.clampTimeout(seconds)).apply()
 }

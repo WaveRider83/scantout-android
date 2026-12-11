@@ -270,10 +270,36 @@ private enum class PdfLayout(val key: String, val cols: Int, val rows: Int) {
     }
 }
 
+/**
+ * Format de partage (carte NDF 11). Le dernier choix est mémorisé dans [Settings.shareFormat] et
+ * pré-sélectionné à la réouverture du dialogue.
+ *
+ * [requiresFiles] : format impossible sans capture (Image). [usesOcr] : le texte OCR entre dans le
+ * livrable, donc l'analyse des captures sans OCR est proposée avant l'export.
+ */
+internal enum class ShareFormat(
+    val key: String,
+    val label: String,
+    val aide: String,
+    val requiresFiles: Boolean = false,
+    val usesOcr: Boolean = false,
+) {
+    IMAGE("image", "Image", "Captures en JPEG ; texte OCR et notes dans le corps du message."),
+    PDF("pdf", "PDF", "Une page par capture : image, texte OCR et notes."),
+    TEXTE("texte", "Texte", "Texte seul : OCR et notes, aucune pièce jointe.", usesOcr = true),
+    HTML("html", "HTML", "Récapitulatif autonome : images, montants, TVA et notes.", usesOcr = true);
+
+    companion object {
+        fun fromKey(k: String?): ShareFormat = entries.firstOrNull { it.key == k } ?: PDF
+    }
+}
+
 private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
     // recadrages mémorisés, lus une seule fois pour tout le document
-    val crops = OcrSelectionStore.loadAllCrops(context)
+    // Recadrages effectifs (NDF 7b) : `#crop` manuel, sinon quad `#quad` de la détection —
+    // lecture unique du store.
+    val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
     // notes dynamiques des captures, lues une seule fois pour tout le document
     val notesCaptures = runCatching { CaptureNotes.loadAll(context) }.getOrDefault(emptyMap())
     val pageW = PdfKit.PAGE_W; val pageH = PdfKit.PAGE_H; val margin = PdfKit.MARGIN
@@ -357,8 +383,10 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
         finishPage()
     }
 
-    // Grille selon le layout choisi. Images bornées à qualityMaxDim px (loadRotatedBitmap),
-    // dessinées directement (alpha composité sur la page blanche, pas de round-trip JPEG).
+    // Grille selon le layout choisi. Images bornées à qualityMaxDim px (loadRotatedBitmap), sauf
+    // recadrage : décodage à la résolution native du dérivé (renderDecodeMaxDim), sinon la zone
+    // rognée sortirait sous-échantillonnée. Dessinées directement (alpha composité sur la page
+    // blanche, pas de round-trip JPEG).
     fun shortDate(f: File): String {
         val t = CapturesStore.exifTime(f) ?: f.lastModified()
         return java.text.SimpleDateFormat("dd/MM/yy", java.util.Locale.FRANCE).format(java.util.Date(t))
@@ -419,7 +447,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
                     val cellY = y
                     val ocrAll = cellOcr[j]
                     val cellImgH = imgH
-                    if (cellImgH > 0f) loadRotatedBitmap(context, f, qualityMaxDim)?.let { full ->
+                    if (cellImgH > 0f) loadRotatedBitmap(context, f, renderDecodeMaxDim(crops[f.name], 0, qualityMaxDim))?.let { full ->
                         val bmp = cropBitmap(full, crops[f.name])
                         val scale = minOf(cellW / bmp.width, cellImgH / bmp.height, 1f)
                         val w = bmp.width * scale; val h = bmp.height * scale
@@ -473,11 +501,68 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     doc.close()
     out
 }.getOrNull()
-private suspend fun shareCaptures(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280) {
+
+/**
+ * Récapitulatif HTML autonome (carte NDF 11) : aucune WebView, aucun fichier annexe — les images
+ * sont encodées en data URI base64. Le rendu est fait par [com.ric.scantoutv5.receipt.RecapHtml]
+ * (Kotlin pur, testé en JVM) ; ici on ne fait que rassembler les données déjà présentes :
+ * fiche NDF ([TicketsStore]), notes dynamiques ([CaptureNotes]), texte OCR et image rendue
+ * (rotation + recadrage effectif, comme le PDF).
+ */
+private fun buildShareHtml(
+    context: android.content.Context,
+    files: List<File>,
+    baseName: String,
+    sections: List<ShareSection>? = null,
+    qualityMaxDim: Int = 1280,
+): File? = runCatching {
+    val safe = sanitizeFileName(baseName)
+    val fiches = runCatching { TicketsStore.load(context) }.getOrDefault(emptyMap())
+    val notes = runCatching { CaptureNotes.loadAll(context) }.getOrDefault(emptyMap())
+    val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
+    val rotations = OcrSelectionStore.loadAllRotations(context)
+
+    fun imageDataUri(f: File): String? = runCatching {
+        val bmp = loadPdfBitmap(context, f, qualityMaxDim, crops[f.name]) ?: return@runCatching null
+        val bytes = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bytes)
+        bmp.recycle()
+        "data:image/jpeg;base64," + java.util.Base64.getEncoder().encodeToString(bytes.toByteArray())
+    }.getOrNull()
+
+    fun captureOf(f: File) = com.ric.scantoutv5.receipt.HtmlCapture(
+        nom = f.name,
+        imageDataUri = imageDataUri(f),
+        fiche = fiches[f.name],
+        notes = notes[f.name].orEmpty(),
+        ocr = ocrTextOf(context, f),
+    )
+
+    val htmlSections = (sections ?: listOf(ShareSection(null, null, files))).map { sec ->
+        com.ric.scantoutv5.receipt.HtmlSection(
+            titre = sec.title,
+            notes = sec.notes,
+            captures = sec.files.map { captureOf(it) },
+        )
+    }
+    val horodatage = java.text.SimpleDateFormat("dd/MM/yyyy à HH:mm", java.util.Locale.FRANCE)
+        .format(java.util.Date())
+    val html = com.ric.scantoutv5.receipt.RecapHtml.render(
+        titre = baseName.trim().ifBlank { "Récapitulatif" },
+        sections = htmlSections,
+        genereLe = "Généré le $horodatage",
+    )
+    val dir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
+    val out = java.io.File(dir, "$safe.html")
+    out.writeText(html, Charsets.UTF_8)
+    out
+}.getOrNull()
+
+private suspend fun shareCaptures(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
     val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files, sections) }
     val safe = sanitizeFileName(baseName)
-    if (asPdf) {
+    if (format == ShareFormat.PDF) {
         val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) }
         if (pdfFile != null) {
             val pdfUri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", pdfFile)
@@ -492,7 +577,26 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
             return
         }
     }
-    if (files.isEmpty()) {
+    if (format == ShareFormat.HTML) {
+        val htmlFile = withContext(Dispatchers.IO) { buildShareHtml(context, files, baseName, sections, qualityMaxDim) }
+        if (htmlFile != null) {
+            val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", htmlFile)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/html"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
+                if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
+                clipData = android.content.ClipData.newUri(context.contentResolver, "recap", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Partager le récap HTML"))
+            return
+        }
+        // HTML impossible (décodage/écriture) : repli texte plutôt qu'un partage vide.
+        AppToast.post("HTML indisponible — partage en texte")
+    }
+    // TEXTE explicite, repli HTML échoué, ou Image sans capture possible (groupe vide) : texte seul.
+    if (format == ShareFormat.TEXTE || format == ShareFormat.HTML || files.isEmpty()) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, plainText)
@@ -503,12 +607,15 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
     }
     val cacheDir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
     val uris = ArrayList(withContext(Dispatchers.IO) {
+        // Recadrage effectif (NDF 7b) + rotations, lus une seule fois pour tout le lot.
+        val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
+        val rotations = OcrSelectionStore.loadAllRotations(context)
         files.mapIndexed { i, f ->
             val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
-            val src = CapturesStore.displayFile(context, f)
             val dest = java.io.File(cacheDir, name)
-            val ok = runCatching { src.copyTo(dest, overwrite = true) }.isSuccess
-            FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", if (ok) dest else f)
+            // rotation + quad appliqués à une COPIE : le fichier source reste intact (réversible)
+            val rendu = renderCaptureJpeg(context, f, dest, crops[f.name], rotations[f.name] ?: 0)
+            FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", rendu ?: f)
         }
     })
     val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
@@ -593,7 +700,7 @@ private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDis
     )
 }
 
-private suspend fun saveToPhone(context: android.content.Context, files: List<File>, asPdf: Boolean, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): Boolean = withContext(Dispatchers.IO) {
+private suspend fun saveToPhone(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): Boolean = withContext(Dispatchers.IO) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return@withContext false
     val safe = sanitizeFileName(baseName)
     fun putFile(displayName: String, mime: String, source: File): Boolean = runCatching {
@@ -611,18 +718,45 @@ private suspend fun saveToPhone(context: android.content.Context, files: List<Fi
             true
         }
     }.getOrDefault(false)
-    if (asPdf) {
-        val pdf = buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) ?: return@withContext false
-        putFile("$safe.pdf", "application/pdf", pdf)
-    } else {
-        files.indices.all { i ->
-            val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
-            putFile(name, "image/jpeg", files[i])
+    when (format) {
+        ShareFormat.PDF -> {
+            val pdf = buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) ?: return@withContext false
+            putFile("$safe.pdf", "application/pdf", pdf)
+        }
+        ShareFormat.HTML -> {
+            val html = buildShareHtml(context, files, safe, sections, qualityMaxDim) ?: return@withContext false
+            putFile("$safe.html", "text/html", html)
+        }
+        ShareFormat.TEXTE -> {
+            // Même contenu que le partage texte : OCR + notes, une capture par bloc.
+            val texte = if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files, sections)
+            val tmp = java.io.File(context.cacheDir, "update").apply { mkdirs() }
+            val out = java.io.File(tmp, "$safe.txt")
+            out.writeText(texte, Charsets.UTF_8)
+            putFile("$safe.txt", "text/plain", out)
+        }
+        ShareFormat.IMAGE -> {
+            // Rendu image : recadrage effectif (NDF 7b) + rotation, comme le partage image. Sans
+            // rotation ni recadrage, le fichier d'origine est enregistré tel quel (rendu inchangé).
+            val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
+            val rotations = OcrSelectionStore.loadAllRotations(context)
+            val tmpDir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
+            files.indices.all { i ->
+                val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
+                val f = files[i]
+                val crop = crops[f.name]
+                val rot = rotations[f.name] ?: 0
+                val rendu = if (crop == null && rot % 360 == 0) null
+                            else renderCaptureJpeg(context, f, java.io.File(tmpDir, "save_${i}_$name"), crop, rot)
+                val ok = putFile(name, "image/jpeg", rendu ?: f)
+                rendu?.let { runCatching { it.delete() } }
+                ok
+            }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyList(), onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -636,7 +770,9 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
             + Suggestions.default(context, files = files, groupIds = groupIds))
             .distinctBy { it.text.uppercase() }
     }
-    var asPdf by remember { mutableStateOf<Boolean?>(null) }
+    // Format du partage (NDF 11) : menu déroulant, dernier choix mémorisé et pré-sélectionné.
+    var format by remember { mutableStateOf(ShareFormat.fromKey(Settings.shareFormat(context))) }
+    var formatOpen by remember { mutableStateOf(false) }
     var pdfLayoutKey by remember { mutableStateOf(Settings.pdfLayout(context)) }
     var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
     var name by remember(files) { mutableStateOf(groupNameSugs.firstOrNull() ?: allSuggestions.firstOrNull()?.text ?: "captures_ocr") }
@@ -645,30 +781,48 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     var analyzing by remember { mutableStateOf(false) }
     var analyzeProgress by remember { mutableStateOf(0 to 0) }
     val suggestions = allSuggestions
-    val step = asPdf
-    if (step == null) {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text(if (files.isEmpty()) "Partager ${groupIds.size} groupe(s)" else "Partager ${files.size} capture(s)") },
-            text = { Text("Format du partage — le texte OCR est toujours inclus dans le corps du mail.") },
-            confirmButton = {
-                TextButton(onClick = { asPdf = true }) { Text("PDF") }
-            },
-            dismissButton = {
-                TextButton(onClick = { asPdf = false }, enabled = files.isNotEmpty()) { Text("Images") }
-            }
-        )
-        return
-    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Nom du fichier") },
+        title = { Text(if (files.isEmpty()) "Partager ${groupIds.size} groupe(s)" else "Partager ${files.size} capture(s)") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                // Menu déroulant : le format mémorisé est déjà sélectionné (Settings.shareFormat).
+                ExposedDropdownMenuBox(expanded = formatOpen, onExpandedChange = { formatOpen = it }) {
+                    OutlinedTextField(
+                        value = format.label,
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = true,
+                        label = { Text("Format") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = formatOpen) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(),
+                    )
+                    ExposedDropdownMenu(expanded = formatOpen, onDismissRequest = { formatOpen = false }) {
+                        ShareFormat.entries.forEach { f ->
+                            val indisponible = f.requiresFiles && files.isEmpty()
+                            DropdownMenuItem(
+                                text = { Text(if (indisponible) "${f.label} (captures requises)" else f.label) },
+                                enabled = !indisponible,
+                                onClick = {
+                                    format = f
+                                    Settings.setShareFormat(context, f.key)
+                                    formatOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+                Text(
+                    format.aide,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Spacer(Modifier.height(8.dp))
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
                                     SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth(), rememberKey = "share")
-                if (step == true && missingOcr > 0) {
+                if (format.usesOcr && missingOcr > 0) {
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = analyzeMissing, onCheckedChange = { analyzeMissing = it }, enabled = !analyzing)
@@ -678,7 +832,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                         )
                     }
                 }
-                if (step == true) {
+                if (format == ShareFormat.PDF) {
                     Spacer(Modifier.height(8.dp))
                     Text("Disposition", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), maxItemsInEachRow = 4) {
@@ -697,6 +851,8 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                             )
                         }
                     }
+                }
+                if (format == ShareFormat.PDF || format == ShareFormat.HTML) {
                     Spacer(Modifier.height(4.dp))
                     Text("Qualité", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -710,20 +866,23 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
         confirmButton = {
             fun startExport(toPhone: Boolean) {
                 if (analyzing) return
+                val fmt = format
                 analyzing = true
-                if (step) AppToast.post("Génération du PDF…")
-                if (!toPhone && !(step == true && analyzeMissing && missingOcr > 0)) onDismiss()
+                if (fmt == ShareFormat.PDF) AppToast.post("Génération du PDF…")
+                if (fmt == ShareFormat.HTML) AppToast.post("Génération du HTML…")
+                val needOcr = fmt.usesOcr && analyzeMissing && missingOcr > 0
+                if (!toPhone && !needOcr) onDismiss()
                 appShareScope.launch {
-                    if (step == true && analyzeMissing && missingOcr > 0) {
+                    if (needOcr) {
                         analyzeMissingOcr(context, files) { done, total -> analyzeProgress = done to total }
                     }
                     if (toPhone) {
-                        val ok = saveToPhone(context, files, step, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
+                        val ok = saveToPhone(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
                         AppToast.post(if (ok) "Enregistré dans Téléchargements/Scantout" else "Échec de l'enregistrement")
                         if (ok) onDismiss() else analyzing = false
                     } else {
                         onDismiss()
-                        shareCaptures(context, files, step, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
+                        shareCaptures(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
                     }
                 }
             }
@@ -733,7 +892,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
             }
         },
         dismissButton = {
-            TextButton(onClick = { asPdf = null }) { Text("Retour") }
+            TextButton(onClick = onDismiss) { Text("Annuler") }
         }
     )
 }
@@ -791,6 +950,39 @@ internal fun loadPdfBitmap(context: android.content.Context, file: java.io.File,
     val rot = ((OcrSelectionStore.loadRotation(context, file.name)) % 360 + 360) % 360
     val rotated = if (rot == 0) b else rotateBitmapTop(b, rot.toFloat())
     return cropBitmap(rotated, crop)
+}
+
+/**
+ * Rendu JPEG **effectif** d'une capture pour le partage / l'enregistrement image (NDF 7b) :
+ * rotation mémorisée + recadrage effectif (`#crop` manuel sinon quad `#quad`).
+ *
+ * Non destructif : le JPEG source et le dérivé d'affichage ne sont jamais modifiés, on écrit une
+ * copie rendue dans [dest]. Sans rotation ni recadrage, le dérivé d'affichage est copié tel quel
+ * (rendu inchangé, aucune ré-encodage JPEG).
+ */
+private fun renderCaptureJpeg(
+    context: android.content.Context,
+    file: java.io.File,
+    dest: java.io.File,
+    crop: FloatArray?,
+    rotation: Int,
+    maxDim: Int = 2048,
+): java.io.File? {
+    val rot = ((rotation % 360) + 360) % 360
+    if (crop == null && rot == 0) {
+        val src = CapturesStore.displayFile(context, file)
+        return if (runCatching { src.copyTo(dest, overwrite = true) }.isSuccess) dest else null
+    }
+    // Recadrage/rotation ⇒ décodage à la résolution native du dérivé (sinon le recadrage hérite du
+    // sous-échantillonnage inSampleSize et perd la moitié de sa résolution).
+    val bmp = loadRotatedBitmap(context, file, renderDecodeMaxDim(crop, rot, maxDim), rot) ?: return null
+    val rendu = cropBitmap(bmp, crop)
+    val ok = runCatching {
+        java.io.FileOutputStream(dest).use { out -> rendu.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out) }
+    }.isSuccess
+    if (rendu !== bmp) rendu.recycle()
+    bmp.recycle()
+    return if (ok) dest else null
 }
 
 fun rotateBitmapTop(src: android.graphics.Bitmap, degrees: Float): android.graphics.Bitmap {
@@ -1588,8 +1780,10 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var ocrGen by remember { mutableStateOf(0) }
     // Rotations lues en une seule passe (évite de relire le JSON par item)
     val rotationMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllRotations(context) }
-    // Recadrages lus en une seule passe (clé = nom de fichier)
-    val cropMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllCrops(context) }
+    // Recadrages lus en une seule passe (clé = nom de fichier). Effectifs : `#crop` manuel sinon
+    // quad `#quad` mémorisé par la détection (NDF 7b) — les vignettes montrent le même cadrage
+    // que la fiche capture.
+    val cropMap = remember(captures, ocrGen) { OcrSelectionStore.loadAllEffectiveCrops(context) }
     // Badges NDF (détection POST-CAPTURE) : calculés **hors du thread principal** (lecture disque
     // + classifieur sur Dispatchers.Default), avec verdict mémorisé par capture. Mesuré avant ce
     // correctif sur le S22 : ~640–700 ms de blocage du main thread à chaque entrée dans
@@ -3082,11 +3276,20 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     var bitmap by remember(file.absolutePath, OcrSelectionStore.loadRotation(context, file.name), showOriginal) { mutableStateOf(loadRotatedBitmap(context, file, forceOriginal = showOriginal)) }
     // Recadrage mémorisé (proportions sur l'image APRÈS rotation) et mode d'édition
     var crop by remember(file.absolutePath) { mutableStateOf(OcrSelectionStore.loadCrop(context, file.name)) }
+    // Quad de recadrage mémorisé (NDF 7b) : rectangle de rendu quand aucun recadrage manuel.
+    // Jamais cuit dans le JPEG — supprimer #crop/#quad restitue la photo entière.
+    var quadBounds by remember(file.absolutePath) { mutableStateOf(QuadMapping.boundsOf(OcrSelectionStore.loadQuad(context, file.name))) }
+    // Recadrage EFFECTIF affiché : le manuel (#crop) fait foi, sinon le quad de la détection.
+    val effectiveCrop = crop ?: quadBounds
+    fun refreshCropState() {
+        crop = OcrSelectionStore.loadCrop(context, file.name)
+        quadBounds = QuadMapping.boundsOf(OcrSelectionStore.loadQuad(context, file.name))
+    }
     var cropMode by remember(file.absolutePath) { mutableStateOf(false) }
     var cropDraft by remember(file.absolutePath) { mutableStateOf(Rect(0.1f, 0.1f, 0.9f, 0.9f)) }
     var cropDragMode by remember { mutableStateOf(-1) }
     // Image affichée = bitmap tourné recadré (plein cadre pendant l'édition du recadrage)
-    val viewBitmap = remember(bitmap, crop, cropMode) { bitmap?.let { cropBitmap(it, if (cropMode) null else crop) } }
+    val viewBitmap = remember(bitmap, effectiveCrop, cropMode) { bitmap?.let { cropBitmap(it, if (cropMode) null else effectiveCrop) } }
     val viewImage = remember(viewBitmap) { viewBitmap?.asImageBitmap() }
 
 
@@ -3112,6 +3315,14 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
     var showFiche by remember { mutableStateOf(false) }
     var badgeNdf by remember(file.name) {
         mutableStateOf(NdfAuto.badge(context, file.name, OcrSelectionStore.textOf(context, file.name)))
+    }
+    // Rafraîchissement : la détection post-capture écrit la fiche en arrière-plan (NdfAuto.revision
+    // change). Sans cela, l'état NDF restait celui du premier affichage — l'icône fiche n'apparaissait
+    // pas sur une capture tout juste détectée, et un état périmé pouvait rester affiché.
+    LaunchedEffect(file.name, NdfAuto.revision) {
+        badgeNdf = withContext(kotlinx.coroutines.Dispatchers.Default) {
+            NdfAuto.badge(context.applicationContext, file.name)
+        }
     }
     val estNdf = badgeNdf != BadgeNdf.AUCUN
     // Note dynamique de la capture : MÊME donnée que la section « Notes dynamiques » de la fiche
@@ -3285,7 +3496,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                         // Le quad de recadrage (NDF 7a) tourne avec la photo, sinon il désignerait
                         // une autre zone après une rotation (il vit dans le repère du fichier).
                         OcrSelectionStore.rotateQuad(context, file.name, 180)
-                        crop = OcrSelectionStore.loadCrop(context, file.name)
+                        refreshCropState()
                     }
                 }
 
@@ -3407,27 +3618,16 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
         }
 
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        // Contrôle manuel NDF (post-capture) : forcer une fiche quand la détection n'a rien vu,
-        // ouvrir la fiche (en cours ou dispo), ou la supprimer — un refus ne laisse aucune fiche.
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                when (badgeNdf) {
-                    BadgeNdf.DISPO -> "Fiche NDF dispo"
-                    BadgeNdf.EN_COURS -> "Fiche NDF en cours (créée automatiquement)"
-                    BadgeNdf.AUCUN -> "Pas de fiche NDF"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = when (badgeNdf) {
-                    BadgeNdf.DISPO -> MaterialTheme.colorScheme.onSurface
-                    BadgeNdf.EN_COURS -> MaterialTheme.colorScheme.tertiary
-                    BadgeNdf.AUCUN -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.weight(1f)
-            )
-            if (badgeNdf == BadgeNdf.AUCUN) {
+        // Fiche NDF : plus aucune bulle de statut ici. La fiche est créée automatiquement après la
+        // capture (NdfAuto) et n'a qu'un point d'entrée : l'icône badge de la barre d'outils.
+        // Reste uniquement le recours manuel quand rien n'a été détecté (aucune fiche, donc aucune
+        // bulle « fiche créée » à retirer).
+        if (badgeNdf == BadgeNdf.AUCUN) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
+            ) {
                 TextButton(onClick = {
                     if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
                     scope.launch {
@@ -3435,16 +3635,6 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                         badgeNdf = NdfAuto.badge(context, file.name)
                     }
                 }) { Text("Forcer NDF") }
-            }
-            if (badgeNdf != BadgeNdf.AUCUN) {
-                TextButton(onClick = {
-                    if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
-                    showFiche = true
-                }) { Text("Ouvrir") }
-                TextButton(onClick = {
-                    NdfAuto.refuser(context, file.name)
-                    badgeNdf = NdfAuto.badge(context, file.name)
-                }) { Text("Supprimer la fiche") }
             }
         }
         val curBitmap = viewBitmap
@@ -3633,7 +3823,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                     val r = cropDraft.right.coerceIn(0f, 1f)
                     val b = cropDraft.bottom.coerceIn(0f, 1f)
                     OcrSelectionStore.saveCrop(context, file.name, floatArrayOf(l, t, r, b))
-                    crop = OcrSelectionStore.loadCrop(context, file.name)
+                    refreshCropState()
                     cropMode = false
                     zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
                     AppToast.post("Recadrage appliqué")
@@ -3643,9 +3833,12 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 }
                 OutlinedButton(
                     onClick = {
+                        // Réinitialiser = retirer le recadrage MANUEL ; le quad automatique de la
+                        // détection (NDF 7b) reste le cadrage de rendu (aucune donnée détruite,
+                        // #quad intact → réversible).
                         OcrSelectionStore.saveCrop(context, file.name, null)
                         crop = null
-                        cropDraft = Rect(0.1f, 0.1f, 0.9f, 0.9f)
+                        cropDraft = quadBounds?.let { Rect(it[0], it[1], it[2], it[3]) } ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) { Text("Réinitialiser", style = MaterialTheme.typography.labelMedium) }
@@ -3705,11 +3898,11 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 Icon(Icons.Default.QrCode, contentDescription = "Zone QR visible", tint = tint(showQrZone))
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = {
-                cropDraft = crop?.let { Rect(it[0], it[1], it[2], it[3]) } ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
+                cropDraft = effectiveCrop?.let { Rect(it[0], it[1], it[2], it[3]) } ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
                 zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
                 cropMode = true
             }) {
-                Icon(Icons.Default.Crop, contentDescription = "Rogner la capture", tint = tint(crop != null))
+                Icon(Icons.Default.Crop, contentDescription = "Rogner la capture", tint = tint(effectiveCrop != null))
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = {
                 val b = bitmap ?: return@IconButton
@@ -3718,7 +3911,7 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
                 // le recadrage mémorisé suit la rotation (même repère que l'affichage)
                 OcrSelectionStore.rotateCrop(context, file.name, 90)
                 OcrSelectionStore.rotateQuad(context, file.name, 90)
-                crop = OcrSelectionStore.loadCrop(context, file.name)
+                refreshCropState()
                 bitmap = rotateBitmapTop(b, 90f)
                 ppResults = emptyMap()
                 zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero

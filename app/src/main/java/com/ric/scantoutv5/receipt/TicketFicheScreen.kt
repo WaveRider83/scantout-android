@@ -125,10 +125,13 @@ fun TicketFicheScreen(
                     // champ de la fiche (`tickets.json`). Elles sont déplacées vers le store de
                     // la capture et retirées de la fiche — une seule source de vérité ensuite.
                     if (!notes.containsKey(name) && NotesCapture.aDuContenu(existing.champs)) {
-                        notes[name] = existing.champs
-                        OcrSelectionStore.saveNote(context, name, existing.champs)
+                        // N'efface la note de la fiche qu'une fois l'écriture côté capture
+                        // confirmée : sinon la note serait perdue des deux côtés.
+                        if (OcrSelectionStore.saveNote(context, name, existing.champs)) {
+                            notes[name] = existing.champs
+                        }
                     }
-                    if (existing.champs.isNotEmpty()) {
+                    if (existing.champs.isNotEmpty() && notes.containsKey(name)) {
                         migrees[name] = existing.copy(champs = emptyList())
                         out[name] = migrees[name]!!
                     } else {

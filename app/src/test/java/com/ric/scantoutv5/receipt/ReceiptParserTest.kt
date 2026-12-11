@@ -1,5 +1,6 @@
 package com.ric.scantoutv5.receipt
 
+import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -25,8 +26,9 @@ class ReceiptParserTest {
             File("qa/ndf-fixtures/$nom"),
         )
         val f = candidats.firstOrNull { it.exists() }
-            ?: throw AssertionError("fixture introuvable : $nom (cwd=${File(".").absolutePath})")
-        return f.readText()
+        // qa/ est hors git (tickets réels = données perso) : hors poste de Ric, ces tests sont ignorés.
+        assumeTrue("fixture qa/ndf-fixtures/$nom absente (hors dépôt, données perso) — test ignoré", f != null)
+        return f!!.readText()
     }
 
     // ------------------------------------------------------------ 3 tickets de référence
@@ -274,7 +276,7 @@ class ReceiptParserTest {
         val dir = dossiers.firstOrNull { it.isDirectory } ?: throw AssertionError("package receipt introuvable")
         // Les écrans Compose sont les seules pièces Android du package : elles ne sont pas du parsing.
         // Tout le reste (modèles, parseur, lieux, pré-remplissage OCR) doit rester du Kotlin pur.
-        val ecransAndroid = setOf("ReceiptScreen.kt", "TicketFicheScreen.kt")
+        val ecransAndroid = setOf("ReceiptScreen.kt", "TicketFicheScreen.kt", "RecapNdfScreen.kt", "FicheGroupeNdfScreen.kt")
         val sources = dir.listFiles { f -> f.name.endsWith(".kt") && f.name !in ecransAndroid }.orEmpty()
         assertTrue("aucune source trouvée dans $dir", sources.isNotEmpty())
         sources.forEach { f ->
