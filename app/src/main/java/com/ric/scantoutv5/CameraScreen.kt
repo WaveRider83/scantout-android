@@ -120,6 +120,8 @@ private const val FLAT_RELEASE_DEG = 3.5f
 /** Netteté (variance Laplacienne OCV) au-delà de laquelle on ne relance pas d'AF — à calibrer sur device si besoin. */
 private const val AF_SHARP_SKIP = 100f
 
+private val docExecutorSeq = java.util.concurrent.atomic.AtomicInteger(0)
+
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}, onOpenNdf: () -> Unit = {}) {
@@ -319,7 +321,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
         )
     }
-    val docExecutor = remember { Executors.newSingleThreadExecutor { r -> Thread(r, "doc-detect") } }
+    val docExecutor = remember {
+        val id = docExecutorSeq.incrementAndGet()
+        android.util.Log.i("DocDetect", "executor #$id créé (thread doc-detect)")
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "doc-detect").apply { isDaemon = true }
+        }
+    }
     val sessionRebind = remember { object { var bind: ((Boolean) -> Unit)? = null } }
     val cameraProviderHolder = remember { object { var provider: ProcessCameraProvider? = null } }
     val imageAnalysis = remember {
@@ -411,15 +419,33 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     LaunchedEffect(sensitivity) { docAnalyzer.sensitivity = sensitivity }
     DisposableEffect(Unit) {
         onDispose {
-            imageAnalysis.clearAnalyzer()
-            // Libération des Mats / du TextRecognizer sérialisée sur le thread d'analyse :
-            // clearAnalyzer() n'attend pas la fin de l'analyse en vol, donc close() doit s'exécuter
-            // APRÈS elle sur le même mono-thread (FIFO), sinon release() natif concurrent = UB/SIGSEGV.
-            docExecutor.execute {
-                docAnalyzer.close()
-                mlKitAnalyzer.close()
+            val id = docExecutorSeq.get()
+            android.util.Log.i("DocDetect", "onDispose → teardown doc-detect (executor courant #$id)")
+            // 1) Couper la livraison d'images AVANT de fermer les analyseurs.
+            docAnalyzer.enabled = false
+            mlKitAnalyzer.enabled = false
+            try { imageAnalysis.clearAnalyzer() } catch (t: Throwable) {
+                android.util.Log.w("DocDetect", "clearAnalyzer: ${t.message}")
             }
+            // 2) Libération sérialisée sur le thread d'analyse (FIFO après la dernière frame).
+            try {
+                docExecutor.execute {
+                    try { docAnalyzer.close() } catch (t: Throwable) { android.util.Log.w("DocDetect", "close OCV: ${t.message}") }
+                    try { mlKitAnalyzer.close() } catch (t: Throwable) { android.util.Log.w("DocDetect", "close MLKit: ${t.message}") }
+                }
+            } catch (t: Throwable) {
+                android.util.Log.w("DocDetect", "execute close: ${t.message}")
+            }
+            // 3) Arrêt graceful (la tâche close doit pouvoir tourner) ; forçage asynchrone 1 s plus tard.
             docExecutor.shutdown()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                if (!docExecutor.isTerminated) {
+                    android.util.Log.w("DocDetect", "executor #$id non terminé après 1 s → shutdownNow")
+                    docExecutor.shutdownNow()
+                } else {
+                    android.util.Log.i("DocDetect", "executor #$id terminé proprement")
+                }
+            }, 1000)
         }
     }
 
