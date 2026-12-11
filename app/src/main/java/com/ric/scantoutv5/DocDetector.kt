@@ -196,6 +196,8 @@ class DocAnalyzer(
     @Volatile private var pendingManualClear = false
     @Volatile private var pendingSetManualQuad: FloatArray? = null  // 8 coords vue + viewW, viewH
     private var manualReanchorTick = 0L
+    private var suggPrev: List<Pt>? = null
+    private var suggMiss = 0
     private val MANUAL_REANCHOR_EVERY = 20L
     private val MANUAL_REANCHOR_BLEND = 0.6f
     private val manualPts = ArrayList<Pt>(4)                     // repère capteur (brut)
@@ -524,6 +526,7 @@ class DocAnalyzer(
 
             val frame: DocFrame?
             if (quad != null) {
+                suggPrev = null; suggMiss = 0
                 val (upright, dims) = DocGeometry.rotateToUpright(quad, rotationDeg, srcW, srcH)
                 val tilt = DocGeometry.quadTiltDeg(upright)
                 // Netteté : inutile sur un quad approximé (pas d'haptique ni d'AF).
@@ -547,8 +550,19 @@ class DocAnalyzer(
                 post(frame)
             } else if (lockState == DocLockState.SEARCH) {
                 // Repli « région dominante » : rien de trouvé ⇒ on PROPOSE la plus grosse zone
-                // contrastée (pointillés, tap pour valider). Une trame sur deux suffit.
-                val sugg = if (frameCount % 2L == 0L) dominantRegionQuad(src) else null
+                // contrastée (pointillés, tap pour valider). Lissée dans le temps (lerp 0.35,
+                // rémanence ~8 trames) pour ne pas clignoter.
+                val cand = if (frameCount % 2L == 0L) dominantRegionQuad(src) else null
+                val prev = suggPrev
+                val sugg = when {
+                    cand != null && prev != null && suggCompatible(prev, cand, srcW, srcH) ->
+                        lerpQuad(prev, cand, 0.35f)
+                    cand != null -> cand
+                    prev != null && suggMiss < 8 -> prev
+                    else -> null
+                }
+                suggMiss = if (cand == null) suggMiss + 1 else 0
+                suggPrev = sugg
                 if (sugg != null) {
                     val (upright, dims) = DocGeometry.rotateToUpright(sugg, rotationDeg, srcW, srcH)
                     lastEmitted = DocFrame(
@@ -1345,6 +1359,24 @@ class DocAnalyzer(
         return emptyList()
     }
 
+    private fun suggCompatible(a: List<Pt>, b: List<Pt>, w: Int, h: Int): Boolean {
+        if (a.size != 4 || b.size != 4) return false
+        val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
+        var cxA = 0f; var cyA = 0f; var cxB = 0f; var cyB = 0f
+        for (p in a) { cxA += p.x; cyA += p.y }
+        for (p in b) { cxB += p.x; cyB += p.y }
+        cxA /= 4f; cyA /= 4f; cxB /= 4f; cyB /= 4f
+        val dc = kotlin.math.hypot((cxA - cxB).toDouble(), (cyA - cyB).toDouble()).toFloat()
+        if (dc > 0.22f * diag) return false
+        val aa = DocGeometry.polygonArea(a); val ba = DocGeometry.polygonArea(b)
+        if (ba <= 0f) return false
+        val r = aa / ba
+        return r > 0.5f && r < 2.0f
+    }
+
+    private fun lerpQuad(a: List<Pt>, b: List<Pt>, t: Float): List<Pt> =
+        a.zip(b).map { (p, q) -> Pt(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t) }
+
     /**
      * Repli « région dominante » : quand aucun quad n'est trouvé (document sans contour fermé —
      * papier sur clavier, faible contraste…), on cherche la plus grande zone contrastée de la
@@ -1355,6 +1387,7 @@ class DocAnalyzer(
         val sw = 320
         val sh = (src.rows().toFloat() * sw / src.cols()).toInt().coerceAtLeast(1)
         val small = Mat()
+        val closeKern = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0))
         try {
             Imgproc.resize(src, small, Size(sw.toDouble(), sh.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
             var bestRect: RotatedRect? = null
@@ -1367,6 +1400,8 @@ class DocAnalyzer(
                 try {
                     Imgproc.threshold(small, bw, 0.0, 255.0,
                         (if (invert) Imgproc.THRESH_BINARY_INV else Imgproc.THRESH_BINARY) or Imgproc.THRESH_OTSU)
+                    // Fusionne les bords brisés du papier avant l'extraction du contour (stabilité image à image).
+                    Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, closeKern)
                     Imgproc.findContours(bw, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
                     for (c in contours) {
                         val a = Imgproc.contourArea(c)
@@ -1401,6 +1436,7 @@ class DocAnalyzer(
             return null
         } finally {
             small.release()
+            closeKern.release()
         }
     }
 
