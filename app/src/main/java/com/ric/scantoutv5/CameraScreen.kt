@@ -186,7 +186,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var flashStep by remember { mutableStateOf(Settings.flashStep(context)) } // 0=off 1=on 2=auto 3=torche
     // Mode NDF post-capture : bouton DISTINCT du déclencheur et du cycle flash (jamais %4).
     // Persiste la dernière position UTILISATEUR (aucune détection n'écrit ce réglage).
-    var ndfMode by remember { mutableStateOf(Settings.ndfToggle(context)) }
+    // Moteur de détection mémorisé pour le toggle unique (tap = on/off, appui long = OCV<->ML Kit)
+    var detectLastEngine by remember { mutableStateOf(if (Settings.docDetectMode(context) != Settings.DOC_DETECT_OFF) Settings.docDetectMode(context) else Settings.DOC_DETECT_OPENCV) }
     var menuOpen by remember { mutableStateOf(false) }
     var activeGroupId by remember { mutableStateOf(GroupsStore.activeGroupId(context)) }
     var groups by remember { mutableStateOf(GroupsStore.list(context)) }
@@ -210,7 +211,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
     val subCounts = remember(groups) { groups.groupBy { it.parentId }.mapValues { it.value.size } }
     var barcodesOn by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
-    var autoAnalyze by remember { mutableStateOf(Settings.autoAnalyze(context)) }
     var autoCrop by remember { mutableStateOf(Settings.autoCrop(context)) }
     var autoCompress by remember { mutableStateOf(Settings.autoCompress(context)) }
     var compressProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -379,14 +379,21 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         Settings.DOC_DETECT_MLKIT -> "ML Kit"
         else -> "OFF"
     }
-    fun cycleDocMode() {
-        val next = when (docMode) {
-            Settings.DOC_DETECT_OFF -> Settings.DOC_DETECT_OPENCV
-            Settings.DOC_DETECT_OPENCV -> Settings.DOC_DETECT_MLKIT
-            else -> Settings.DOC_DETECT_OFF
-        }
+    /** Toggle unique « Détection auto » : tap = OFF <-> dernier moteur ; appui long = OCV <-> ML Kit (si ON). */
+    fun toggleDetection() {
+        val next = if (docMode == Settings.DOC_DETECT_OFF) detectLastEngine else Settings.DOC_DETECT_OFF
+        if (next != Settings.DOC_DETECT_OFF) detectLastEngine = next
         docMode = next
         Settings.setDocDetectMode(context, next)
+        AppToast.post(if (next == Settings.DOC_DETECT_OFF) "Détection : OFF" else "Détection auto : ${if (next == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"}")
+    }
+    fun switchEngine() {
+        if (docMode == Settings.DOC_DETECT_OFF) return
+        val next = if (docMode == Settings.DOC_DETECT_OPENCV) Settings.DOC_DETECT_MLKIT else Settings.DOC_DETECT_OPENCV
+        detectLastEngine = next
+        docMode = next
+        Settings.setDocDetectMode(context, next)
+        AppToast.post("Moteur : ${if (next == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"}")
     }
     val docNeedsFrames = docMode != Settings.DOC_DETECT_OFF
     // Un seul analyseur attaché au flux, jamais les deux (bascule 0 → 1 → 2 → 0).
@@ -568,12 +575,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // Politique lue depuis le toggle UTILISATEUR (off/on/auto) figé dans les préférences à la
         // dernière action de l'utilisateur — jamais déduite de l'image. La rafale et le 2e déclencheur
         // repassent tous par ici : une capture = une politique, quel que soit le chemin de prise de vue.
-        val politiqueNdf = NdfToggle.politique(Settings.ndfToggle(context))
+        // Interrupteur unique « Détection auto » (docDetectMode != OFF) : gouverne TOUTE
+        // l'analyse à la capture (OCR + NDF + type via batch). OFF = silence complet à la capture.
+        val detectionOn = Settings.docDetectMode(context) != Settings.DOC_DETECT_OFF
         // Détection lancée sur le scope APPLICATIF (thread unique basse priorité), pas sur le
         // rememberCoroutineScope de l'écran : quitter la caméra n'annule plus l'OCR en cours
         // (mesuré S22 : LeftCompositionCancellationException après 3,4–4,7 s → détection perdue,
         // badge jamais affiché), et un seul OCR NDF tourne à la fois en priorité basse.
-        if (politiqueNdf != PolitiqueNdf.AUCUNE) {
+        if (detectionOn) {
             val appCtx = context.applicationContext
             NdfAuto.detectionScope.launch {
             // Pause/reprise : la détection attend la fin de la priorité utilisateur (capture en
@@ -582,32 +591,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val t0 = System.currentTimeMillis()
             BackgroundWork.begin("ndf")
             try {
-                if (Settings.autoAnalyze(appCtx)) {
-                    kotlinx.coroutines.withContext(Dispatchers.Default) {
-                        runCatching {
-                            val bmp = loadRotatedBitmap(appCtx, out, 1600) ?: return@runCatching
-                            val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(appCtx) || Settings.snBarcodePair(appCtx))
-                            val text = zones.joinToString("\n") { it.text }.trim()
-                            if (text.isNotBlank()) {
-                                OcrSelectionStore.save(appCtx, out.name, zones.map { it.text })
-                                OcrSelectionStore.saveText(appCtx, out.name, text)
-                            }
-                        }
-                    }
-                    when (politiqueNdf) {
-                        PolitiqueNdf.CLASSIFIEUR -> NdfAuto.detecter(appCtx, out)
-                        PolitiqueNdf.FORCEE -> NdfAuto.forcer(appCtx, out)
-                        PolitiqueNdf.AUCUNE -> {}
-                    }
-                } else {
-                    when (politiqueNdf) {
-                        // OCR forcé + détection (classifieur) + fiche proposée
-                        PolitiqueNdf.CLASSIFIEUR -> NdfAuto.analyserCapture(appCtx, out)
-                        // NDF ON : OCR forcé + fiche proposée pour CHAQUE capture (pas de gate)
-                        PolitiqueNdf.FORCEE -> NdfAuto.forcer(appCtx, out)
-                        PolitiqueNdf.AUCUNE -> {}
-                    }
-                }
+                // Toggle unique ON : OCR + classification (fiche proposée si ticket).
+                NdfAuto.analyserCapture(appCtx, out)
             } catch (e: Exception) {
                 android.util.Log.w("ScantoutCam", "détection NDF échouée pour ${out.name}", e)
             } finally {
@@ -1617,7 +1602,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // (OCV = contour papier OpenCV, ML Kit = union des boîtes de texte).
         // L'icône ticket NDF est accrochée à ce même état : elle n'existe que si le mode NDF est
         // actif et suit le cadre OCV (verte quand le cadre est VERROUILLÉ et non approximé).
-        if (docMode != Settings.DOC_DETECT_OFF || ndfMode != NdfToggle.OFF) {
+        if (docMode != Settings.DOC_DETECT_OFF) {
             val docTag = if (docMode == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"
             val docFrameNow = docFrameState.value
             val docLocked = docFrameNow?.lockState == DocLockState.LOCKED
@@ -1658,16 +1643,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         Spacer(Modifier.size(4.dp))
                     }
                     Text(text = docLabel, color = docFg, style = MaterialTheme.typography.labelSmall)
-                }
-                if (ndfMode != NdfToggle.OFF) {
-                    if (docMode != Settings.DOC_DETECT_OFF) Spacer(Modifier.size(6.dp))
-                    Icon(
-                        Icons.Default.RequestQuote,
-                        contentDescription = NdfToggle.libelle(ndfMode) +
-                            if (docCible) " — cadre OCV verrouillé" else " — en attente du cadre OCV",
-                        modifier = Modifier.size(12.dp),
-                        tint = if (docCible) Color(0xFF00E676) else Color(0x99FFFFFF)
-                    )
                 }
                 // P5.2 : « DROIT » (vert) seulement quand l'angle est tenu sous 1° pendant 200 ms ;
                 // sinon l'écart réel en degrés, neutre — jamais un vert de complaisance.
@@ -1826,10 +1801,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     // Icônes d'options empilées dans la MÊME colonne (48 dp) : le panneau était
                     // large de 3 icônes (144 dp mesurés sur S25, 405 px) et masquait une partie du
                     // viseur. Les cibles de tap restent des IconButton de 48 dp.
-            IconButton(modifier = Modifier.size(48.dp), onClick = { cycleDocMode() }) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .combinedClickable(onClick = { toggleDetection() }, onLongClick = { switchEngine() }),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
                     Icons.Default.DocumentScanner,
-                    contentDescription = "Détection doc : ${docModeName(docMode)} (tap : OFF → OpenCV → ML Kit)",
+                    contentDescription = "Détection : ${if (docMode != Settings.DOC_DETECT_OFF) "auto (${docModeName(docMode)}) — tap : OFF, appui long : moteur" else "OFF — tap : activer"}",
                     tint = if (docMode != Settings.DOC_DETECT_OFF) Color(0xFF00E5FF) else Color(0x55FFFFFF)
                 )
             }
@@ -1856,37 +1836,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 contentDescription = "Flash",
                 tint = Color(0xFFFFEB3B)
             )
-            }
-            // Toggle NDF 3 états : bouton DISTINCT — hors du cycle flash %4, jamais modificateur du
-            // déclencheur. Tap : OFF → ON → auto ; en état auto, le tap ramène à ON (accès direct au
-            // mode forcé). Appui long : OFF depuis n'importe quel état — sans cette échappatoire, le
-            // cycle littéral (OFF → ON → auto → ON) rendrait OFF définitivement inatteignable.
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .combinedClickable(
-                        onClick = {
-                            ndfMode = NdfToggle.suivant(ndfMode)
-                            Settings.setNdfToggle(context, ndfMode) // dernière position UTILISATEUR
-                            AppToast.post(NdfToggle.libelle(ndfMode))
-                        },
-                        onLongClick = {
-                            ndfMode = NdfToggle.appuiLong()
-                            Settings.setNdfToggle(context, ndfMode)
-                            AppToast.post(NdfToggle.libelle(ndfMode))
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.RequestQuote,
-                    contentDescription = NdfToggle.description(ndfMode),
-                    tint = when (ndfMode) {
-                        NdfToggle.OFF -> Color(0x55FFFFFF)
-                        NdfToggle.ON -> Color(0xFF00E676)
-                        else -> Color(0xFF00E5FF)
-                    }
-                )
             }
                     if (focusMode == "spot") {
                         val manualLock = manualFocusAt.longValue > 0L
@@ -2074,14 +2023,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null) },
-                        text = { Text(if (autoAnalyze) "Analyse auto à la capture : ON" else "Analyse auto à la capture : OFF") },
-                        onClick = {
-                            autoAnalyze = !autoAnalyze
-                            Settings.setAutoAnalyze(context, autoAnalyze)
-                        }
-                    )
-                    DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.PhotoSizeSelectSmall, contentDescription = null) },
                         text = {
                             Column {
@@ -2172,8 +2113,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                        text = { Text("Détection doc : ${docModeName(docMode)}") },
-                        onClick = { cycleDocMode() }
+                        text = { Text(if (docMode == Settings.DOC_DETECT_OFF) "Détection : OFF" else "Détection auto : ${docModeName(docMode)} (tap = OFF)") },
+                        onClick = { toggleDetection() }
                     )
                     if (docMode == Settings.DOC_DETECT_OPENCV) {
                         DropdownMenuItem(
