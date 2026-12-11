@@ -37,7 +37,12 @@ data class DocFrame(
     val lockState: DocLockState = DocLockState.SEARCH,
     /** Âge du verrou en ms (0 hors VERROUILLÉ). */
     val lockAgeMs: Long = 0L,
-    /** Quad APPROXIMÉ (contour ouvert) : affichage seul, jamais de verrou, d'haptique ni de capture. */
+    /**
+     * Quad APPROXIMÉ (contour ouvert) : aucune haptique dédiée ni capture ni AF automatique
+     * (`QuadMapping.fiable` l'exclut). Depuis le mode unique relâché il PEUT faire avancer la
+     * machine de verrou, à condition d'être cohérent d'une frame à l'autre (voir
+     * `approxLockable` / `isApproxStable` dans l'analyseur).
+     */
     val approx: Boolean = false,
     /** true si ce quad est issu d'un ancrage manuel (double tap), pas de la détection auto. */
     val manual: Boolean = false,
@@ -196,9 +201,15 @@ class DocAnalyzer(
     @Volatile private var uprightH = 0
     /** Rotation (degrés) appliquée pour passer de l'image brute à l'image redressée. */
     @Volatile private var uprightRot = 0
-    /** Candidat retenu par l'accroche magnétique à la frame courante (brut + écran). */
+    /** Candidat retenu par l'accroche magnétique à la frame courante. */
     private var magnetCand: QuadCand? = null
     private var magnetCandUpright: List<Pt>? = null
+    /**
+     * Continuité inter-frames du candidat magnétique : un candidat n'est adopté comme cible
+     * qu'après [MagneticSnap.STABLE_FRAMES] frames cohérentes et dans le rayon du quad suivi.
+     * Remis à zéro hors RECHERCHE et hors zone.
+     */
+    private val magnetGate = MagnetCandGate()
     private var magnetInZone = false
     private var magnetArmedAt = 0L
     private var magnetLockSent = false
@@ -390,8 +401,8 @@ class DocAnalyzer(
     fun uprightRotDeg(): Int = uprightRot
 
     /** Publication d'un signal d'accroche (transitions uniquement) sur le thread principal. */
-    private fun emitMagnet(cx: Float, cy: Float, zoneEntry: Boolean, locked: Boolean) {
-        val info = MagnetInfo(cx, cy, zoneEntry, locked)
+    private fun emitMagnet(cx: Float, cy: Float, zoneEntry: Boolean, locked: Boolean, tick: Boolean = false) {
+        val info = MagnetInfo(cx, cy, zoneEntry, locked, tick)
         main.post { if (!closed) onMagnet(info) }
     }
 
@@ -633,23 +644,32 @@ class DocAnalyzer(
             // Accroche magnétique (RECHERCHE uniquement) : les candidats DÉJÀ calculés par le
             // balayage sont comparés à la position du cadre flottant publiée par l'overlay. Aucun
             // Canny, aucun seuil, aucun contour supplémentaire — juste une distance point/polygone.
-            // Le candidat retenu devient la cible PRÉFÉRÉE de [stabilize], donc le verrou suit le
-            // circuit habituel (CADÉ puis VERROUILLÉ, 2-3 frames cohérentes) : « verrouillage
-            // direct » = sans tap, pas = sans critère.
+            //
+            // DEUX rôles distincts (revue N3 — les deux variables SERVENT, ne pas en supprimer une) :
+            //  - [magnetCandUpright] : repère ÉCRAN, alimente le signal visuel/haptique d'entrée de
+            //    zone (aucun effet sur le verrou) ;
+            //  - [magnetCand] : repère CAPTEUR, devient la cible PRÉFÉRÉE de [stabilize] — mais
+            //    SEULEMENT s'il satisfait la continuité inter-frames du circuit normal
+            //    ([MagnetCandGate] : même candidat 2 frames de suite, ≤ 3 % diag, dans le rayon
+            //    d'acceptation du quad suivi). Hors continuité : NO-OP, la sélection normale reprend
+            //    la main (pas de verrouillage 1-frame — revue B2).
             // ---------------------------------------------------------------------------------
             magnetCand = null
             magnetCandUpright = null
             if (lockState == DocLockState.SEARCH && candidates.isNotEmpty() && !floatCenterX.isNaN()) {
                 val centerUp = Pt(floatCenterX, floatCenterY)
-                var bestD = Float.MAX_VALUE
-                for ((c, up) in lastCandsUpright) {
-                    val d = MagneticSnap.distanceToQuad(centerUp, up)
-                    if (d < bestD) { bestD = d; magnetCand = c; magnetCandUpright = up }
+                // Sélection : MagneticSnap.pick, seul lieu de choix du candidat (revue N1).
+                val picked = MagneticSnap.pick(centerUp, lastCandsUpright.map { it.first }, diag)
+                val pickedUp = if (picked == null) null
+                else lastCandsUpright.firstOrNull { it.first === picked }?.second
+                if (picked == null || pickedUp == null) {
+                    magnetGate.reset()
+                } else {
+                    magnetCandUpright = pickedUp
+                    magnetCand = if (magnetGate.offer(picked.pts, rotationDeg, now, diag, lastQuad)) picked else null
                 }
-                if (bestD > diag * MagneticSnap.SNAP_DIST_RATIO) {
-                    magnetCand = null
-                    magnetCandUpright = null
-                }
+            } else {
+                magnetGate.reset()
             }
             // Trait ancré : la recherche se resserre sur une bande autour du trait, élargie
             // progressivement (paliers BAND_RATIOS) jusqu'à couvrir toute l'image si rien n'y est
@@ -697,7 +717,10 @@ class DocAnalyzer(
             if (tracked != null) { lastQuad = tracked; lastQuadAt = now }
             if (snapped != null) { lastQuad = snapped; lastQuadAt = now }
             // Quad approximé : uniquement quand aucun quad fermé n'est trouvé ET qu'aucune cible
-            // n'est suivie. Affichage seul (heuristique de visée) : ni verrou, ni haptique, ni capture.
+            // n'est suivie. Il peut faire avancer la machine de verrou (mode unique relâché) mais
+            // SEULEMENT s'il est géométriquement cohérent d'une frame à l'autre (voir
+            // [isApproxStable] + `approxLockable` ci-dessous) ; ni haptique dédiée, ni capture, ni
+            // AF automatique (garde `QuadMapping.fiable`, drapeau `approx` conservé).
             // Trait ancré + axe fiable : l'approximé est lui aussi redressé/posé sur le trait (le
             // cadre « s'accroche » visuellement même quand aucun quad fermé n'existe).
             val approxRaw = approxQuad
@@ -735,10 +758,14 @@ class DocAnalyzer(
                 hitUp != null && !magnetInZone -> {
                     magnetInZone = true
                     magnetLockSent = false
-                    if (now - magnetArmedAt >= MAGNET_REARM_MS) {
-                        val c = centroid(hitUp)
-                        emitMagnet(c.x, c.y, zoneEntry = true, locked = false)
-                    }
+                    // Snap visuel : à CHAQUE entrée de zone. Seul le tick doux est soumis au
+                    // ré-armement (≥ 1 s hors zone) : l'anti-spam haptique ne doit pas retenir le
+                    // snap (revue N4 — le couplage était accidentel).
+                    val c = centroid(hitUp)
+                    emitMagnet(
+                        c.x, c.y, zoneEntry = true, locked = false,
+                        tick = now - magnetArmedAt >= MAGNET_REARM_MS
+                    )
                 }
                 hitUp == null && magnetInZone && lockState != DocLockState.LOCKED -> {
                     magnetInZone = false
@@ -747,9 +774,10 @@ class DocAnalyzer(
             }
 
             // Guides magnétiques : affichés UNIQUEMENT quand aucun quad réel n'occupe l'écran —
-            // en recherche (y compris devant la « zone suggérée », qui n'est pas un quad détecté),
-            // effacés dès qu'un quad fermé ou approximé apparaît, et hors RECHERCHE. Aucun effet
-            // sur le verrou ni sur le scoring : canal séparé de [DocFrame].
+            // en RECHERCHE tant qu'aucun quad fermé/approximé n'est détecté (l'ancienne « zone
+            // suggérée » n'existe plus depuis cdeb503), effacés dès qu'un quad fermé ou approximé
+            // apparaît, et hors RECHERCHE. Aucun effet sur le verrou ni sur le scoring : canal
+            // séparé de [DocFrame].
             val showGuides = lockState == DocLockState.SEARCH && closedQuad == null && !useApprox
             if (showGuides && guideComputed) {
                 val swap = rotationDeg == 90 || rotationDeg == 270
@@ -1052,9 +1080,11 @@ class DocAnalyzer(
     ): QuadCand? {
         if (cands.isEmpty()) return null
         val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
-        // Accroche magnétique : en RECHERCHE, le candidat sous le cadre flottant est adopté tel
-        // quel (pas de distance au précédent : on n'a précisément pas encore de cible). Le reste du
-        // circuit (CADÉ → VERROUILLÉ) s'applique ensuite sans modification.
+        // Accroche magnétique : en RECHERCHE, le candidat sous le cadre flottant est adopté comme
+        // cible SANS distance au précédent — mais l'appelant ne le passe ici qu'après le gate de
+        // continuité ([MagnetCandGate] : même candidat 2 frames de suite à ≤ 3 % de diagonale et
+        // dans le rayon d'acceptation du quad suivi). Le reste du circuit (CADÉ → VERROUILLÉ)
+        // s'applique ensuite sans modification : aucun chemin parallèle au circuit LOCKED.
         if (preferred != null && lockState == DocLockState.SEARCH) {
             lastQuad = preferred.pts
             lastQuadRot = rot

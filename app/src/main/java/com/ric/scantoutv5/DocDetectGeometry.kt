@@ -110,6 +110,21 @@ object DocGeometry {
         return pts.map { Pt(it.x * scale + dx, it.y * scale + dy) }
     }
 
+    /**
+     * Variante SCALAIRE de [mapToView] pour les appels PAR FRAME de la boucle de rendu : un point,
+     * résultat écrit dans [out] — ni liste ni [Pt] alloués (revue N5).
+     * @return false si la géométrie est inutilisable (rien n'est écrit).
+     */
+    fun mapPointToView(
+        x: Float, y: Float, srcW: Int, srcH: Int, viewW: Float, viewH: Float, out: FloatArray
+    ): Boolean {
+        if (srcW <= 0 || srcH <= 0 || viewW <= 0f || viewH <= 0f || out.size < 2) return false
+        val scale = maxOf(viewW / srcW, viewH / srcH)
+        out[0] = x * scale + (viewW - srcW * scale) / 2f
+        out[1] = y * scale + (viewH - srcH * scale) / 2f
+        return true
+    }
+
     /** Inverse de [mapToView] : point de la vue → point de l'image redressée (null si taille invalide). */
     fun unmapFromView(p: Pt, srcW: Int, srcH: Int, viewW: Float, viewH: Float): Pt? {
         if (srcW <= 0 || srcH <= 0 || viewW <= 0f || viewH <= 0f) return null

@@ -1,6 +1,7 @@
 package com.ric.scantoutv5
 
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.pow
 
@@ -63,6 +64,14 @@ internal object FloatingFramePolicy {
 
     /** Distance d'accroche d'un filet, en fraction de la diagonale de la vue (8 %). */
     const val ATTRACT_DIST_RATIO = 0.08f
+
+    /**
+     * Écart résiduel au filet en dessous duquel le cadre est déclaré RÉELLEMENT calé (2,5 % de la
+     * diagonale de la vue). Sert au retour visuel (chevrons verts) : l'attraction commence à 8 %,
+     * mais on n'affiche « calé » que lorsque le cadre est effectivement dessus — sinon le libellé
+     * ment (revue N6).
+     */
+    const val ALIGNED_DIST_RATIO = 0.025f
 
     /** Pas d'intégration interne du ressort (s) : Euler explicite stable même en 120 Hz. */
     const val SUBSTEP_S = 0.004f
@@ -257,12 +266,20 @@ internal class FloatingFrame(
  * Signal d'accroche magnétique publié par [DocAnalyzer] vers l'overlay (thread principal).
  * Coordonnées en **px image redressée** (même repère que `DocFrame.quad`).
  *
- * - [zoneEntry] : vrai sur la frame d'ENTRÉE dans la zone magnétique (tick doux ; ré-armé après
- *   ≥ 1 s hors zone) ;
+ * - [zoneEntry] : vrai sur la frame d'ENTRÉE dans la zone magnétique : le cadre flottant se cale
+ *   visuellement sur le candidat (ressort court). Signal PUR VISUEL, indépendant de l'haptique.
+ * - [tick] : vrai quand le tick doux d'entrée de zone doit être joué. Ré-armé après ≥ 1 s hors
+ *   zone : l'anti-spam haptique est SON propre cycle (revue N4 — il ne retenait aussi le snap).
  * - [locked] : vrai quand le verrou est effectivement passé à LOCKED sur un candidat accroché
  *   (tick fort). Purement un signal haptique/visuel : le verrou lui-même suit le circuit habituel.
  */
-data class MagnetInfo(val cx: Float, val cy: Float, val zoneEntry: Boolean, val locked: Boolean)
+data class MagnetInfo(
+    val cx: Float,
+    val cy: Float,
+    val zoneEntry: Boolean,
+    val locked: Boolean,
+    val tick: Boolean = false
+)
 
 /**
  * Accroche magnétique : test des candidats du balayage contre la position du cadre flottant.
@@ -275,6 +292,33 @@ internal object MagneticSnap {
 
     /** Rayon de la zone magnétique, en fraction de la diagonale de l'image (10 %). */
     const val SNAP_DIST_RATIO = 0.10f
+
+    /**
+     * Cohérence de position exigée entre deux frames CONSÉCUTIVES du même candidat magnétique pour
+     * qu'il puisse devenir une cible : 3 % de la diagonale (même critère que `isApproxStable` pour
+     * un contour ouvert). Sans elle, un balayage sur des rectangles adjacents (touches de clavier,
+     * cases de tableau — candidats depuis le mode relâché) changeait de cible à chaque frame et le
+     * verrou tombait en 1 frame + 80 ms de CADÉ : c'était le contournement du circuit LOCKED
+     * relevé en revue (B2).
+     */
+    const val STABLE_RATIO = 0.03f
+
+    /**
+     * Rayon d'acceptation relatif au quad DÉJÀ SUIVI (même rayon que le circuit normal, 0,35 ×
+     * diagonale) : le candidat magnétique ne peut pas « sauter » ailleurs que là où l'acquisition
+     * en cours se trouve déjà.
+     */
+    const val REF_RADIUS_RATIO = 0.35f
+
+    /** Péremption du candidat mémorisé (ms) : au-delà, la continuité repart de zéro. */
+    const val STABLE_MAX_AGE_MS = 400L
+
+    /**
+     * Nombre de frames consécutives cohérentes exigées avant adoption. La machine de verrou passe
+     * CADÉ à la 1re frame valide (`LOCK_FRAMES = 1`) : exiger 2 frames ICI est donc la seule chose
+     * qui empêche un verrouillage 1-frame par l'aimant.
+     */
+    const val STABLE_FRAMES = 2
 
     /** Distance d'un point au bord d'un polygone (0 si le point est à l'intérieur). */
     fun distanceToQuad(p: Pt, quad: List<Pt>): Float {
@@ -293,6 +337,9 @@ internal object MagneticSnap {
     /**
      * Candidat le plus proche du cadre flottant s'il entre dans la zone magnétique, sinon null.
      * [cands] doit être exprimé dans le MÊME repère que [center] (px image redressée).
+     *
+     * C'est le SEUL lieu de sélection du candidat magnétique : l'analyseur l'appelle (revue N1 —
+     * la sélection n'est plus réimplémentée à côté, donc les tests JVM couvrent le code embarqué).
      */
     fun pick(
         center: Pt,
@@ -314,3 +361,143 @@ internal object MagneticSnap {
         return best
     }
 }
+
+/**
+ * Continuité inter-frames du candidat magnétique : reproduit, pour l'accroche, la même exigence
+ * que le circuit LOCKED normal — le candidat doit être le MÊME que celui de la frame précédente
+ * (≤ [MagneticSnap.STABLE_RATIO] de diagonale, même rotation, vu il y a moins de
+ * [MagneticSnap.STABLE_MAX_AGE_MS]) pendant [MagneticSnap.STABLE_FRAMES] frames consécutives, et
+ * rester dans le rayon d'acceptation du quad déjà suivi ([ref], [MagneticSnap.REF_RADIUS_RATIO]).
+ *
+ * Hors continuité, l'appelant NE FAIT RIEN de spécial : le candidat magnétique n'entre pas dans
+ * [DocAnalyzer.stabilize] et la sélection normale reprend la main (NO-OP, pas de verrou 1-frame).
+ */
+internal class MagnetCandGate(
+    private val stableRatio: Float = MagneticSnap.STABLE_RATIO,
+    private val refRadiusRatio: Float = MagneticSnap.REF_RADIUS_RATIO,
+    private val maxAgeMs: Long = MagneticSnap.STABLE_MAX_AGE_MS,
+    private val requiredFrames: Int = MagneticSnap.STABLE_FRAMES
+) {
+    private var prev: List<Pt>? = null
+    private var prevRot = 0
+    private var seenAt = 0L
+    private var streak = 0
+
+    /** Frames consécutives cohérentes observées (exposé pour les tests / logs). */
+    val consecutive: Int get() = streak
+
+    /**
+     * Enregistre une observation du candidat et dit s'il peut être ADOPTÉ comme cible.
+     *
+     * @param cand sommets du candidat, dans le repère CAPTEUR (celui de [ref]).
+     * @param ref quad déjà suivi (`lastQuad`), null en acquisition initiale.
+     */
+    fun offer(cand: List<Pt>, rot: Int, nowMs: Long, diag: Float, ref: List<Pt>?): Boolean {
+        val p = prev
+        val contiguous = p != null && rot == prevRot && nowMs - seenAt <= maxAgeMs &&
+            diag > 0f && meanVertexDist(p, cand) <= diag * stableRatio
+        streak = if (contiguous) streak + 1 else 1
+        prev = cand
+        prevRot = rot
+        seenAt = nowMs
+        if (streak < requiredFrames) return false
+        // Même rayon d'acceptation que le circuit normal : pas de saut de cible par l'aimant.
+        if (ref == null || diag <= 0f) return true
+        return meanVertexDist(ref, cand) <= diag * refRadiusRatio
+    }
+
+    /** Remise à zéro (hors RECHERCHE, hors zone, changement de mode). */
+    fun reset() {
+        prev = null
+        prevRot = 0
+        seenAt = 0L
+        streak = 0
+    }
+}
+
+/**
+ * Distance moyenne des sommets après alignement cyclique (les candidats n'ont pas d'ordre de
+ * départ stable) — même mesure que `meanVertexDist` côté analyseur, réimplémentée ici pour rester
+ * dans une unité pure testable en JVM.
+ */
+internal fun meanVertexDist(a: List<Pt>, b: List<Pt>): Float {
+    if (a.isEmpty() || a.size != b.size) return Float.MAX_VALUE
+    val n = a.size
+    var best = Float.MAX_VALUE
+    for (shift in 0 until n) {
+        var sum = 0f
+        for (i in 0 until n) {
+            val p = a[i]
+            val q = b[(i + shift) % n]
+            sum += hypot(p.x - q.x, p.y - q.y)
+        }
+        val d = sum / n
+        if (d < best) best = d
+    }
+    return best
+}
+
+/**
+ * Avenant 3 — reset d'orientation du cadre flottant : quand l'appareil change d'axe dominant
+ * (portrait ↔ paysage), le réticule revient au centre. Aucune interaction avec le gyroscope, la
+ * rotation d'image (`rotationDegrees`), le mapping FILL_CENTER ni la calibration : c'est un simple
+ * recentrage, le même chemin que le double tap.
+ */
+internal object OrientationResetPolicy {
+
+    /** Écart angulaire (degrés) au-delà duquel l'axe dominant a changé : la quantification à 90°. */
+    const val AXIS_CHANGE_DEG = 45f
+
+    /** Deux resets ne peuvent pas être plus proches que ça (secousse autour de la limite). */
+    const val MIN_INTERVAL_MS = 600L
+
+    /** Gravité projetée minimale (m/s²) pour que l'axe soit lisible : téléphone à plat ⇒ inconnu. */
+    const val MIN_PLANE_G = 2f
+
+    /**
+     * Quadrant de l'axe dominant de la gravité projetée (0 = +x, 1 = +y, 2 = -x, 3 = -y), ou null
+     * si l'appareil est trop proche de l'horizontale pour que l'axe ait un sens.
+     */
+    fun axisQuadrant(gx: Float, gy: Float): Int? {
+        if (hypot(gx, gy) < MIN_PLANE_G) return null
+        val deg = Math.toDegrees(atan2(gy.toDouble(), gx.toDouble())).toFloat()
+        val r = ((deg % 360f) + 360f) % 360f
+        return (((r + AXIS_CHANGE_DEG) % 360f) / 90f).toInt()
+    }
+}
+
+/**
+ * Suit l'axe dominant de la gravité et signale les changements (portrait ↔ paysage) : portrait en
+ * haut (0°, axe +y) → paysage (90°, axe +x) franchit [OrientationResetPolicy.AXIS_CHANGE_DEG].
+ * Hystérésis par quantification à 90° + intervalle minimal, donc une secousse autour de la limite
+ * ne recentre pas en boucle.
+ */
+internal class OrientationAxisReset(
+    private val minIntervalMs: Long = OrientationResetPolicy.MIN_INTERVAL_MS
+) {
+    private var axis = -1
+    private var lastResetMs = -1L
+
+    /**
+     * @return true au plus une fois par changement d'axe : l'appelant recentre alors le cadre
+     *   flottant (`FloatingFrame.recenter()`).
+     */
+    fun update(gx: Float, gy: Float, nowMs: Long): Boolean {
+        val q = OrientationResetPolicy.axisQuadrant(gx, gy)
+        if (q == null) {
+            // À plat : plus d'axe dominant fiable, la prochaine mesure installe la référence.
+            axis = -1
+            return false
+        }
+        if (axis == -1) {
+            axis = q
+            return false
+        }
+        if (q == axis) return false
+        axis = q
+        if (lastResetMs >= 0 && nowMs - lastResetMs < minIntervalMs) return false
+        lastResetMs = nowMs
+        return true
+    }
+}
+

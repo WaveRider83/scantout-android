@@ -1,8 +1,10 @@
 package com.ric.scantoutv5
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -54,5 +56,85 @@ class MagneticSnapTest {
     @Test
     fun polygone_degenere_signale_infini() {
         assertEquals(Float.MAX_VALUE, MagneticSnap.distanceToQuad(Pt(0f, 0f), listOf(Pt(1f, 1f))), 0f)
+    }
+
+    // --- Continuité inter-frames du candidat magnétique (revue B2) ------------------------------
+    //
+    // Un candidat magnétique ne devient une CIBLE que s'il est le même que celui de la frame
+    // précédente (≤ 3 % de diagonale, même rotation, < 400 ms) pendant 2 frames consécutives, et
+    // s'il reste dans le rayon d'acceptation (0,35 diag) du quad déjà suivi. C'est la même
+    // continuité que le circuit LOCKED normal : sans elle, le verrou tombait en 1 frame.
+
+    private val diag = 1000f
+    private val t0 = 10_000L
+
+    @Test
+    fun premier_candidat_jamais_adopte_meme_dans_la_zone() {
+        val gate = MagnetCandGate()
+        // Zone magnétique OK (le candidat contient le centre) mais AUCUNE frame précédente.
+        assertFalse(gate.offer(quad(400f, 400f, 600f, 600f), 0, t0, diag, null))
+        assertEquals(1, gate.consecutive)
+    }
+
+    @Test
+    fun deux_frames_consecutives_du_meme_candidat_adoptent() {
+        val gate = MagnetCandGate()
+        assertFalse(gate.offer(quad(400f, 400f, 600f, 600f), 0, t0, diag, null))
+        assertTrue(gate.offer(quad(400f, 400f, 600f, 600f), 0, t0 + 50, diag, null))
+    }
+
+    @Test
+    fun candidat_qui_saute_hors_continuite_n_est_jamais_adopte() {
+        val gate = MagnetCandGate()
+        assertFalse(gate.offer(quad(100f, 100f, 300f, 300f), 0, t0, diag, null))
+        // Saut de 400 px ≫ 3 % de 1000 px : le compteur repart à 1, pas d'adoption.
+        assertFalse(gate.offer(quad(500f, 500f, 700f, 700f), 0, t0 + 50, diag, null))
+        assertEquals(1, gate.consecutive)
+        // Il suffit d'une frame de plus sur CE candidat pour qu'il devienne stable.
+        assertTrue(gate.offer(quad(500f, 500f, 700f, 700f), 0, t0 + 100, diag, null))
+    }
+
+    @Test
+    fun petit_bruit_sous_3_pour_cent_reste_continu() {
+        val gate = MagnetCandGate()
+        assertFalse(gate.offer(quad(400f, 400f, 600f, 600f), 0, t0, diag, null))
+        // 10 px de déplacement moyen sur 1000 px de diagonale = 1 % : toujours le même candidat.
+        assertTrue(gate.offer(quad(410f, 405f, 610f, 605f), 0, t0 + 50, diag, null))
+    }
+
+    @Test
+    fun candidat_perime_perd_la_continuite() {
+        val gate = MagnetCandGate()
+        assertFalse(gate.offer(quad(400f, 400f, 600f, 600f), 0, t0, diag, null))
+        // > 400 ms entre deux observations : on repart de zéro (pas d'adoption sur une mémoire morte).
+        assertFalse(gate.offer(quad(400f, 400f, 600f, 600f), 0, t0 + 401, diag, null))
+    }
+
+    @Test
+    fun changement_de_rotation_perd_la_continuite() {
+        val gate = MagnetCandGate()
+        assertFalse(gate.offer(quad(400f, 400f, 600f, 600f), 0, t0, diag, null))
+        assertFalse(gate.offer(quad(400f, 400f, 600f, 600f), 90, t0 + 50, diag, null))
+    }
+
+    @Test
+    fun candidat_trop_loin_du_quad_suivi_n_est_pas_adopte() {
+        val gate = MagnetCandGate()
+        val suivi = quad(0f, 0f, 200f, 200f)
+        assertFalse(gate.offer(quad(800f, 800f, 1000f, 1000f), 0, t0, diag, suivi))
+        // Même candidat 2 frames de suite mais à ~848 px du quad suivi (> 0,35 × 1000) : refus.
+        assertFalse(gate.offer(quad(800f, 800f, 1000f, 1000f), 0, t0 + 50, diag, suivi))
+        // Rayon d'acceptation du circuit normal conservé : 0,35 × diagonale.
+        assertEquals(0.35f, MagneticSnap.REF_RADIUS_RATIO, 0f)
+    }
+
+    @Test
+    fun reset_annule_la_continuite_acquise() {
+        val gate = MagnetCandGate()
+        assertFalse(gate.offer(quad(400f, 400f, 600f, 600f), 0, t0, diag, null))
+        assertTrue(gate.offer(quad(400f, 400f, 600f, 600f), 0, t0 + 50, diag, null))
+        gate.reset()
+        assertEquals(0, gate.consecutive)
+        assertFalse(gate.offer(quad(400f, 400f, 600f, 600f), 0, t0 + 100, diag, null))
     }
 }

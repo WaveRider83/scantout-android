@@ -2,6 +2,7 @@ package com.ric.scantoutv5
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -163,5 +164,60 @@ class FloatingFrameTest {
         repeat(90) { f.step(attractX = null, attractY = null) }
         assertEquals(0f, f.dx, 0f)
         assertEquals(0f, f.dy, 0f)
+    }
+
+    // --- Avenant 3 : reset d'orientation sur changement d'axe gravité --------------------------
+
+    @Test
+    fun axe_dominant_suit_la_gravite_projetee() {
+        // Portrait tenu droit : gravité vers le bas de l'appareil (+y).
+        assertEquals(1, OrientationResetPolicy.axisQuadrant(0f, 9.81f))
+        // Paysage (rotation 90°) : gravité vers +x.
+        assertEquals(0, OrientationResetPolicy.axisQuadrant(9.81f, 0f))
+        // Portrait tête en bas / paysage dans l'autre sens.
+        assertEquals(3, OrientationResetPolicy.axisQuadrant(0f, -9.81f))
+        assertEquals(2, OrientationResetPolicy.axisQuadrant(-9.81f, 0f))
+        // Téléphone à plat : aucune gravité dans le plan ⇒ axe inconnu (aucun reset).
+        assertNull(OrientationResetPolicy.axisQuadrant(0.3f, -0.4f))
+    }
+
+    @Test
+    fun changement_portrait_paysage_declenche_un_seul_reset() {
+        val r = OrientationAxisReset()
+        // Première mesure : installe la référence, ne recentre pas.
+        assertFalse(r.update(0f, 9.81f, 1_000L))
+        assertFalse(r.update(0f, 9.81f, 1_016L))
+        // Passage en paysage (axe +x) : un reset.
+        assertTrue(r.update(9.81f, 0f, 2_000L))
+        // L'axe ne change plus : aucun reset supplémentaire.
+        assertFalse(r.update(9.81f, 0.1f, 2_016L))
+        assertFalse(r.update(9.81f, -0.1f, 2_032L))
+    }
+
+    @Test
+    fun fremissement_autour_de_la_limite_ne_recentre_pas_en_boucle() {
+        val r = OrientationAxisReset()
+        assertFalse(r.update(0f, 9.81f, 1_000L))
+        // 40° d'écart : sous le seuil de 45°, l'axe dominant n'a pas changé.
+        val gx40 = 9.81f * kotlin.math.sin(Math.toRadians(40.0)).toFloat()
+        val gy40 = 9.81f * kotlin.math.cos(Math.toRadians(40.0)).toFloat()
+        assertFalse(r.update(gx40, gy40, 1_100L))
+        // Bascule franche : un reset…
+        assertTrue(r.update(9.81f, 0f, 1_200L))
+        // …puis retour immédiat (< 600 ms) : le garde-fou anti-rafale le supprime.
+        assertFalse(r.update(0f, 9.81f, 1_300L))
+        // Passé le délai, une nouvelle bascule redevient légitime.
+        assertTrue(r.update(9.81f, 0f, 2_000L))
+    }
+
+    @Test
+    fun telephone_a_plat_remet_la_reference_sans_recentrer() {
+        val r = OrientationAxisReset()
+        assertFalse(r.update(0f, 9.81f, 1_000L))
+        // À plat : axe inconnu, pas de reset…
+        assertFalse(r.update(0f, 0.5f, 1_100L))
+        // …et la mesure suivante réinstalle la référence sans recentrer une seconde fois.
+        assertFalse(r.update(9.81f, 0f, 1_200L))
+        assertTrue(r.update(0f, 9.81f, 2_000L))
     }
 }

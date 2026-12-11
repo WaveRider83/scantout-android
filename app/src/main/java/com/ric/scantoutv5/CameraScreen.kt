@@ -335,8 +335,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Accroche magnétique : signal publié par l'analyseur sur les TRANSITIONS seulement (entrée de
     // zone = tick doux + snap ; verrou effectif = tick fort). Consommé par l'overlay.
     val docMagnetState = remember { mutableStateOf<MagnetInfo?>(null) }
-    // Filets sur lesquels le cadre flottant est calé (bit 0 = filet vertical, bit 1 = horizontal) :
-    // retour visuel « aligné » côté GuideOverlay.
+    // Filets sur lesquels le cadre flottant est RÉELLEMENT calé (bit 0 = filet vertical, bit 1 =
+    // horizontal, ≤ 2,5 % de diagonale d'écart — pas la simple proximité d'attraction) : retour
+    // visuel « calé » côté GuideOverlay.
     val guideAlignedState = remember { mutableStateOf(0) }
     // Cadre flottant piloté au gyro : porte l'offset (dx, dy) du réticule de RECHERCHE. Vit ici (et
     // non dans l'overlay) pour que les gestes — double tap = recentrage — y aient accès.
@@ -1456,8 +1457,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
             val listener = object : SensorEventListener {
                 var smooth = Float.NaN
+                // Avenant 3 : reset d'orientation du cadre flottant. L'axe dominant de la gravité
+                // projetée change (portrait ↔ paysage, franchissement de 45°) ⇒ recentrage par le
+                // MÊME chemin que le double tap (ressort amorti). Aucun effet sur rotationDegrees,
+                // le mapping FILL_CENTER ni la calibration gyro : c'est un simple offset → 0.
+                val axisReset = OrientationAxisReset()
                 override fun onSensorChanged(e: SensorEvent) {
                     val gx = e.values[0]; val gy = e.values[1]; val gz = e.values[2]
+                    if (axisReset.update(gx, gy, android.os.SystemClock.elapsedRealtime())) {
+                        floatingFrame.recenter()
+                    }
                     val inPlane = kotlin.math.hypot(gx, gy)
                     // Composantes gravité dans le repère ÉCRAN : l'angle ne dépend plus de l'orientation portrait/paysage
                     val (rgt, upv) = screenAxes(displayRotation)
@@ -2486,6 +2495,8 @@ private class OverlayRotator(context: android.content.Context) :
     var imgH = 0
     var viewW = 0f
     var viewH = 0f
+    /** Quad témoin de [centerFlow] : tampon réutilisé (appelé à chaque frame de rendu). */
+    private val flowQuad = FloatArray(8)
 
     init {
         loadCharacteristics(context)
@@ -2574,12 +2585,12 @@ private class OverlayRotator(context: android.content.Context) :
         val raw = GyroProjector.deviceToRaw(rv, sensorOrientation)
         val rr = if (calib.isIdentity) raw else calib.apply(raw)
         val e = FLOW_EPS_PX
-        val q = floatArrayOf(
-            cx - e, cy - e,
-            cx + e, cy - e,
-            cx + e, cy + e,
-            cx - e, cy + e
-        )
+        // Tampon réutilisé : la boucle vsync appelle centerFlow à chaque frame (revue N5).
+        val q = flowQuad
+        q[0] = cx - e; q[1] = cy - e
+        q[2] = cx + e; q[3] = cy - e
+        q[4] = cx + e; q[5] = cy + e
+        q[6] = cx - e; q[7] = cy + e
         val p = project(q, rr) ?: return false
         var sx = 0f
         var sy = 0f
@@ -2666,6 +2677,9 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     // du pas précédent. `floatPos` est un état Compose : sa mise à jour invalide le Canvas.
     val floatPos = remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     val flowBuf = remember { FloatArray(3) }
+    // Tampon de projection ÉCRAN réutilisé (une projection à la fois dans la boucle) : évite les
+    // listes + Pt alloués par frame pour les filets et l'accroche magnétique (revue N5).
+    val projBuf = remember { FloatArray(2) }
     val lastFlowNs = remember { longArrayOf(0L) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -2695,17 +2709,24 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                 // -----------------------------------------------------------------------------
                 val ff = floating
                 val vsNow = viewSize.value
-                val frNow = meta.value
-                val searchingNow = frNow == null || frNow.lockState == DocLockState.SEARCH
+                // ÉTAT COURANT du verrou : lu sur `frameState`, pas sur `meta`. L'analyseur ne publie
+                // QUE des frames valides, donc `null` = RECHERCHE sans quad (même convention que le
+                // Canvas de l'overlay). `meta` conserve la dernière frame connue pour le fondu de
+                // sortie et sert uniquement de REPLI GÉOMÉTRIQUE (dimensions/rotation) : il n'est
+                // jamais remis à null, donc décider l'état sur lui gelait le cadre flottant et
+                // l'aimantation dès le PREMIER verrou de la session (revue B1).
+                val liveNow = frameState.value
+                val geoNow = meta.value
+                val searchingNow = liveNow == null || liveNow.lockState == DocLockState.SEARCH
                 if (ff != null && vsNow.width > 0 && vsNow.height > 0) {
                     val vw = vsNow.width.toFloat()
                     val vh = vsNow.height.toFloat()
-                    val imgW = frNow?.width ?: analyzer?.uprightWidth() ?: 0
-                    val imgH = frNow?.height ?: analyzer?.uprightHeight() ?: 0
+                    val imgW = geoNow?.width ?: analyzer?.uprightWidth() ?: 0
+                    val imgH = geoNow?.height ?: analyzer?.uprightHeight() ?: 0
                     if (searchingNow && imgW > 0 && imgH > 0) {
                         rotator.imgW = imgW
                         rotator.imgH = imgH
-                        rotator.rotDeg = frNow?.rotDeg ?: analyzer?.uprightRotDeg() ?: 0
+                        rotator.rotDeg = geoNow?.rotDeg ?: analyzer?.uprightRotDeg() ?: 0
                         rotator.viewW = vw
                         rotator.viewH = vh
                         val dtMs = if (lastFlowNs[0] != 0L)
@@ -2717,28 +2738,29 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                             FloatingFramePolicy.isDecisive(flowBuf[2] / (dtMs / 1000f))
                         // Aimantation sur les filets : le réticule est rappelé sur le filet dès que
                         // son écart passe sous 8 % de la diagonale de la vue (rappel amorti, il
-                        // glisse — il ne saute pas).
+                        // glisse — il ne saute pas). Projection SCALAIRE (aucune liste/Pt alloué
+                        // par frame — revue N5).
                         var attractX: Float? = null
                         var attractY: Float? = null
                         val g = guideState?.value
                         if (g != null && g.width > 0 && g.height > 0) {
                             val reach = FloatingFramePolicy.ATTRACT_DIST_RATIO *
                                 kotlin.math.hypot(vw, vh)
-                            g.v?.let { gxImg ->
-                                DocGeometry.mapToView(
-                                    listOf(Pt(gxImg, g.height / 2f)), g.width, g.height, vw, vh
-                                ).firstOrNull()?.let { p ->
-                                    val target = p.x - vw / 2f
-                                    if (kotlin.math.abs(target - ff.dx) < reach) attractX = target
-                                }
+                            val gxImg = g.v
+                            if (gxImg != null && DocGeometry.mapPointToView(
+                                    gxImg, g.height / 2f, g.width, g.height, vw, vh, projBuf
+                                )
+                            ) {
+                                val target = projBuf[0] - vw / 2f
+                                if (kotlin.math.abs(target - ff.dx) < reach) attractX = target
                             }
-                            g.h?.let { gyImg ->
-                                DocGeometry.mapToView(
-                                    listOf(Pt(g.width / 2f, gyImg)), g.width, g.height, vw, vh
-                                ).firstOrNull()?.let { p ->
-                                    val target = p.y - vh / 2f
-                                    if (kotlin.math.abs(target - ff.dy) < reach) attractY = target
-                                }
+                            val gyImg = g.h
+                            if (gyImg != null && DocGeometry.mapPointToView(
+                                    g.width / 2f, gyImg, g.width, g.height, vw, vh, projBuf
+                                )
+                            ) {
+                                val target = projBuf[1] - vh / 2f
+                                if (kotlin.math.abs(target - ff.dy) < reach) attractY = target
                             }
                         }
                         ff.step(
@@ -2747,8 +2769,16 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                             if (flowOk) flowBuf[1] else 0f,
                             decisive, attractX, attractY
                         )
-                        // Retour visuel « calé sur le filet » (chevrons + libellé côté dessin).
-                        val mask = (if (attractX != null) 1 else 0) or (if (attractY != null) 2 else 0)
+                        // Retour visuel « calé sur le filet » (chevrons verts) : UNIQUEMENT quand le
+                        // cadre est effectivement dessus (≤ 2,5 % de diagonale), pas dès l'entrée
+                        // dans la zone d'attraction (8 %) — sinon on affiche « calé » sur un cadre
+                        // encore décalé (revue N6).
+                        val alignTol = FloatingFramePolicy.ALIGNED_DIST_RATIO *
+                            kotlin.math.hypot(vw, vh)
+                        val mask = (if (attractX != null &&
+                            kotlin.math.abs(attractX - ff.dx) <= alignTol) 1 else 0) or
+                            (if (attractY != null &&
+                                kotlin.math.abs(attractY - ff.dy) <= alignTol) 2 else 0)
                         if (alignedState != null && alignedState.value != mask) alignedState.value = mask
                         // Le cadre flottant republié en px IMAGE REDRESSÉE : l'accroche magnétique
                         // des quads y travaille (même repère que DocFrame.quad).
@@ -2760,19 +2790,26 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                             floatPos.value = androidx.compose.ui.geometry.Offset(ff.dx, ff.dy)
                         }
                         // Signal d'accroche magnétique (transitions seulement, publié par
-                        // l'analyseur) : entrée de zone = tick doux + snap sur le candidat ;
-                        // verrou acquis = tick FORT (le verrou lui-même suit le circuit habituel).
+                        // l'analyseur) : entrée de zone = snap du réticule sur le candidat (+ tick
+                        // doux si son propre anti-spam le permet) ; verrou acquis = tick FORT (le
+                        // verrou lui-même suit le circuit habituel).
                         magnetState?.value?.let { mi ->
                             magnetState.value = null
                             if (mi.locked) {
                                 CamHaptics.play(ctx, CamHaptics.LOCK)
                                 ff.reset()
-                            } else if (mi.zoneEntry && attractX == null && attractY == null) {
-                                DocGeometry.mapToView(
-                                    listOf(Pt(mi.cx, mi.cy)), imgW, imgH, vw, vh
-                                ).firstOrNull()?.let { p ->
-                                    CamHaptics.play(ctx, CamHaptics.TICK)
-                                    ff.snapTo(p.x - vw / 2f, p.y - vh / 2f)
+                            } else {
+                                // Tick doux : cycle propre à l'haptique (ré-armé par l'analyseur).
+                                if (mi.tick) CamHaptics.play(ctx, CamHaptics.TICK)
+                                // Snap visuel : indépendant du ré-armement haptique (revue N4) et
+                                // sans allocation de liste (projection scalaire, revue N5). Il
+                                // s'efface quand un filet guide a déjà la priorité.
+                                if (mi.zoneEntry && attractX == null && attractY == null &&
+                                    DocGeometry.mapPointToView(
+                                        mi.cx, mi.cy, imgW, imgH, vw, vh, projBuf
+                                    )
+                                ) {
+                                    ff.snapTo(projBuf[0] - vw / 2f, projBuf[1] - vh / 2f)
                                 }
                             }
                         }
@@ -3112,7 +3149,9 @@ private fun GuideOverlay(
         )
         fun chevrons(center: androidx.compose.ui.geometry.Offset, vertical: Boolean, on: Boolean) {
             if (!on) return
-            // « Calé sur le filet » : deux chevrons verts plein, à 1/4 et 3/4 du filet.
+            // « Calé sur le filet » : deux chevrons verts plein, à 1/4 et 3/4 du filet. Affichés
+            // seulement quand le cadre est RÉELLEMENT dessus (masque calculé avec le seuil de
+            // 2,5 % de diagonale), pas dès qu'il entre dans la zone d'attraction de 8 % (revue N6).
             val col = Color(0xFF00E676)
             val arm = 9.dp.toPx()
             for (f in floatArrayOf(0.25f, 0.75f)) {
