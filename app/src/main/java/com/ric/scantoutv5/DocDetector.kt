@@ -919,8 +919,72 @@ class DocAnalyzer(
         return best
     }
 
-    /** Ancre UN SEUL trait (repère capteur) : points intérieurs 25 % / 75 %, suivis au flux optique. */
-    /** Suivi LK des 2 points intérieurs d'un trait ; perte prolongée → marqué perdu, balayé par l'appelant. */
+    /** Coût du dernier suivi LK forward-backward (ms) et son maximum sur la fenêtre de log. */
+    private var lkCostMs = 0f
+    private var lkCostMax = 0f
+    private var lkCostN = 0
+
+    /** Résultat d'un suivi LK forward-backward : points suivis + drapeau de validité par point. */
+    private class LkTrack(val pts: Array<org.opencv.core.Point>, val ok: BooleanArray)
+
+    /**
+     * Suivi LK **forward-backward** (reprojection) d'un petit jeu de points : chaque point est suivi
+     * de [prev] vers [cur], puis reprojeté de [cur] vers [prev]. L'erreur de reprojection mesure la
+     * qualité du suivi sans vérité terrain : un coin occulté, flou ou sorti du cadre dérive en
+     * aller simple (statut = 1 mais faux) alors qu'il ne revient PAS à sa place au retour. Les
+     * points dont l'erreur dépasse [LK_FB_MAX_ERR_PX] sont marqués perdus ([LkTrack.ok] = false)
+     * au lieu d'être acceptés en silence.
+     *
+     * Coût : deux appels LK au lieu d'un (≈ ×1,7) avec une fenêtre de [LK_WIN] px sur
+     * [LK_MAX_LEVEL] niveaux. Le coût par frame est journalisé (`lk fb … cost=`) pour vérifier la
+     * contrainte des 30 fps sur device.
+     */
+    private fun lkForwardBackward(prev: Mat, cur: Mat, from: MatOfPoint2f): LkTrack? {
+        val n = from.toArray().size
+        val fwd = MatOfPoint2f()
+        val bwd = MatOfPoint2f()
+        val stF = org.opencv.core.MatOfByte()
+        val stB = org.opencv.core.MatOfByte()
+        val errF = org.opencv.core.MatOfFloat()
+        val errB = org.opencv.core.MatOfFloat()
+        val win = Size(LK_WIN.toDouble(), LK_WIN.toDouble())
+        val t0 = SystemClock.elapsedRealtimeNanos()
+        try {
+            Video.calcOpticalFlowPyrLK(prev, cur, from, fwd, stF, errF, win, LK_MAX_LEVEL)
+            if (fwd.toArray().size < n) return null
+            Video.calcOpticalFlowPyrLK(cur, prev, fwd, bwd, stB, errB, win, LK_MAX_LEVEL)
+            val p = fwd.toArray()
+            val b = bwd.toArray()
+            val sf = stF.toArray()
+            val sb = stB.toArray()
+            val ok = BooleanArray(n)
+            for (i in 0 until n) {
+                if (i < p.size && i < b.size && i < sf.size && i < sb.size &&
+                    sf[i].toInt() == 1 && sb[i].toInt() == 1
+                ) {
+                    val e = kotlin.math.hypot(p[i].x - b[i].x, p[i].y - b[i].y)
+                    ok[i] = e <= LK_FB_MAX_ERR_PX
+                }
+            }
+            return LkTrack(p, ok)
+        } catch (t: Throwable) {
+            Log.w(TAG, "LK fb : ${t.message}")
+            return null
+        } finally {
+            lkCostMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1e6f
+            lkCostMax = maxOf(lkCostMax, lkCostMs)
+            if (++lkCostN >= LK_LOG_EVERY) {
+                Log.d(TAG, String.format(Locale.US, "lk fb n=%d cost=%.2f max=%.2f", n, lkCostMs, lkCostMax))
+                lkCostN = 0; lkCostMax = 0f
+            }
+            fwd.release(); bwd.release(); stF.release(); stB.release(); errF.release(); errB.release()
+        }
+    }
+
+    /**
+     * Ancre UN SEUL trait (repère capteur) : points intérieurs 25 % / 75 %, suivis au flux optique ;
+     * perte prolongée → marqué perdu, balayé par l'appelant.
+     */
     private fun trackAnchorLine(src: Mat, anchor: LineAnchor) {
         val prev = anchor.prev
         if (prev != null && prev.cols() == src.cols() && prev.rows() == src.rows()) {
@@ -930,17 +994,12 @@ class DocAnalyzer(
                     org.opencv.core.Point(anchor.a.x.toDouble(), anchor.a.y.toDouble()),
                     org.opencv.core.Point(anchor.b.x.toDouble(), anchor.b.y.toDouble())
                 )
-                val to = org.opencv.core.MatOfPoint2f()
-                val status = org.opencv.core.MatOfByte()
-                val err = org.opencv.core.MatOfFloat()
-                Video.calcOpticalFlowPyrLK(prev, src, from, to, status, err, Size(21.0, 21.0), 3)
-                val pts = to.toArray()
-                val st = status.toArray()
-                if (pts.size >= 2 && st.size >= 2 && st[0].toInt() == 1 && st[1].toInt() == 1) {
-                    anchor.a = Pt(pts[0].x.toFloat(), pts[0].y.toFloat())
-                    anchor.b = Pt(pts[1].x.toFloat(), pts[1].y.toFloat())
+                val track = lkForwardBackward(prev, src, from)
+                if (track != null && track.ok.size >= 2 && track.ok[0] && track.ok[1]) {
+                    anchor.a = Pt(track.pts[0].x.toFloat(), track.pts[0].y.toFloat())
+                    anchor.b = Pt(track.pts[1].x.toFloat(), track.pts[1].y.toFloat())
                 } else lost = true
-                from.release(); to.release(); status.release(); err.release()
+                from.release()
             } catch (t: Throwable) {
                 Log.w(TAG, "LK trait : ${t.message}")
                 lost = true
@@ -1488,20 +1547,20 @@ class DocAnalyzer(
                 val from = org.opencv.core.MatOfPoint2f(
                     *manualPts.map { org.opencv.core.Point(it.x.toDouble(), it.y.toDouble()) }.toTypedArray()
                 )
-                val to = org.opencv.core.MatOfPoint2f()
-                val status = org.opencv.core.MatOfByte()
-                val err = org.opencv.core.MatOfFloat()
-                Video.calcOpticalFlowPyrLK(prev, src, from, to, status, err, Size(21.0, 21.0), 3)
-                val toArr = to.toArray(); val st = status.toArray()
-                for (i in 0 until 4) {
-                    if (i < st.size && st[i].toInt() == 1 && i < toArr.size) {
-                        manualPts[i] = Pt(toArr[i].x.toFloat(), toArr[i].y.toFloat())
-                        manualLost[i] = 0
-                    } else {
-                        manualLost[i]++
+                val track = lkForwardBackward(prev, src, from)
+                if (track != null) {
+                    // P6 : un coin dont la reprojection échoue (> LK_FB_MAX_ERR_PX) est traité comme
+                    // perdu — même voie que le statut LK (confiance par coin + cadre orange).
+                    for (i in 0 until 4) {
+                        if (track.ok.size > i && track.ok[i]) {
+                            manualPts[i] = Pt(track.pts[i].x.toFloat(), track.pts[i].y.toFloat())
+                            manualLost[i] = 0
+                        } else {
+                            manualLost[i]++
+                        }
                     }
                 }
-                from.release(); to.release(); status.release(); err.release()
+                from.release()
             } catch (t: Throwable) {
                 Log.w(TAG, "LK coins manuels : ${t.message}")
             }
@@ -1547,19 +1606,17 @@ class DocAnalyzer(
         val from = org.opencv.core.MatOfPoint2f(
             *ref.map { org.opencv.core.Point(it.x.toDouble(), it.y.toDouble()) }.toTypedArray()
         )
-        val to = org.opencv.core.MatOfPoint2f()
-        val status = org.opencv.core.MatOfByte()
-        val err = org.opencv.core.MatOfFloat()
         return try {
-            Video.calcOpticalFlowPyrLK(prev, src, from, to, status, err, Size(21.0, 21.0), 3)
-            val pts = to.toArray()
-            val st = status.toArray()
-            if (pts.size < 4 || st.size < 4) return null
+            // P6 : forward-backward — un coin dont l'erreur de reprojection dépasse
+            // LK_FB_MAX_ERR_PX est rejeté (le verrou repasse par une détection complète).
+            val track = lkForwardBackward(prev, src, from) ?: return null
+            val pts = track.pts
+            if (pts.size < 4) return null
             val w = src.cols()
             val h = src.rows()
             val out = ArrayList<Pt>(4)
             for (i in 0 until 4) {
-                if (st[i].toInt() != 1) return null
+                if (!track.ok[i]) return null
                 val x = pts[i].x.toFloat()
                 val y = pts[i].y.toFloat()
                 if (x < -2f || y < -2f || x > w + 2f || y > h + 2f) return null
@@ -1572,7 +1629,7 @@ class DocAnalyzer(
             Log.w(TAG, "LK verrou : ${t.message}")
             null
         } finally {
-            from.release(); to.release(); status.release(); err.release()
+            from.release()
         }
     }
 
@@ -1736,6 +1793,19 @@ class DocAnalyzer(
         private const val TOLERANT_SCORE_PENALTY = 0.92
         // Suivi LK en VERROUILLÉ : détection complète 1 frame sur 3, LK les autres.
         private const val LK_REDETECT_EVERY = 3L
+        /**
+         * Fenêtre LK (px) : 21 → **31**. Le cadre suit des documents/tickets aux bords fins et peu
+         * texturés ; une fenêtre plus large garde l'appariement accroché quand le cadrage bouge vite
+         * (l'erreur de flux est moyennée sur une zone plus grande, moins sensible au flou de
+         * mouvement). Coût mesuré à surveiller : log `lk fb … cost=` (contrainte 30 fps).
+         */
+        private const val LK_WIN = 31
+        /** Niveaux de pyramide LK : 3 conservé (le forward-backward a déjà doublé le coût). */
+        private const val LK_MAX_LEVEL = 3
+        /** Erreur de reprojection forward-backward tolérée (px) : au-delà, le coin est rejeté. */
+        private const val LK_FB_MAX_ERR_PX = 1.0
+        /** Période de journalisation du coût LK (appels de suivi, pas frames). */
+        private const val LK_LOG_EVERY = 30
         /** Saut LK max toléré entre deux frames, en fraction de la diagonale. */
         private const val LK_MAX_JUMP_RATIO = 0.12f
         /** Netteté recalculée 1 frame sur N (log de calibration uniquement, jamais en gate). */
