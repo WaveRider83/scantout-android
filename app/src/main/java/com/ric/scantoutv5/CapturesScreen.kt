@@ -3965,7 +3965,9 @@ internal fun CaptureDetail(file: File, onBack: () -> Unit, onRenamed: (File) -> 
             val bmpSafe = curBitmap
             val aspect = bmpSafe.width.toFloat() / bmpSafe.height.toFloat()
             // Cadre du recadrage dans le repère du bitmap COMPLET : les zones OCR y sont exprimées
-            val cropFrame = cropRectOf(bitmap?.width ?: bmpSafe.width, bitmap?.height ?: bmpSafe.height, if (cropMode) null else crop)
+            // (le recadrage effectif = manuel #crop sinon quad de détection #quad — les zones OCR
+            // doivent être ramenées dans les deux cas, sinon elles sont perdues hors cadre)
+            val cropFrame = cropRectOf(bitmap?.width ?: bmpSafe.width, bitmap?.height ?: bmpSafe.height, if (cropMode) null else effectiveCrop)
             val maxH = 340.dp
             BoxWithConstraints(
                 Modifier.fillMaxWidth(),
