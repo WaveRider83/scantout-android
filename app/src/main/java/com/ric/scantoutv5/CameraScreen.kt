@@ -855,15 +855,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
      */
     fun docLockTap(viewPos: Offset) {
         val frame = docFrameState.value
-        // Cadre de repli « zone suggérée » : un tap simple le transforme en quad manuel verrouillé.
-        if (frame?.suggested == true && rootSize.width > 0 && rootSize.height > 0) {
-            val vq = DocGeometry.mapToView(frame.quad, frame.width, frame.height,
-                rootSize.width.toFloat(), rootSize.height.toFloat())
-            if (vq.size == 4) {
-                docAnalyzer.requestSetManualQuad(vq, rootSize.width.toFloat(), rootSize.height.toFloat())
-            }
-            return
-        }
         if (frame == null) {
             docAnalyzer.requestUnlock()
             return
@@ -1657,7 +1648,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 )
                 docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
                 // Quad approximé : jamais l'état vert « aligné » (ce n'est pas une cible fiable).
-                docFrameNow.suggested == true -> Triple("Zone suggérée — touchez pour cadrer", Color(0xFFFFC400), Color(0x6605070F))
                 docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
                 else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
@@ -2637,7 +2627,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                 // Coordonnées converties en px ÉCRAN ici : les seuils du tracker (SNAP, MOVE_ENTER…)
                 // sont écrits en px écran, les nourrir en px image les multipliait par ~4,83.
                 val key = pub?.postNs ?: -1L
-                if (key != fedPostNs[0] && pub != null && !pub.suggested) {
+                if (key != fedPostNs[0] && pub != null && pub.quad.size == 4) {
                     val vs = viewSize.value
                     val p = if (vs.width > 0 && vs.height > 0)
                         DocGeometry.mapToView(pub.quad, pub.width, pub.height, vs.width.toFloat(), vs.height.toFloat())
@@ -2734,7 +2724,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             .onGloballyPositioned { viewSize.value = it.size }
     ) {
         val held = heldQuadState?.value
-        if (held == null && (meta.value == null || meta.value?.suggested == true)) {
+        if (held == null && meta.value == null) {
             drawnQuad?.value = null
             // Recherche de contours : réticule central pointillé (ambre), cible = centre de l'objectif
             val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
@@ -2891,10 +2881,8 @@ private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<List<Lin
  * Guides magnétiques : deux filets ambre en pointillés longs, traversant l'écran, aimantés sur les
  * arêtes fortes de l'image (bords de feuille/ticket, colonnes et lignes de texte).
  *
- * Outil de CADRAGE, pas une proposition de zone : aucun tap, aucun verrou, aucune haptique, et
- * surtout aucun impact sur « zone suggérée » ([DocFrame.suggested]) qui continue de s'afficher et
- * de se valider au tap indépendamment. L'analyseur ne publie des guides qu'en RECHERCHE et les
- * efface (flux null) dès qu'un quad fermé ou approximé apparaît.
+ * Outil de CADRAGE : aucun tap, aucun verrou, aucune haptique. L'analyseur ne publie des guides
+ * qu'en RECHERCHE et les efface (flux null) dès qu'un quad fermé ou approximé apparaît.
  */
 @Composable
 private fun GuideOverlay(guideState: androidx.compose.runtime.State<GuideFrame?>) {

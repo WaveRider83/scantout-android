@@ -14,7 +14,6 @@ import org.opencv.core.Core
 import org.opencv.core.MatOfDouble
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.MatOfInt4
-import org.opencv.core.RotatedRect
 import org.opencv.core.Rect
 import org.opencv.core.Size
 import org.opencv.imgproc.CLAHE
@@ -38,8 +37,6 @@ data class DocFrame(
     val lockState: DocLockState = DocLockState.SEARCH,
     /** Âge du verrou en ms (0 hors VERROUILLÉ). */
     val lockAgeMs: Long = 0L,
-    /** Cadre de repli : plus grande région contrastée (suggéré, jamais un verrou). */
-    val suggested: Boolean = false,
     /** Quad APPROXIMÉ (contour ouvert) : affichage seul, jamais de verrou, d'haptique ni de capture. */
     val approx: Boolean = false,
     /** true si ce quad est issu d'un ancrage manuel (double tap), pas de la détection auto. */
@@ -235,8 +232,6 @@ class DocAnalyzer(
     @Volatile private var pendingManualClear = false
     @Volatile private var pendingSetManualQuad: FloatArray? = null  // 8 coords vue + viewW, viewH
     private var manualReanchorTick = 0L
-    private var suggPrev: List<Pt>? = null
-    private var suggMiss = 0
     private val MANUAL_REANCHOR_EVERY = 20L
     private val MANUAL_REANCHOR_BLEND = 0.6f
     private val manualPts = ArrayList<Pt>(4)                     // repère capteur (brut)
@@ -646,7 +641,6 @@ class DocAnalyzer(
 
             val frame: DocFrame?
             if (quad != null) {
-                suggPrev = null; suggMiss = 0
                 val (upright, dims) = DocGeometry.rotateToUpright(quad, rotationDeg, srcW, srcH)
                 val tilt = DocGeometry.quadTiltDeg(upright)
                 // Netteté : inutile sur un quad approximé (pas d'haptique ni d'AF).
@@ -668,34 +662,6 @@ class DocAnalyzer(
                 lastValidAt = now
                 lastEmitted = frame
                 post(frame)
-            } else if (lockState == DocLockState.SEARCH) {
-                // Repli « région dominante » : rien de trouvé ⇒ on PROPOSE la plus grosse zone
-                // contrastée (pointillés, tap pour valider). Lissée dans le temps (lerp 0.35,
-                // rémanence ~8 trames) pour ne pas clignoter.
-                val cand = if (frameCount % 2L == 0L) dominantRegionQuad(src) else null
-                val prev = suggPrev
-                val sugg = when {
-                    cand != null && prev != null && suggCompatible(prev, cand, srcW, srcH) ->
-                        lerpQuad(prev, cand, 0.35f)
-                    cand != null -> cand
-                    prev != null && suggMiss < 8 -> prev
-                    else -> null
-                }
-                suggMiss = if (cand == null) suggMiss + 1 else 0
-                suggPrev = sugg
-                if (sugg != null) {
-                    val (upright, dims) = DocGeometry.rotateToUpright(sugg, rotationDeg, srcW, srcH)
-                    lastEmitted = DocFrame(
-                        upright, dims.first, dims.second, 0f, false, Float.NaN,
-                        DocLockState.SEARCH, 0L, approx = true, rotDeg = rotationDeg,
-                        conf = FloatArray(4), suggested = true
-                    )
-                    post(lastEmitted)
-                } else if (now - lastValidAt > holdMs() && lastEmitted != null) {
-                    lastQuad = null
-                    lastEmitted = null
-                    post(null)
-                }
             } else if (now - lastValidAt > holdMs() && lastEmitted != null) {
                 lastQuad = null
                 // Brève mémoire : évite le clignotement du quad sur une frame ratée.
@@ -1638,87 +1604,6 @@ class DocAnalyzer(
         var m = guideRowMat
         if (m == null || m.rows() != h) { m?.release(); m = Mat(h, 1, CvType.CV_32F); guideRowMat = m }
         return m
-    }
-
-    private fun suggCompatible(a: List<Pt>, b: List<Pt>, w: Int, h: Int): Boolean {
-        if (a.size != 4 || b.size != 4) return false
-        val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
-        var cxA = 0f; var cyA = 0f; var cxB = 0f; var cyB = 0f
-        for (p in a) { cxA += p.x; cyA += p.y }
-        for (p in b) { cxB += p.x; cyB += p.y }
-        cxA /= 4f; cyA /= 4f; cxB /= 4f; cyB /= 4f
-        val dc = kotlin.math.hypot((cxA - cxB).toDouble(), (cyA - cyB).toDouble()).toFloat()
-        if (dc > 0.22f * diag) return false
-        val aa = DocGeometry.polygonArea(a); val ba = DocGeometry.polygonArea(b)
-        if (ba <= 0f) return false
-        val r = aa / ba
-        return r > 0.5f && r < 2.0f
-    }
-
-    private fun lerpQuad(a: List<Pt>, b: List<Pt>, t: Float): List<Pt> =
-        a.zip(b).map { (p, q) -> Pt(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t) }
-
-    /**
-     * Repli « région dominante » : quand aucun quad n'est trouvé (document sans contour fermé —
-     * papier sur clavier, faible contraste…), on cherche la plus grande zone contrastée de la
-     * trame (Otsu sur une version réduite) et on propose son rectangle englobant comme cadre
-     * — suggestion affichée en pointillés, acceptée par tap. Cheap : ~1/8 des pixels.
-     */
-    private fun dominantRegionQuad(src: Mat): List<Pt>? {
-        val sw = 320
-        val sh = (src.rows().toFloat() * sw / src.cols()).toInt().coerceAtLeast(1)
-        val small = Mat()
-        val closeKern = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0))
-        try {
-            Imgproc.resize(src, small, Size(sw.toDouble(), sh.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
-            var bestRect: RotatedRect? = null
-            var bestArea = 0.0
-            val minArea = sw.toDouble() * sh.toDouble() * 0.12
-            for (invert in booleanArrayOf(false, true)) {
-                val bw = Mat()
-                val contours = ArrayList<MatOfPoint>()
-                val hier = MatOfInt4()
-                try {
-                    Imgproc.threshold(small, bw, 0.0, 255.0,
-                        (if (invert) Imgproc.THRESH_BINARY_INV else Imgproc.THRESH_BINARY) or Imgproc.THRESH_OTSU)
-                    // Fusionne les bords brisés du papier avant l'extraction du contour (stabilité image à image).
-                    Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, closeKern)
-                    Imgproc.findContours(bw, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-                    for (c in contours) {
-                        val a = Imgproc.contourArea(c)
-                        if (a < minArea) continue
-                        val f2 = MatOfPoint2f(*c.toArray())
-                        try {
-                            val rr = Imgproc.minAreaRect(f2)
-                            val ra = (rr.size.width * rr.size.height).toDouble()
-                            if (ra < minArea) continue
-                            if (a / ra < 0.45) continue // trop de trous : pas un objet plein
-                            val sideMax = maxOf(rr.size.width, rr.size.height)
-                            val sideMin = minOf(rr.size.width, rr.size.height).coerceAtLeast(1.0)
-                            if (sideMax / sideMin > 8.0) continue
-                            if (ra > bestArea) { bestArea = ra; bestRect = rr }
-                        } finally { f2.release() }
-                    }
-                } finally {
-                    bw.release(); hier.release()
-                    contours.forEach { it.release() }
-                }
-            }
-            val rect = bestRect ?: return null
-            val pts = MatOfPoint2f()
-            Imgproc.boxPoints(rect, pts)
-            val scaleX = src.cols().toFloat() / sw
-            val scaleY = src.rows().toFloat() / sh
-            val out = pts.toArray().map { Pt(it.x.toFloat() * scaleX, it.y.toFloat() * scaleY) }
-            pts.release()
-            return out
-        } catch (t: Throwable) {
-            Log.w(TAG, "dominantRegionQuad : ${t.message}")
-            return null
-        } finally {
-            small.release()
-            closeKern.release()
-        }
     }
 
     /**
