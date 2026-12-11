@@ -145,6 +145,9 @@ class DocAnalyzer(
     private var lastQuadAt = 0L
     /** Voie de détection retenue à la dernière frame (canny / adaptive / approx), pour le log. */
     private var lastPath = "none"
+    private var rejArea = 0
+    private var rejShape = 0
+    private var seenContours = 0
     /** Compteur de frames analysées (index des lignes `detect[n]`). */
     private var frameCount = 0L
     /**
@@ -573,11 +576,11 @@ class DocAnalyzer(
                     TAG,
                     String.format(
                         Locale.US,
-                        "detect[%d] %.1f ms %s (%dx%d rot=%d) path=%s quad=%s tilt=%s lock=%s",
+                        "detect[%d] %.1f ms %s (%dx%d rot=%d) path=%s quad=%s tilt=%s lock=%s sens=%d rej[aire=%d forme=%d sur %d contours]",
                         frameCount, elapsedMs, perfStats(), srcW, srcH, rotationDeg, lastPath,
                         if (f == null) "non" else "oui",
                         if (f == null) "-" else String.format(Locale.US, "%.1f°", f.tiltDeg),
-                        lockState.name
+                        lockState.name, sensitivity, rejArea, rejShape, seenContours
                     )
                 )
             }
@@ -651,7 +654,8 @@ class DocAnalyzer(
         for (contour in contours) {
             try {
                 val area = Imgproc.contourArea(contour)
-                if (area < minArea) continue
+                seenContours++
+                if (area < minArea) { rejArea++; continue }
                 val curve = MatOfPoint2f(*contour.toArray())
                 try {
                     val rotRect = Imgproc.minAreaRect(curve)
@@ -716,7 +720,11 @@ class DocAnalyzer(
                             }
                         }
                     }
-                    if (kept != null) out.add(kept)
+                    if (kept != null) {
+                        out.add(kept)
+                    } else {
+                        rejShape++
+                    }
                 } finally {
                     curve.release()
                 }
@@ -1213,6 +1221,7 @@ class DocAnalyzer(
     private fun findQuadCandidates(src: Mat): List<QuadCand> {
         approxQuad = null
         lastPath = "none"
+        rejArea = 0; rejShape = 0; seenContours = 0
         val enh = enhanced ?: return emptyList()
         val blur = blurred ?: return emptyList()
         val canny = edges ?: return emptyList()
@@ -1227,6 +1236,7 @@ class DocAnalyzer(
         when (sensitivity) {
             0 -> { sensCannyLow = 70.0; sensCannyHigh = 180.0; sensMinArea = 0.08; sensMaxAngleDev = 30f; sensMinRect = 0.70f; sensAdaptiveC = 14.0 }
             2 -> { sensCannyLow = 25.0; sensCannyHigh = 90.0; sensMinArea = 0.03; sensMaxAngleDev = 45f; sensMinRect = 0.52f; sensAdaptiveC = 6.0 }
+            3 -> { sensCannyLow = 15.0; sensCannyHigh = 60.0; sensMinArea = 0.02; sensMaxAngleDev = 50f; sensMinRect = 0.45f; sensAdaptiveC = 4.0 }
             else -> { sensCannyLow = CANNY_LOW; sensCannyHigh = CANNY_HIGH; sensMinArea = MIN_AREA_RATIO; sensMaxAngleDev = MAX_ANGLE_DEV_DEG; sensMinRect = MIN_RECTANGULARITY; sensAdaptiveC = ADAPTIVE_C }
         }
         // Égalisation de contraste locale AVANT tout : les bords du papier ressortent même en faible
@@ -1237,9 +1247,13 @@ class DocAnalyzer(
         Imgproc.bilateralFilter(enh, blur, BILATERAL_D, BILATERAL_SIGMA, BILATERAL_SIGMA)
         Imgproc.Canny(blur, canny, sensCannyLow, sensCannyHigh)
         Imgproc.morphologyEx(canny, canny, Imgproc.MORPH_CLOSE, core)
+        if (sensitivity == 3) Imgproc.dilate(canny, canny, core)
         quadCandidatesIn(canny, src, hier, sensMinArea, sensMaxAngleDev, sensMinRect).let { if (it.isNotEmpty()) { lastPath = "canny"; return it } }
         val bw = adaptive ?: return emptyList()
         for (type in intArrayOf(Imgproc.THRESH_BINARY, Imgproc.THRESH_BINARY_INV)) {
+            if (sensitivity == 3) {
+                kernel?.let { Imgproc.dilate(bw, bw, it) }
+            }
             Imgproc.adaptiveThreshold(blur, bw, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, type, ADAPTIVE_BLOCK, sensAdaptiveC)
             Imgproc.morphologyEx(bw, bw, Imgproc.MORPH_CLOSE, core)
             quadCandidatesIn(bw, src, hier, sensMinArea, sensMaxAngleDev, sensMinRect).let {
@@ -1263,7 +1277,7 @@ class DocAnalyzer(
     private fun approxQuadIn(bin: Mat, src: Mat, hier: Mat): List<Pt>? {
         val contours = ArrayList<MatOfPoint>()
         Imgproc.findContours(bin, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-        val sensRatio = when (sensitivity) { 0 -> 0.08; 2 -> 0.03; else -> MIN_AREA_RATIO }
+        val sensRatio = when (sensitivity) { 0 -> 0.08; 2 -> 0.03; 3 -> 0.02; else -> MIN_AREA_RATIO }
         val minArea = src.cols().toDouble() * src.rows() * sensRatio
         var best: List<Pt>? = null
         var bestArea = 0.0

@@ -2140,9 +2140,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     if (docMode == Settings.DOC_DETECT_OPENCV) {
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Default.LinearScale, contentDescription = null) },
-                            text = { Text("Sensibilité contours : " + listOf("Faible", "Normale", "Élevée")[sensitivity]) },
+                            text = { Text("Sensibilité contours : " + listOf("Faible", "Normale", "Élevée", "Ticket")[sensitivity]) },
                             onClick = {
-                                sensitivity = (sensitivity + 1) % 3
+                                sensitivity = (sensitivity + 1) % 4
                                 Settings.setOcvSensitivity(context, sensitivity)
                             }
                         )

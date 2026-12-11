@@ -376,10 +376,10 @@ object Settings {
 
     /** Sensibilité de détection de contours OCV : 0 = Faible, 1 = Normale (défaut), 2 = Élevée. */
     fun ocvSensitivity(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_OCV_SENSITIVITY, 1).coerceIn(0, 2)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_OCV_SENSITIVITY, 1).coerceIn(0, 3)
 
     fun setOcvSensitivity(context: Context, value: Int) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OCV_SENSITIVITY, value.coerceIn(0, 2)).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OCV_SENSITIVITY, value.coerceIn(0, 3)).apply()
 
     /**
      * Prior de forme rigide de l'overlay (P3) — **flag de terrain, OFF par défaut** : le tracker
