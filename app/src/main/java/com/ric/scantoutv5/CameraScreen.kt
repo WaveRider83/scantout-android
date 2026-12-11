@@ -362,11 +362,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setResolutionSelector(
                 ResolutionSelector.Builder()
-                    // Même cadrage que la preview (16:9) ⇒ projection FILL_CENTER exacte, ~640 px de large
+                    // Même cadrage que la preview (16:9) ⇒ projection FILL_CENTER exacte.
+                    // 960×540 : doubler la linéarité du 640×360 pour les tickets fins (bords de quelques px sinon).
                     .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                     .setResolutionStrategy(
                         ResolutionStrategy(
-                            android.util.Size(640, 360),
+                            android.util.Size(960, 540),
                             ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                         )
                     )
