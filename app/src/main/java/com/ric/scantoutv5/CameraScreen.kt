@@ -2685,6 +2685,17 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                 }
                 val sampled = tracker.sample(drawNs)
                 out = sampled
+                // P7 — haptique sur les TRANSITIONS de cible (rien en régime permanent) : perte de
+                // verrou, re-verrouillage, bascule de quad ⇒ un tic court [CamHaptics.TICK]. Le
+                // réglage « Vibrations » reste maître (garde dans CamHaptics) ; aucun autre
+                // feedback du viseur ne se déclenche sur ces trois transitions (capture = LOCK /
+                // TICK, alignement = ALIGNED, refus = REFUSE).
+                when (tracker.takeEvent()) {
+                    OverlayTracker.Event.TARGET_LOST,
+                    OverlayTracker.Event.TARGET_REGAINED,
+                    OverlayTracker.Event.TARGET_SWITCHED -> CamHaptics.play(ctx, CamHaptics.TICK)
+                    else -> Unit
+                }
                 // P2.1 : comptage des états d'affichage (transitions/min = critère de validation
                 // §8 « pas de LOST/RESET parasite sur pan lent »).
                 if (sampled != null) DocLatency.overlayState(sampled.state.ordinal)
