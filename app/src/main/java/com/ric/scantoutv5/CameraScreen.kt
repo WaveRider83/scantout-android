@@ -330,10 +330,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
     // Trait ancré (double tap sur un long bord) : overlay + pastille dédiés.
     val docLineState = remember { mutableStateOf<List<LineAnchorFrame>>(emptyList()) }
+    // Guides magnétiques (filets H/V aimantés) : canal séparé du quad, alimenté en RECHERCHE seulement.
+    val docGuideState = remember { mutableStateOf<GuideFrame?>(null) }
     val docAnalyzer = remember {
         DocAnalyzer(
             onFrame = { f -> docFrameState.value = f },
             onLine = { l -> docLineState.value = l },
+            onGuides = { g -> docGuideState.value = g },
         )
     }
     val mlKitAnalyzer = remember {
@@ -402,6 +405,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         docAnalyzer.enabled = docMode == Settings.DOC_DETECT_OPENCV
         mlKitAnalyzer.enabled = docMode == Settings.DOC_DETECT_MLKIT
         docFrameState.value = null // aucun quad résiduel de l'ancien analyseur
+        docGuideState.value = null
         manualAnchored = false
         lineAnchored = false
         docLineState.value = emptyList()
@@ -1412,6 +1416,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
         DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, rigidPrior = overlayRigid, calibCapture = calibCapture, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad, frozen = overlayFrozen)
+        // Guides magnétiques : filets H/V aimantés, sous l'overlay du quad (l'analyseur les efface
+        // dès qu'un quad est détecté ; ce canal ne touche ni au verrou ni au scoring).
+        GuideOverlay(docGuideState)
         // Un changement de moteur de détection (OFF → OCV → ML Kit) remet le gel à zéro : sinon on
         // rouvrirait l'overlay déjà gelé, sans raison visible pour l'utilisateur.
         LaunchedEffect(docMode) { overlayFrozen = false }
@@ -2727,7 +2734,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             .onGloballyPositioned { viewSize.value = it.size }
     ) {
         val held = heldQuadState?.value
-        if (held == null && meta.value == null) {
+        if (held == null && (meta.value == null || meta.value?.suggested == true)) {
             drawnQuad?.value = null
             // Recherche de contours : réticule central pointillé (ambre), cible = centre de l'objectif
             val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
@@ -2877,6 +2884,55 @@ private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<List<Lin
             )
         }
       }
+    }
+}
+
+/**
+ * Guides magnétiques : deux filets ambre en pointillés longs, traversant l'écran, aimantés sur les
+ * arêtes fortes de l'image (bords de feuille/ticket, colonnes et lignes de texte).
+ *
+ * Outil de CADRAGE, pas une proposition de zone : aucun tap, aucun verrou, aucune haptique, et
+ * surtout aucun impact sur « zone suggérée » ([DocFrame.suggested]) qui continue de s'afficher et
+ * de se valider au tap indépendamment. L'analyseur ne publie des guides qu'en RECHERCHE et les
+ * efface (flux null) dès qu'un quad fermé ou approximé apparaît.
+ */
+@Composable
+private fun GuideOverlay(guideState: androidx.compose.runtime.State<GuideFrame?>) {
+    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+        val g = guideState.value ?: return@Canvas
+        if (g.width <= 0 || g.height <= 0) return@Canvas
+        val vw = size.width
+        val vh = size.height
+        if (vw <= 0f || vh <= 0f) return@Canvas
+        if (g.v == null && g.h == null) return@Canvas
+        val amber = Color(0xFFFFC400).copy(alpha = 0.9f)
+        val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(26f, 16f), 0f)
+        val style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx(), pathEffect = dash)
+        // Même projection que le quad (PreviewView FILL_CENTER) : 1 point suffit pour un filet droit.
+        g.v?.let { x ->
+            val p = DocGeometry.mapToView(
+                listOf(Pt(x, g.height / 2f)), g.width, g.height, vw, vh
+            ).firstOrNull()
+            if (p != null) {
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(p.x, 0f)
+                    lineTo(p.x, vh)
+                }
+                drawPath(path, color = amber, style = style)
+            }
+        }
+        g.h?.let { y ->
+            val p = DocGeometry.mapToView(
+                listOf(Pt(g.width / 2f, y)), g.width, g.height, vw, vh
+            ).firstOrNull()
+            if (p != null) {
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(0f, p.y)
+                    lineTo(vw, p.y)
+                }
+                drawPath(path, color = amber, style = style)
+            }
+        }
     }
 }
 
