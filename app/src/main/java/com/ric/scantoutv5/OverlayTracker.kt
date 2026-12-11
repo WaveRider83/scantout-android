@@ -159,6 +159,199 @@ class OverlayTracker {
     /** Hauteur de la vue en px : sert uniquement à la diagonale du mode rattrapage (P2.3). */
     @Volatile var viewHeightPx: Float = 1440f
 
+    // --- Prédiction Kalman par coin (P6) --------------------------------------------------------
+    /**
+     * Latence connue entre la PRISE DE VUE de l'image mesurée et le moment où l'utilisateur voit
+     * les pixels correspondants. Mesurée au logcat `ScantoutDoc` sur S25 : `img->an` ≈ 95 ms et
+     * `image->draw` ≈ 160-175 ms ⇒ ~150 ms par défaut.
+     *
+     * L'overlay dessine la position **prédite** à cet horizon (plus l'âge réel de la mesure, qui
+     * est déjà dans l'horodatage `imageNs`). 0 ⇒ plus aucune avance au-delà de l'âge de la mesure
+     * (comportement minimal, utile pour mesurer l'effet sur device sans rebuild).
+     *
+     * La prédiction ne touche QUE la géométrie affichée : ni [State], ni la confiance, ni la
+     * logique de verrouillage (propriété du détecteur) ne la lisent.
+     */
+    @Volatile var predictionLatencyMs: Float = 150f
+
+    /**
+     * État d'un coin pour le filtre à vitesse constante : position + vitesse, avec la covariance
+     * 2×2 (position/vitesse) de chaque axe. Séparé par axe (x et y indépendants).
+     */
+    private class CornerFilter {
+        var x = 0f; var y = 0f
+        var vx = 0f; var vy = 0f
+        var pxx = 0f; var pxv = 0f; var pvv = 0f
+        var pyy = 0f; var pyv = 0f; var pwv = 0f
+        var tNs = 0L
+        var init = false
+        /** Nombre de mesures reçues depuis l'amorçage (voir [KF_SETTLE_FRAMES]). */
+        var n = 0
+    }
+
+    private val kf = Array(4) { CornerFilter() }
+
+    /** Bruit de mesure d'un coin (px²) : σ ≈ 3 px de contour après lissage détecteur. */
+    private val KF_MEAS_VAR = 9f
+    /**
+     * Bruit d'accélération du modèle CV (px²/s³). Réglé par simulation hors device
+     * (`/tmp/kf_sim.py`) : à 400 px/s et σ=3 px, q=400 donne une erreur de prédiction de 1,5 px
+     * contre 60 px sans prédiction, avec 1,9 px d'écart-type de sortie à l'arrêt. Monter q =
+     * rattrapage plus nerveux mais plus bruyant ; le baisser = plus lisse mais en retard.
+     */
+    private val KF_ACCEL_VAR = 400f
+    /** Variance initiale de vitesse (σ = 200 px/s) : le premier mouvement est attrapé sans traîner. */
+    private val KF_VEL_VAR0 = 40_000f
+    /** Constante de temps de décroissance de la vitesse quand aucune mesure n'arrive (COASTING). */
+    private val KF_COAST_TAU_S = 0.250f
+    /** Âge de mesure au-delà duquel la décroissance de vitesse s'applique (≈ 4 frames à 30 fps). */
+    private val COAST_DAMP_START_S = 0.120f
+    /** Horizon de prédiction maximal (s) : borne dure anti-emballement. */
+    private val PRED_MAX_HORIZON_S = 0.500f
+    /** En dessous de cette vitesse de coin (px/s), aucune prédiction : c'est du bruit. */
+    private val PRED_VEL_MIN = 150f
+    /** Au-dessus, prédiction pleine (rampe linéaire entre les deux : pas de saut visible). */
+    private val PRED_VEL_FULL = 350f
+    /** Plafond du décalage prédit, en fraction de la largeur de la vue (144 px sur 1440). */
+    private val PRED_MAX_FRAC = 0.10f
+    /**
+     * Mesures d'amorçage pendant lesquelles la VITESSE reste à zéro : au tout début (ou après un
+     * re-verrouillage), une seule mesure ne dit rien de la vitesse, et une marche de détection de
+     * 30 px serait sinon extrapolée comme un mouvement de 750 px/s. Le filtre n'estime la vitesse
+     * qu'une fois la position posée (≈ 3 frames à 30 fps = 100 ms).
+     */
+    private val KF_SETTLE_FRAMES = 3
+    /**
+     * Écart de mesure (px, par axe) au-delà duquel on considère un CHANGEMENT DE CIBLE (re-détection
+     * sur un autre objet, sortie de cadre) et non un mouvement : la vitesse est remise à zéro plutôt
+     * que d'extrapoler un saut. 80 px ≈ 2 400 px/s à 30 fps, au-delà de la vitesse réelle d'un
+     * cadrage à la main.
+     */
+    private val KF_JUMP_RESET_PX = 80f
+
+    /** Réinitialise le filtre : la prochaine mesure le ré-amorce (aucune vitesse héritée). */
+    private fun kfReset() {
+        for (c in kf) { c.init = false; c.vx = 0f; c.vy = 0f; c.tNs = 0L; c.n = 0 }
+    }
+
+    /** Propagation du modèle CV de [c] jusqu'à [toNs], avec covariance. */
+    private fun kfPredict(c: CornerFilter, toNs: Long, damp: Boolean) {
+        if (!c.init) return
+        var dt = (toNs - c.tNs) / 1e9f
+        if (dt <= 0f) return
+        if (dt > 0.5f) dt = 0.5f
+        val d2 = dt * dt
+        val q = KF_ACCEL_VAR
+        c.x += c.vx * dt
+        c.y += c.vy * dt
+        c.pxx += 2f * dt * c.pxv + d2 * c.pvv + q * d2 * dt / 3f
+        c.pxv += dt * c.pvv + q * d2 / 2f
+        c.pvv += q * dt
+        c.pyy += 2f * dt * c.pyv + d2 * c.pwv + q * d2 * dt / 3f
+        c.pyv += dt * c.pwv + q * d2 / 2f
+        c.pwv += q * dt
+        if (damp) {
+            val decay = exp(-dt / KF_COAST_TAU_S)
+            c.vx *= decay
+            c.vy *= decay
+        }
+        c.tNs = toNs
+    }
+
+    /** Correction du filtre sur un axe : position seule pendant l'amorçage, puis position+vitesse. */
+    private fun kfCorrect(f: CornerFilter, z: Float, positionOnly: Boolean, xAxis: Boolean) {
+        val pPos = if (xAxis) f.pxx else f.pyy
+        val s = pPos + KF_MEAS_VAR
+        if (s <= 0f) return
+        val k1 = pPos / s
+        val inn = z - (if (xAxis) f.x else f.y)
+        if (xAxis) f.x += k1 * inn else f.y += k1 * inn
+        if (positionOnly) {
+            // Amorçage : la position se pose, la vitesse reste nulle (une seule mesure ne dit rien
+            // du mouvement — et une marche de détection ne doit pas être extrapolée).
+            if (xAxis) { f.vx = 0f; f.pxv = 0f; f.pxx = pPos * (1f - k1) }
+            else { f.vy = 0f; f.pyv = 0f; f.pyy = pPos * (1f - k1) }
+            return
+        }
+        val pVel = if (xAxis) f.pxv else f.pyv
+        val k2 = pVel / s
+        val opxv = pVel
+        if (xAxis) {
+            f.vx += k2 * inn
+            f.pxx = pPos * (1f - k1)
+            f.pxv = opxv * (1f - k1)
+            f.pvv = (f.pvv - k2 * opxv).coerceAtLeast(1e-3f)
+        } else {
+            f.vy += k2 * inn
+            f.pyy = pPos * (1f - k1)
+            f.pyv = opxv * (1f - k1)
+            f.pwv = (f.pwv - k2 * opxv).coerceAtLeast(1e-3f)
+        }
+    }
+
+    /** (Ré)amorce le filtre d'un coin sur la mesure [zx],[zy] : vitesse nulle, covariance large. */
+    private fun kfSeed(f: CornerFilter, zx: Float, zy: Float, nowNs: Long) {
+        f.x = zx; f.y = zy
+        f.vx = 0f; f.vy = 0f
+        f.pxx = KF_MEAS_VAR; f.pxv = 0f; f.pvv = KF_VEL_VAR0
+        f.pyy = KF_MEAS_VAR; f.pyv = 0f; f.pwv = KF_VEL_VAR0
+        f.tNs = nowNs
+        f.init = true
+        f.n = 1
+    }
+
+    /** Correction du filtre par la mesure [quad] (px écran), horodatée [nowNs] (prise de vue). */
+    private fun kfUpdate(quad: FloatArray, nowNs: Long) {
+        for (k in 0 until 4) {
+            val f = kf[k]
+            val zx = quad[k * 2]
+            val zy = quad[k * 2 + 1]
+            if (!f.init) {
+                kfSeed(f, zx, zy, nowNs)
+                continue
+            }
+            kfPredict(f, nowNs, damp = false)
+            // Saut de mesure = changement de cible (re-détection sur un autre objet), pas un
+            // mouvement : on ré-amorce au lieu d'extrapoler le saut.
+            if (abs(zx - f.x) > KF_JUMP_RESET_PX || abs(zy - f.y) > KF_JUMP_RESET_PX) {
+                kfSeed(f, zx, zy, nowNs)
+                continue
+            }
+            val settling = f.n < KF_SETTLE_FRAMES
+            kfCorrect(f, zx, settling, xAxis = true)
+            kfCorrect(f, zy, settling, xAxis = false)
+            f.n++
+        }
+    }
+
+    /**
+     * Ajoute au quad d'affichage [px] le décalage PRÉDIT par le filtre.
+     *
+     * Horizon = âge de la mesure (`nowNs − lastDetectNs`, l'image décrit le passé) + [predictionLatencyMs].
+     * En COASTING (plus de mesure), la vitesse décroît avec τ = [KF_COAST_TAU_S] : le cadre continue
+     * d'interpoler au lieu de rester figé, puis s'immobilise — il ne file pas à vitesse constante.
+     */
+    private fun applyPrediction(px: FloatArray, nowNs: Long) {
+        if (!hasTarget || lastDetectNs == 0L) return
+        val ageS = (nowNs - lastDetectNs) / 1e9f
+        var h = ageS + predictionLatencyMs / 1000f
+        if (h <= 0f) return
+        if (h > PRED_MAX_HORIZON_S) h = PRED_MAX_HORIZON_S
+        // Intégrale de exp(-t/τ) sur l'horizon : l'avance sature au lieu de croître sans fin.
+        val heff = if (ageS > COAST_DAMP_START_S) KF_COAST_TAU_S * (1f - exp(-h / KF_COAST_TAU_S)) else h
+        val maxLead = PRED_MAX_FRAC * viewWidthPx
+        for (k in 0 until 4) {
+            val f = kf[k]
+            if (!f.init) continue
+            val speed = hypot(f.vx, f.vy)
+            val w = ((speed - PRED_VEL_MIN) / (PRED_VEL_FULL - PRED_VEL_MIN)).coerceIn(0f, 1f)
+            if (w <= 0f) continue
+            val i = k * 2
+            px[i] += (w * f.vx * heff).coerceIn(-maxLead, maxLead)
+            px[i + 1] += (w * f.vy * heff).coerceIn(-maxLead, maxLead)
+        }
+    }
+
     // --- Couche gyro (P1) -----------------------------------------------------------------------
     // La gyro **rattrape le présent**, elle n'extrapole jamais : LEAD_MAX_S reste 0 et la rotation
     // est appliquée entre l'instant de PRISE DE VUE (imageNs) et maintenant, jamais au-delà.
@@ -228,6 +421,7 @@ class OverlayTracker {
         }
         updateGains()
         updateTarget(quad, cornerConf)
+        kfUpdate(target, nowNs)        // P6 : filtre de prédiction (affichage seul)
         quad.copyInto(prevDet)
         prevDetValid = true
         hasTarget = true
@@ -438,6 +632,8 @@ class OverlayTracker {
         val lead = min(((nowNs - lastDetectNs) / 1e9f), LEAD_MAX_S)
         // Cible = détection lissée + rotation gyro accumulée depuis l'instant de PRISE DE VUE.
         val px = rotatedTarget(nowNs)
+        // P6 : avance prédite (Kalman par coin) — géométrie d'affichage uniquement.
+        applyPrediction(px, nowNs)
         if (lead > 0f) for (i in 0 until 8) px[i] += vel[i] * lead
         // Résidu de recalage : décroît vers zéro avec τ = 40 ms (le cadre rejoint sa vraie place
         // sans marche d'escalier).
@@ -557,6 +753,7 @@ class OverlayTracker {
         }
         for (i in 0 until 8) dispVel[i] = 0f
         vel.fill(0f)
+        kfReset()                  // aucune vitesse héritée du geste précédent
         prevDetValid = false
         residual.fill(0f)
         errHist.fill(0f); errN = 0; errIdx = 0; rejectStreak = 0
@@ -582,6 +779,7 @@ class OverlayTracker {
         gainK = SPRING_K_REST
         boost = false
         prevDetValid = false
+        kfReset()
         residual.fill(0f); errHist.fill(0f); errN = 0; errIdx = 0; rejectStreak = 0
         rigidInit = false; rigidShape.fill(0f); rigidPose.fill(0f); confW.fill(1f)
         target.fill(0f); vel.fill(0f); prevDet.fill(0f); disp.fill(0f); dispVel.fill(0f)
