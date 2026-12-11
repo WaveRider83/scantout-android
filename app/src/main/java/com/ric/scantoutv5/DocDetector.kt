@@ -104,6 +104,21 @@ data class LineAnchorFrame(
 )
 
 /**
+ * Guides magnétiques (filets H/V) en repère ÉCRAN (image redressée) : [v] = x du filet vertical,
+ * [h] = y du filet horizontal, null quand aucune arête crédible n'a été trouvée sur cet axe.
+ *
+ * Outil d'ALIGNEMENT uniquement : jamais un quad, jamais un verrou, jamais de haptique ni de tap.
+ * [width]/[height] sont les dimensions de l'image redressée (même base de projection que
+ * [DocFrame]) et servent à projeter le filet dans la vue ([DocGeometry.mapToView]).
+ */
+data class GuideFrame(
+    val v: Float?,
+    val h: Float?,
+    val width: Int,
+    val height: Int
+)
+
+/**
  * Analyseur CameraX OpenCV : Canny + contours → plus grand quad convexe ≥ 4 coins.
  *
  * Chemin OFF : [enabled] = false ⇒ la frame est fermée immédiatement, aucun Mat alloué, aucun
@@ -112,7 +127,8 @@ data class LineAnchorFrame(
  */
 class DocAnalyzer(
     private val onFrame: (DocFrame?) -> Unit,
-    private val onLine: (List<LineAnchorFrame>) -> Unit = {}
+    private val onLine: (List<LineAnchorFrame>) -> Unit = {},
+    private val onGuides: (GuideFrame?) -> Unit = {}
 ) : ImageAnalysis.Analyzer, AutoCloseable {
 
     @Volatile
@@ -262,6 +278,23 @@ class DocAnalyzer(
     private val lineAnchors = ArrayList<LineAnchor>()
     private val MAX_LINE_ANCHORS = 4
     private var lineWasEmitted = false
+    // --- Guides magnétiques (filets H/V aimantés sur les arêtes) ---
+    /** Profils d'énergie d'arêtes (moyenne Canny par colonne / par ligne), réutilisés par frame. */
+    private var guideCols = FloatArray(0)
+    private var guideRows = FloatArray(0)
+    private var guideColMat: Mat? = null
+    private var guideRowMat: Mat? = null
+    /** Résultat des guides de la frame courante (repère écran) ; null = pas d'arête crédible. */
+    private var guideV: Float? = null
+    private var guideH: Float? = null
+    /** Vrai si [guideV]/[guideH] sont exploitables pour CETTE frame (profils calculés ou réutilisés). */
+    private var guideComputed = false
+    private var guideWasEmitted = false
+    /** Coût mesuré du calcul des guides (ms) — journalisé et régulé par [guideBudget]. */
+    private var guideMs = 0.0
+    private val guideBudget = GuideBudget()
+    /** Rotation de l'image courante (repère capteur → écran), pour les guides calculés au fond. */
+    private var imageRotDeg = 0
     /** Palier d'élargissement de la bande de recherche autour du trait (>= size ⇒ pleine image). */
     private var bandStep = 0
     /** Palier de recherche partant du centre (ou du trait) puis s'élargissant. */
@@ -341,6 +374,10 @@ class DocAnalyzer(
             val halfDetect = lockState == DocLockState.LOCKED && !wantTap
             val src = toGray(image, halfDetect) ?: return
             val rotationDeg = image.imageInfo.rotationDegrees
+            imageRotDeg = rotationDeg
+            // Guides : résultat remis à zéro à chaque frame ; seule la détection en RECHERCHE
+            // (pleine résolution, balayage exécuté) le renseignera.
+            guideComputed = false
             val srcW = src.cols()
             val srcH = src.rows()
             // Trait(s) ancré(s) : libération explicite demandée (changement de mode…).
@@ -359,7 +396,7 @@ class DocAnalyzer(
                 releaseAll()
             }
             // Mode coins manuels prioritaire : suivi LK, court-circuite la détection auto.
-            if (handleManual(now, rotationDeg, srcW, srcH, src)) return
+            if (handleManual(now, rotationDeg, srcW, srcH, src)) { clearGuides(); return }
             // Trait ancré : suivi LK des 2 points intérieurs (25 % / 75 % du segment).
             if (lineAnchors.isNotEmpty()) for (anchor in lineAnchors) trackAnchorLine(src, anchor)
             // Balayage des traits perdus après le suivi (évite la modif pendant l'itération).
@@ -591,6 +628,22 @@ class DocAnalyzer(
             stepLock(closedQuad != null || trackApprox, now)
             frameCount++
 
+            // Guides magnétiques : affichés UNIQUEMENT quand aucun quad réel n'occupe l'écran —
+            // en recherche (y compris devant la « zone suggérée », qui n'est pas un quad détecté),
+            // effacés dès qu'un quad fermé ou approximé apparaît, et hors RECHERCHE. Aucun effet
+            // sur le verrou ni sur le scoring : canal séparé de [DocFrame].
+            val showGuides = lockState == DocLockState.SEARCH && closedQuad == null && !useApprox
+            if (showGuides && guideComputed) {
+                val swap = rotationDeg == 90 || rotationDeg == 270
+                val upW = if (swap) srcH else srcW
+                val upH = if (swap) srcW else srcH
+                guideWasEmitted = true
+                postGuides(GuideFrame(guideV, guideH, upW, upH))
+            } else if (guideWasEmitted) {
+                guideWasEmitted = false
+                postGuides(null)
+            }
+
             val frame: DocFrame?
             if (quad != null) {
                 suggPrev = null; suggMiss = 0
@@ -671,18 +724,25 @@ class DocAnalyzer(
                 if (logBurst > 0) logBurst--
                 lastLogAt = now
                 val f = lastEmitted
+                // Guides : `v=`/`h=` = position écran du filet (— = aucun pic), `g=` = coût du calcul.
+                val gtxt = String.format(
+                    Locale.US, " guides v=%s h=%s g=%.2fms%s",
+                    guideV?.let { String.format(Locale.US, "%.0f", it) } ?: "-",
+                    guideH?.let { String.format(Locale.US, "%.0f", it) } ?: "-",
+                    guideMs, if (guideBudget.everyOther) " g1/2" else ""
+                )
                 // Temps plein pipeline (copie du plan Y, CLAHE, détection, netteté, projection).
                 Log.d(
                     TAG,
                     String.format(
                         Locale.US,
-                        "detect[%d] %.1f ms %s (%dx%d rot=%d) path=%s quad=%s tilt=%s lock=%s rej[aire=%d forme=%d sur %d contours] sweep=%s%s skip=%d susp=%d",
+                        "detect[%d] %.1f ms %s (%dx%d rot=%d) path=%s quad=%s tilt=%s lock=%s rej[aire=%d forme=%d sur %d contours] sweep=%s%s skip=%d susp=%d%s",
                         frameCount, elapsedMs, perfStats(), srcW, srcH, rotationDeg, lastPath,
                         if (f == null) "non" else "oui",
                         if (f == null) "-" else String.format(Locale.US, "%.1f°", f.tiltDeg),
                         lockState.name, rejArea, rejShape, seenContours,
                         maskStr(sweepMask), if (lastSweepHalf) "H" else "",
-                        sweepSkippedPasses, sweepSuspendedFrames
+                        sweepSkippedPasses, sweepSuspendedFrames, gtxt
                     )
                 )
             }
@@ -1250,6 +1310,31 @@ class DocAnalyzer(
         main.post { if (!closed) onLine(frames) }
     }
 
+    /**
+     * Publication des guides : coalescée comme [post] (le thread principal garde la dernière
+     * valeur, jamais une file de runnables si une frame est lente).
+     */
+    private val pendingGuides = java.util.concurrent.atomic.AtomicReference<GuideFrame?>(null)
+    private val guidesQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val guidesRunnable = Runnable {
+        guidesQueued.set(false)
+        val g = pendingGuides.getAndSet(null)
+        if (!closed) onGuides(g)
+    }
+
+    private fun postGuides(g: GuideFrame?) {
+        pendingGuides.set(g)
+        if (guidesQueued.compareAndSet(false, true)) main.post(guidesRunnable)
+    }
+
+    /** Efface les filets (entrée en mode manuel, ou sortie de recherche) sans laisser de reste. */
+    private fun clearGuides() {
+        if (guideWasEmitted) {
+            guideWasEmitted = false
+            postGuides(null)
+        }
+    }
+
     private fun alignCyclic(prev: List<Pt>, cand: List<Pt>): List<Pt> {
         var best = cand
         var bestD = Float.MAX_VALUE
@@ -1491,7 +1576,68 @@ class DocAnalyzer(
         // Aucun quad fermé : repli « contour ouvert » (page partiellement visible / bord coupé).
         approxQuad = approxQuadIn(canny, src, hier) ?: approxQuadIn(bw, src, hier)
         if (approxQuad != null) lastPath = "approx"
+        // Guides magnétiques : profils d'énergie calculés sur la trame Canny DÉJÀ produite par le
+        // balayage (aucun Canny, aucun clone en plus) — seulement en recherche, où ils servent.
+        if (lockState == DocLockState.SEARCH) computeGuides(canny)
         return emptyList()
+    }
+
+    /**
+     * Guides magnétiques : moyenne des contours par colonne (`dim = 0`) et par ligne (`dim = 1`)
+     * sur la trame binaire du balayage, puis meilleur pic crédible autour du centre de l'écran.
+     * Les deux profils tiennent en deux [Core.reduce] natifs (pas de boucle Kotlin sur les pixels).
+     * Coût mesuré ([guideMs]) ; au-delà de [GuideBudget.BUDGET_MS], le calcul saute une frame sur
+     * deux et réaffiche les positions précédentes.
+     */
+    private fun computeGuides(canny: Mat) {
+        val w = canny.cols(); val h = canny.rows()
+        guideComputed = true            // par défaut : on réutilise les positions précédentes
+        if (w < 32 || h < 32) return
+        if (!guideBudget.due(frameCount)) return
+        val t = SystemClock.elapsedRealtimeNanos()
+        val colMat = colProfileMat(w)
+        val rowMat = rowProfileMat(h)
+        if (colMat == null || rowMat == null) return
+        val cols = if (guideCols.size == w) guideCols else FloatArray(w).also { guideCols = it }
+        val rows = if (guideRows.size == h) guideRows else FloatArray(h).also { guideRows = it }
+        try {
+            Core.reduce(canny, colMat, 0, Core.REDUCE_AVG, CvType.CV_32F)
+            Core.reduce(canny, rowMat, 1, Core.REDUCE_AVG, CvType.CV_32F)
+            colMat.get(0, 0, cols)
+            rowMat.get(0, 0, rows)
+        } catch (t2: Throwable) {
+            Log.w(TAG, "guides (profils) : ${t2.message}")
+            return
+        }
+        // Colonne/ligne de la trame CAPTEUR → filet en repère ÉCRAN (rotation 90/270 échange les axes).
+        val swap = imageRotDeg == 90 || imageRotDeg == 270
+        val cx = GuideFinder.pick(cols, w, w / 2f, GuideFinder.WINDOW_FRAC * w)
+        val cy = GuideFinder.pick(rows, h, h / 2f, GuideFinder.WINDOW_FRAC * h)
+        guideV = null; guideH = null
+        if (cx != null) {
+            val (up, _) = DocGeometry.rotateToUpright(listOf(Pt(cx, h / 2f)), imageRotDeg, w, h)
+            val p = up.first()
+            if (swap) guideH = p.y else guideV = p.x
+        }
+        if (cy != null) {
+            val (up, _) = DocGeometry.rotateToUpright(listOf(Pt(w / 2f, cy)), imageRotDeg, w, h)
+            val p = up.first()
+            if (swap) guideV = p.x else guideH = p.y
+        }
+        guideMs = (SystemClock.elapsedRealtimeNanos() - t) / 1_000_000.0
+        guideBudget.observe(guideMs.toFloat())
+    }
+
+    private fun colProfileMat(w: Int): Mat? {
+        var m = guideColMat
+        if (m == null || m.cols() != w) { m?.release(); m = Mat(1, w, CvType.CV_32F); guideColMat = m }
+        return m
+    }
+
+    private fun rowProfileMat(h: Int): Mat? {
+        var m = guideRowMat
+        if (m == null || m.rows() != h) { m?.release(); m = Mat(h, 1, CvType.CV_32F); guideRowMat = m }
+        return m
     }
 
     private fun suggCompatible(a: List<Pt>, b: List<Pt>, w: Int, h: Int): Boolean {
@@ -1886,6 +2032,8 @@ class DocAnalyzer(
         enabled = false
         gray?.release(); blurred?.release(); edges?.release(); enhanced?.release(); hierarchy?.release(); kernel?.release(); adaptive?.release(); lap?.release()
         gray = null; blurred = null; edges = null; enhanced = null; hierarchy = null; kernel?.release(); kernel = null; adaptive = null; lap = null
+        guideColMat?.release(); guideColMat = null
+        guideRowMat?.release(); guideRowMat = null
         manualPrev?.release(); manualPrev = null
         for (a in lineAnchors) a.prev?.release()
         lineAnchors.clear()
@@ -2050,5 +2198,115 @@ internal object SweepPolicy {
         mag > FAST_RAD_S && fastSinceNs <= 0L -> nowNs
         mag <= FAST_RAD_S -> 0L
         else -> fastSinceNs
+    }
+}
+
+/**
+ * Détection du filet magnétique sur un profil d'énergie d'arêtes, **pure** (aucune dépendance
+ * OpenCV/Android) pour rester testable en JVM.
+ *
+ * Le profil est la moyenne des contours par colonne (ou par ligne) sur la trame Canny du balayage,
+ * en unités 0..255. On ne regarde qu'une fenêtre autour du centre de l'écran : l'utilisateur vise
+ * le centre, un pic lointain n'aide pas à cadrer. Un pic n'est retenu que s'il dépasse à la fois un
+ * seuil absolu et un multiple de la moyenne de la fenêtre (une zone de texte dense relève la
+ * moyenne et donc le seuil : elle ne snappe pas toute seule). Parmi des colonnes à égalité
+ * (plateau d'un bord épaissi par la dilatation du balayage), la plus proche du centre gagne, puis
+ * le centroïde du plateau donne la position sous-pixel.
+ */
+internal object GuideFinder {
+
+    /** Demi-fenêtre de recherche autour du centre, en fraction de la longueur du profil (≈ ±12 %). */
+    const val WINDOW_FRAC = 0.12f
+
+    /**
+     * Seuil relatif : le pic doit valoir k × la moyenne de la fenêtre. Calé à 2,2 sur banc hôte :
+     * un bord franc (3-6 % de la fenêtre) passe largement, alors qu'un plateau large — intérieur
+     * d'un bloc de texte, où toutes les colonnes se valent — ne peut plus passer (un plateau qui
+     * couvre plus de ~45 % de la fenêtre plafonne à 2,2 × la moyenne).
+     */
+    const val K_LOCAL = 2.2f
+
+    /** Seuil absolu (unités 0..255) : ≈ 8 % de l'axe couvert par des arêtes. */
+    const val ABS_MIN = 20f
+
+    /** Colonnes à ≥ ce facteur du maximum : départagées par la proximité du centre. */
+    private const val TIE_FRAC = 0.9f
+
+    /** Demi-largeur (px) du plateau dont on prend le centroïde pour affiner la position. */
+    private const val RUN_MAX = 4
+
+    /**
+     * Meilleur pic de [profile] (les [n] premières valeurs) dans `[center ± halfWindow]`.
+     * @return position en pixels (sous-pixel) ou null si aucun pic crédible.
+     */
+    fun pick(profile: FloatArray, n: Int, center: Float, halfWindow: Float): Float? {
+        if (n < 8 || profile.size < n) return null
+        val hw = halfWindow.coerceAtLeast(2f)
+        val lo = (center - hw).toInt().coerceIn(0, n - 1)
+        val hi = (center + hw).toInt().coerceIn(0, n - 1)
+        if (hi - lo < 4) return null
+        var sum = 0.0
+        var maxV = 0f
+        for (i in lo..hi) {
+            val v = profile[i]
+            sum += v
+            if (v > maxV) maxV = v
+        }
+        val mean = (sum / (hi - lo + 1)).toFloat()
+        val thr = maxOf(ABS_MIN, K_LOCAL * mean)
+        if (maxV < thr) return null
+        val tie = maxV * TIE_FRAC
+        var best = -1
+        var bestD = Float.MAX_VALUE
+        for (i in lo..hi) {
+            if (profile[i] < tie) continue
+            val d = kotlin.math.abs(i - center)
+            if (d < bestD) { bestD = d; best = i }
+        }
+        if (best < 0) return null
+        var acc = 0f
+        var wsum = 0f
+        val r0 = (best - RUN_MAX).coerceAtLeast(lo)
+        val r1 = (best + RUN_MAX).coerceAtMost(hi)
+        for (i in r0..r1) {
+            val v = profile[i]
+            if (v < tie) continue
+            acc += i * v
+            wsum += v
+        }
+        return if (wsum > 0f) acc / wsum else best.toFloat()
+    }
+}
+
+/**
+ * Budget du calcul des guides, **pur** et testable en JVM : si le coût mesuré dépasse [budgetMs],
+ * le profil n'est recalculé qu'une frame sur deux (les positions précédentes restent affichées, un
+ * filet d'alignement peut vieillir de 50 ms sans gêner) ; retour au plein régime sous [resumeMs],
+ * l'écart entre les deux seuils évitant l'oscillation.
+ */
+internal class GuideBudget(
+    private val budgetMs: Float = 2.5f,
+    private val resumeMs: Float = 1.2f
+) {
+    /** Vrai quand le calcul est passé à une frame sur deux. */
+    var everyOther = false
+        private set
+
+    /** Frames où le calcul a été sauté par le budget (diagnostic). */
+    var skipped = 0L
+        private set
+
+    /** Le calcul doit-il tourner à la frame [frame] ? */
+    fun due(frame: Long): Boolean {
+        if (!everyOther) return true
+        if (frame % 2L == 0L) return true
+        skipped++
+        return false
+    }
+
+    /** Intègre le coût mesuré de la dernière frame calculée. */
+    fun observe(costMs: Float) {
+        if (!everyOther && costMs > budgetMs) everyOther = true
+        else if (everyOther && costMs < resumeMs) everyOther = false
     }
 }
