@@ -851,6 +851,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
      */
     fun docLockTap(viewPos: Offset) {
         val frame = docFrameState.value
+        // Cadre de repli « zone suggérée » : un tap simple le transforme en quad manuel verrouillé.
+        if (frame?.suggested == true && rootSize.width > 0 && rootSize.height > 0) {
+            val vq = DocGeometry.mapToView(frame.quad, frame.width, frame.height,
+                rootSize.width.toFloat(), rootSize.height.toFloat())
+            if (vq.size == 4) {
+                docAnalyzer.requestSetManualQuad(vq, rootSize.width.toFloat(), rootSize.height.toFloat())
+            }
+            return
+        }
         if (frame == null) {
             docAnalyzer.requestUnlock()
             return
@@ -1638,6 +1647,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 )
                 docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
                 // Quad approximé : jamais l'état vert « aligné » (ce n'est pas une cible fiable).
+                docFrameNow.suggested == true -> Triple("Zone suggérée — touchez pour cadrer", Color(0xFFFFC400), Color(0x6605070F))
                 docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
                 else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
@@ -2617,7 +2627,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                 // Coordonnées converties en px ÉCRAN ici : les seuils du tracker (SNAP, MOVE_ENTER…)
                 // sont écrits en px écran, les nourrir en px image les multipliait par ~4,83.
                 val key = pub?.postNs ?: -1L
-                if (key != fedPostNs[0] && pub != null) {
+                if (key != fedPostNs[0] && pub != null && !pub.suggested) {
                     val vs = viewSize.value
                     val p = if (vs.width > 0 && vs.height > 0)
                         DocGeometry.mapToView(pub.quad, pub.width, pub.height, vs.width.toFloat(), vs.height.toFloat())

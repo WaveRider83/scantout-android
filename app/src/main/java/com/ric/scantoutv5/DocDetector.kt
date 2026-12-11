@@ -13,6 +13,8 @@ import org.opencv.core.MatOfPoint
 import org.opencv.core.Core
 import org.opencv.core.MatOfDouble
 import org.opencv.core.MatOfPoint2f
+import org.opencv.core.MatOfInt4
+import org.opencv.core.RotatedRect
 import org.opencv.core.Rect
 import org.opencv.core.Size
 import org.opencv.imgproc.CLAHE
@@ -36,6 +38,8 @@ data class DocFrame(
     val lockState: DocLockState = DocLockState.SEARCH,
     /** Âge du verrou en ms (0 hors VERROUILLÉ). */
     val lockAgeMs: Long = 0L,
+    /** Cadre de repli : plus grande région contrastée (suggéré, jamais un verrou). */
+    val suggested: Boolean = false,
     /** Quad APPROXIMÉ (contour ouvert) : affichage seul, jamais de verrou, d'haptique ni de capture. */
     val approx: Boolean = false,
     /** true si ce quad est issu d'un ancrage manuel (double tap), pas de la détection auto. */
@@ -541,6 +545,23 @@ class DocAnalyzer(
                 lastValidAt = now
                 lastEmitted = frame
                 post(frame)
+            } else if (lockState == DocLockState.SEARCH) {
+                // Repli « région dominante » : rien de trouvé ⇒ on PROPOSE la plus grosse zone
+                // contrastée (pointillés, tap pour valider). Une trame sur deux suffit.
+                val sugg = if (frameCount % 2L == 0L) dominantRegionQuad(src) else null
+                if (sugg != null) {
+                    val (upright, dims) = DocGeometry.rotateToUpright(sugg, rotationDeg, srcW, srcH)
+                    lastEmitted = DocFrame(
+                        upright, dims.first, dims.second, 0f, false, Float.NaN,
+                        DocLockState.SEARCH, 0L, approx = true, rotDeg = rotationDeg,
+                        conf = FloatArray(4), suggested = true
+                    )
+                    post(lastEmitted)
+                } else if (now - lastValidAt > holdMs() && lastEmitted != null) {
+                    lastQuad = null
+                    lastEmitted = null
+                    post(null)
+                }
             } else if (now - lastValidAt > holdMs() && lastEmitted != null) {
                 lastQuad = null
                 // Brève mémoire : évite le clignotement du quad sur une frame ratée.
@@ -1263,6 +1284,65 @@ class DocAnalyzer(
         approxQuad = approxQuadIn(canny, src, hier) ?: approxQuadIn(bw, src, hier)
         if (approxQuad != null) lastPath = "approx"
         return emptyList()
+    }
+
+    /**
+     * Repli « région dominante » : quand aucun quad n'est trouvé (document sans contour fermé —
+     * papier sur clavier, faible contraste…), on cherche la plus grande zone contrastée de la
+     * trame (Otsu sur une version réduite) et on propose son rectangle englobant comme cadre
+     * — suggestion affichée en pointillés, acceptée par tap. Cheap : ~1/8 des pixels.
+     */
+    private fun dominantRegionQuad(src: Mat): List<Pt>? {
+        val sw = 320
+        val sh = (src.rows().toFloat() * sw / src.cols()).toInt().coerceAtLeast(1)
+        val small = Mat()
+        try {
+            Imgproc.resize(src, small, Size(sw.toDouble(), sh.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+            var bestRect: RotatedRect? = null
+            var bestArea = 0.0
+            val minArea = sw.toDouble() * sh.toDouble() * 0.12
+            for (invert in booleanArrayOf(false, true)) {
+                val bw = Mat()
+                val contours = ArrayList<MatOfPoint>()
+                val hier = MatOfInt4()
+                try {
+                    Imgproc.threshold(small, bw, 0.0, 255.0,
+                        (if (invert) Imgproc.THRESH_BINARY_INV else Imgproc.THRESH_BINARY) or Imgproc.THRESH_OTSU)
+                    Imgproc.findContours(bw, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+                    for (c in contours) {
+                        val a = Imgproc.contourArea(c)
+                        if (a < minArea) continue
+                        val f2 = MatOfPoint2f(*c.toArray())
+                        try {
+                            val rr = Imgproc.minAreaRect(f2)
+                            val ra = (rr.size.width * rr.size.height).toDouble()
+                            if (ra < minArea) continue
+                            if (a / ra < 0.45) continue // trop de trous : pas un objet plein
+                            val sideMax = maxOf(rr.size.width, rr.size.height)
+                            val sideMin = minOf(rr.size.width, rr.size.height).coerceAtLeast(1.0)
+                            if (sideMax / sideMin > 8.0) continue
+                            if (ra > bestArea) { bestArea = ra; bestRect = rr }
+                        } finally { f2.release() }
+                    }
+                } finally {
+                    bw.release(); hier.release()
+                    contours.forEach { it.release() }
+                }
+            }
+            val rect = bestRect ?: return null
+            val pts = MatOfPoint2f()
+            Imgproc.boxPoints(rect, pts)
+            val scaleX = src.cols().toFloat() / sw
+            val scaleY = src.rows().toFloat() / sh
+            val out = pts.toArray().map { Pt(it.x.toFloat() * scaleX, it.y.toFloat() * scaleY) }
+            pts.release()
+            return out
+        } catch (t: Throwable) {
+            Log.w(TAG, "dominantRegionQuad : ${t.message}")
+            return null
+        } finally {
+            small.release()
+        }
     }
 
     /**
