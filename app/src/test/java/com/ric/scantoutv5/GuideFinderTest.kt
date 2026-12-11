@@ -72,6 +72,40 @@ class GuideFinderTest {
     fun profil_trop_court_est_refuse() {
         assertNull(GuideFinder.pick(FloatArray(4) { 255f }, 4, 2f, 1f))
     }
+
+    // --- repli « hors fenêtre » (pickAny) : c'est ce qui débloque le filet VERTICAL ------------
+
+    @Test
+    fun bord_de_feuille_hors_fenetre_est_trouve_par_le_repli() {
+        // Cas réel : document qui remplit le cadre ⇒ son bord vertical est à ~2 % de l'axe, très
+        // loin de la fenêtre ±12 % du centre. pick() ne le voit pas (test ci-dessus), pickAny oui.
+        val p = profile(540, 8 to 220f, 9 to 220f)
+        assertNull(GuideFinder.pick(p, p.size, center = 270f, halfWindow = 65f))
+        val x = GuideFinder.pickAny(p, p.size)
+        assertEquals(8.5f, x!!, 0.6f)
+    }
+
+    @Test
+    fun repli_refuse_un_plateau_de_texte() {
+        // Bloc de texte : moyenne élevée partout, aucun pic ≥ 3 × la moyenne ⇒ pas de filet fantôme.
+        val p = FloatArray(540) { 30f }
+        for (i in 200..340) p[i] = 40f
+        assertNull(GuideFinder.pickAny(p, p.size))
+    }
+
+    @Test
+    fun repli_ignore_les_bords_de_l_image() {
+        // Les 3 premiers/derniers pixels sont une bande morte (bord du capteur, pas une arête).
+        val p = profile(540, 0 to 255f, 1 to 255f, 539 to 255f)
+        assertNull(GuideFinder.pickAny(p, p.size))
+    }
+
+    @Test
+    fun repli_prend_le_pic_le_plus_fort_du_profil() {
+        val p = profile(540, 100 to 120f, 101 to 120f, 400 to 240f, 401 to 240f)
+        val x = GuideFinder.pickAny(p, p.size)!!
+        assertEquals(400.5f, x, 0.6f)
+    }
 }
 
 /**

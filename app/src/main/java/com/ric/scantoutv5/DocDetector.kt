@@ -125,7 +125,8 @@ data class GuideFrame(
 class DocAnalyzer(
     private val onFrame: (DocFrame?) -> Unit,
     private val onLine: (List<LineAnchorFrame>) -> Unit = {},
-    private val onGuides: (GuideFrame?) -> Unit = {}
+    private val onGuides: (GuideFrame?) -> Unit = {},
+    private val onMagnet: (MagnetInfo) -> Unit = {}
 ) : ImageAnalysis.Analyzer, AutoCloseable {
 
     @Volatile
@@ -182,6 +183,28 @@ class DocAnalyzer(
     private var acquireSteps = 0
     /** Candidats de la dernière frame, en repère capteur ET en repère écran (hit-test du tap). */
     private var lastCands: List<Pair<List<Pt>, List<Pt>>> = emptyList()
+    /** Candidats de la dernière frame avec leur géométrie ÉCRAN, pour l'accroche magnétique. */
+    private var lastCandsUpright: List<Pair<QuadCand, List<Pt>>> = emptyList()
+    /**
+     * Centre du cadre flottant (px image REDRESSÉE, même repère que [DocFrame.quad]) poussé par
+     * l'overlay. `NaN` = cadre flottant inactif (overlay démonté, mode OFF) : aucune accroche.
+     */
+    @Volatile private var floatCenterX = Float.NaN
+    @Volatile private var floatCenterY = Float.NaN
+    /** Dimensions (px) de l'image redressée de la dernière frame analysée ; 0 = inconnu. */
+    @Volatile private var uprightW = 0
+    @Volatile private var uprightH = 0
+    /** Rotation (degrés) appliquée pour passer de l'image brute à l'image redressée. */
+    @Volatile private var uprightRot = 0
+    /** Candidat retenu par l'accroche magnétique à la frame courante (brut + écran). */
+    private var magnetCand: QuadCand? = null
+    private var magnetCandUpright: List<Pt>? = null
+    private var magnetInZone = false
+    private var magnetArmedAt = 0L
+    private var magnetLockSent = false
+    /** Quad approximé de la frame PRÉCÉDENTE (repère capteur) : cohérence inter-frames du mode ouvert. */
+    private var lastApprox: List<Pt>? = null
+    private var lastApproxAt = 0L
     /** Confiance par coin du dernier quad publié par [stabilize] (null = inconnue). */
     private var lastConf: FloatArray? = null
     /** Quad approximé de la dernière frame (contour ouvert), null quand un quad fermé est trouvé. */
@@ -343,6 +366,35 @@ class DocAnalyzer(
         fastSinceNs = SweepPolicy.trackFast(fastSinceNs, mag, SystemClock.elapsedRealtimeNanos())
     }
 
+    /**
+     * Position du cadre flottant (px image REDRESSÉE), poussée par l'overlay à chaque vsync.
+     * Consommée en RECHERCHE pour l'accroche magnétique : le premier candidat du balayage dont le
+     * bord passe à moins de `MagneticSnap.SNAP_DIST_RATIO × diagonale` du centre du cadre devient
+     * la cible préférée (verrouillage direct par le circuit habituel, sans tap).
+     */
+    fun setFloatingFrame(cx: Float, cy: Float) {
+        floatCenterX = cx
+        floatCenterY = cy
+    }
+
+    /** Cadre flottant inactif : plus d'accroche (changement de mode, sortie de l'écran caméra). */
+    fun clearFloatingFrame() {
+        floatCenterX = Float.NaN
+        floatCenterY = Float.NaN
+    }
+
+    /** Dimensions (px) de l'image redressée de la dernière frame analysée (0 = pas encore de frame). */
+    fun uprightWidth(): Int = uprightW
+    fun uprightHeight(): Int = uprightH
+    /** Rotation (degrés) de l'image redressée de la dernière frame (0 = inconnu). */
+    fun uprightRotDeg(): Int = uprightRot
+
+    /** Publication d'un signal d'accroche (transitions uniquement) sur le thread principal. */
+    private fun emitMagnet(cx: Float, cy: Float, zoneEntry: Boolean, locked: Boolean) {
+        val info = MagnetInfo(cx, cy, zoneEntry, locked)
+        main.post { if (!closed) onMagnet(info) }
+    }
+
     /** « 101 » = passes Canny 1 et 3 lancées, 2 sautée par le throttle (bits masqués). */
     private fun maskStr(mask: Int): String =
         "${if (mask and 1 != 0) 1 else 0}${if (mask and 2 != 0) 1 else 0}${if (mask and 4 != 0) 1 else 0}"
@@ -375,6 +427,13 @@ class DocAnalyzer(
             guideComputed = false
             val srcW = src.cols()
             val srcH = src.rows()
+            // Dimensions de l'image REDRESSÉE : base du repère publié à l'overlay (DocFrame) et du
+            // cadre flottant (accroche magnétique) — l'UI en a besoin même en RECHERCHE, où aucun
+            // DocFrame n'est publié.
+            val swapDims = rotationDeg == 90 || rotationDeg == 270
+            uprightW = if (swapDims) srcH else srcW
+            uprightH = if (swapDims) srcW else srcH
+            uprightRot = rotationDeg
             // Trait(s) ancré(s) : libération explicite demandée (changement de mode…).
             if (pendingLineClear) {
                 pendingLineClear = false
@@ -448,6 +507,11 @@ class DocAnalyzer(
                     cands.also { cs ->
                         // Mêmes candidats dans le repère écran, pour le hit-test du tap.
                         lastCands = cs.map { it.pts to DocGeometry.rotateToUpright(it.pts, rotationDeg, srcW, srcH).first }
+                        // …et pour l'accroche magnétique (qui travaille en repère ÉCRAN, comme le
+                        // cadre flottant publié par l'overlay).
+                        lastCandsUpright = cs.map { c ->
+                            c to DocGeometry.rotateToUpright(c.pts, rotationDeg, srcW, srcH).first
+                        }
                     }
                 }
             } else emptyList()
@@ -565,6 +629,28 @@ class DocAnalyzer(
             if (tapAt != null) lockOrReleaseAt(tapAt, rotationDeg, now)
 
             val diag = kotlin.math.hypot(srcW.toDouble(), srcH.toDouble()).toFloat()
+            // ---------------------------------------------------------------------------------
+            // Accroche magnétique (RECHERCHE uniquement) : les candidats DÉJÀ calculés par le
+            // balayage sont comparés à la position du cadre flottant publiée par l'overlay. Aucun
+            // Canny, aucun seuil, aucun contour supplémentaire — juste une distance point/polygone.
+            // Le candidat retenu devient la cible PRÉFÉRÉE de [stabilize], donc le verrou suit le
+            // circuit habituel (CADÉ puis VERROUILLÉ, 2-3 frames cohérentes) : « verrouillage
+            // direct » = sans tap, pas = sans critère.
+            // ---------------------------------------------------------------------------------
+            magnetCand = null
+            magnetCandUpright = null
+            if (lockState == DocLockState.SEARCH && candidates.isNotEmpty() && !floatCenterX.isNaN()) {
+                val centerUp = Pt(floatCenterX, floatCenterY)
+                var bestD = Float.MAX_VALUE
+                for ((c, up) in lastCandsUpright) {
+                    val d = MagneticSnap.distanceToQuad(centerUp, up)
+                    if (d < bestD) { bestD = d; magnetCand = c; magnetCandUpright = up }
+                }
+                if (bestD > diag * MagneticSnap.SNAP_DIST_RATIO) {
+                    magnetCand = null
+                    magnetCandUpright = null
+                }
+            }
             // Trait ancré : la recherche se resserre sur une bande autour du trait, élargie
             // progressivement (paliers BAND_RATIOS) jusqu'à couvrir toute l'image si rien n'y est
             // trouvé. Sans trait ancré : comportement d'origine inchangé.
@@ -590,7 +676,10 @@ class DocAnalyzer(
                 (lineAnchors.sumOf { (it.a.x + it.b.x).toDouble() } / (2.0 * lineAnchors.size)).toFloat(),
                 (lineAnchors.sumOf { (it.a.y + it.b.y).toDouble() } / (2.0 * lineAnchors.size)).toFloat()
             )
-            val stabil = if (tracked != null) null else stabilize(pool, rotationDeg, now, srcW, srcH, lineCenter)
+            // L'accroche magnétique ne s'applique pas quand un trait ancré resserre la recherche
+            // (le trait est une intention explicite de l'utilisateur, il reste prioritaire).
+            val magnetic = if (lineAnchors.isEmpty()) magnetCand else null
+            val stabil = if (tracked != null) null else stabilize(pool, rotationDeg, now, srcW, srcH, lineCenter, magnetic)
             val closedRaw = tracked ?: stabil?.pts
             // Confiance par coin de la MESURE courante : null quand le quad vient du suivi LK
             // (aucun contour à interroger) — le tracker la traite alors comme inconnue.
@@ -618,10 +707,44 @@ class DocAnalyzer(
             // Verroué : si aucun quad fermé n'est trouvé (flou de mouvement…), on suit le quad
             // approximé comme « prothèse » d'affichage — ni capture ni haptique (useApprox), mais le verrou ne décroche pas.
             val trackApprox = closedQuad == null && lockState == DocLockState.LOCKED && approx != null
-            val useApprox = (closedQuad == null && lockState == DocLockState.SEARCH && approx != null) || trackApprox
+            // Mode unique relâché : le CONTOUR OUVERT est une voie de détection de PREMIÈRE CLASSE
+            // (en plus de Canny et du seuillage adaptatif). Il peut donc faire avancer la machine de
+            // verrou — mais seulement s'il est GÉOMÉTRIQUEMENT COHÉRENT avec la frame précédente
+            // (≤ 3 % de diagonale de déplacement) : c'est la même exigence de cohérence
+            // inter-frames que pour un quad fermé, elle évite les faux verrous sur un contour qui
+            // saute. Le drapeau `approx` reste posé ⇒ capture et AF automatique conservent leur
+            // garde actuelle (un quad approximé ne se capture pas).
+            val approxStable = approx != null && isApproxStable(approx, diag)
+            lastApprox = approx
+            lastApproxAt = if (approx != null) now else 0L
+            val approxLockable = closedQuad == null && approx != null && approxStable
+            val useApprox = (closedQuad == null && lockState != DocLockState.LOCKED && approx != null) || trackApprox
             val quad = closedQuad ?: if (useApprox) approx else null
-            stepLock(closedQuad != null || trackApprox, now)
+            stepLock(closedQuad != null || trackApprox || approxLockable, now)
             frameCount++
+
+            // Signal d'accroche magnétique : uniquement des TRANSITIONS (tick doux à l'entrée dans
+            // la zone, tick fort au verrouillage effectif). Ré-armé après ≥ 1 s hors zone.
+            val hitUp = magnetCandUpright
+            when {
+                lockState == DocLockState.LOCKED && magnetInZone && !magnetLockSent && hitUp != null -> {
+                    magnetLockSent = true
+                    val c = centroid(hitUp)
+                    emitMagnet(c.x, c.y, zoneEntry = false, locked = true)
+                }
+                hitUp != null && !magnetInZone -> {
+                    magnetInZone = true
+                    magnetLockSent = false
+                    if (now - magnetArmedAt >= MAGNET_REARM_MS) {
+                        val c = centroid(hitUp)
+                        emitMagnet(c.x, c.y, zoneEntry = true, locked = false)
+                    }
+                }
+                hitUp == null && magnetInZone && lockState != DocLockState.LOCKED -> {
+                    magnetInZone = false
+                    magnetArmedAt = now
+                }
+            }
 
             // Guides magnétiques : affichés UNIQUEMENT quand aucun quad réel n'occupe l'écran —
             // en recherche (y compris devant la « zone suggérée », qui n'est pas un quad détecté),
@@ -924,10 +1047,23 @@ class DocAnalyzer(
      * trait ancré) puis le rayon s'élargit progressivement si rien n'y est trouvé (voir [pickInitial]).
      */
     private fun stabilize(
-        cands: List<QuadCand>, rot: Int, now: Long, w: Int, h: Int, center: Pt? = null
+        cands: List<QuadCand>, rot: Int, now: Long, w: Int, h: Int, center: Pt? = null,
+        preferred: QuadCand? = null
     ): QuadCand? {
         if (cands.isEmpty()) return null
         val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
+        // Accroche magnétique : en RECHERCHE, le candidat sous le cadre flottant est adopté tel
+        // quel (pas de distance au précédent : on n'a précisément pas encore de cible). Le reste du
+        // circuit (CADÉ → VERROUILLÉ) s'applique ensuite sans modification.
+        if (preferred != null && lockState == DocLockState.SEARCH) {
+            lastQuad = preferred.pts
+            lastQuadRot = rot
+            lastQuadAt = now
+            lastConf = preferred.conf?.copyOf()
+            acquireSteps = 0
+            centerStep = 0
+            return preferred
+        }
         val prev = lastQuad
         if (prev == null || lastQuadRot != rot || now - lastQuadAt > 1500L) {
             val pick = pickInitial(cands, w, h, center) ?: return null
@@ -1323,6 +1459,27 @@ class DocAnalyzer(
         return d / minOf(a.size, b.size)
     }
 
+    /** Centroïde d'un polygone (repère de ses points). */
+    private fun centroid(pts: List<Pt>): Pt {
+        if (pts.isEmpty()) return Pt(0f, 0f)
+        var x = 0f
+        var y = 0f
+        for (p in pts) { x += p.x; y += p.y }
+        return Pt(x / pts.size, y / pts.size)
+    }
+
+    /**
+     * Cohérence inter-frames d'un quad APPROXIMÉ : il doit être resté à ≤ 3 % de la diagonale de sa
+     * position précédente (alignement cyclique des sommets) et vu il y a moins de 400 ms. Sans cette
+     * exigence, un contour ouvert qui « saute » d'un objet à l'autre déclencherait un verrou.
+     */
+    private fun isApproxStable(approx: List<Pt>, diag: Float): Boolean {
+        val prev = lastApprox ?: return false
+        if (SystemClock.elapsedRealtime() - lastApproxAt > 400L) return false
+        if (prev.size != 4 || approx.size != 4) return false
+        return meanVertexDist(prev, alignCyclic(prev, approx)) <= diag * APPROX_STABLE_RATIO
+    }
+
     /** HOLD effectif : court en recherche, long quand la cible est verrouillée. */
     private fun holdMs(): Long = if (lockState == DocLockState.LOCKED) LOCK_HOLD_MS else HOLD_MS
 
@@ -1504,15 +1661,15 @@ class DocAnalyzer(
         // frame sur deux, passe 3 une frame sur quatre (voir [SweepPolicy]) — sur une scène à
         // faible contraste c'est la voie « adaptive » qui gagne de toute façon, et sur 3 passes
         // les deux dernières ne payaient que pour être jetées.
-        val sweepArea = 0.03
-        val sweepAngleDev = 45f
+        val sweepArea = 0.008      // mode unique relâché : aire min 0,8 % du frame
+        val sweepAngleDev = 50f    // … et 50° de tolérance angulaire
         val sweepRect = 0.52f
         val sweepCanny = arrayOf(
             doubleArrayOf(40.0, 120.0),
             doubleArrayOf(25.0, 80.0),
             doubleArrayOf(12.0, 45.0)
         )
-        val sensAdaptiveC = 6.0
+        val sensAdaptiveC = 4.0
         // Égalisation de contraste locale AVANT tout : les bords du papier ressortent même en faible
         // lumière. Même image rehaussée pour les deux voies (Canny et seuillage adaptatif).
         val c = clahe
@@ -1576,17 +1733,29 @@ class DocAnalyzer(
             return
         }
         // Colonne/ligne de la trame CAPTEUR → filet en repère ÉCRAN (rotation 90/270 échange les axes).
+        // La fenêtre ±12 % du centre ne voit que les arêtes qui passent près du milieu de l'axe :
+        // les BORDS de la feuille (le cas le plus utile en cadrage document) en sont exclus. Repli
+        // [GuideFinder.pickAny] (seuil global plus strict) pour ces arêtes franches hors fenêtre —
+        // c'est ce qui rend le filet VERTICAL détectable en portrait, où il tombe aux extrémités de
+        // l'axe capteur (mesuré : h ≈ 493/522 systématique, v toujours nul avant ce repli).
         val swap = imageRotDeg == 90 || imageRotDeg == 270
-        val cx = GuideFinder.pick(cols, w, w / 2f, GuideFinder.WINDOW_FRAC * w)
-        val cy = GuideFinder.pick(rows, h, h / 2f, GuideFinder.WINDOW_FRAC * h)
+        // Trame RÉDUITE (demi-résolution) : coordonnées ramenées au repère plein cadre avant de
+        // projeter, sinon le filet est publié à la moitié de sa position réelle.
+        val scale = if (lastSweepHalf) 2 else 1
+        val fw = w * scale
+        val fh = h * scale
+        val cx = (GuideFinder.pick(cols, w, w / 2f, GuideFinder.WINDOW_FRAC * w)
+            ?: GuideFinder.pickAny(cols, w))?.times(scale)
+        val cy = (GuideFinder.pick(rows, h, h / 2f, GuideFinder.WINDOW_FRAC * h)
+            ?: GuideFinder.pickAny(rows, h))?.times(scale)
         guideV = null; guideH = null
         if (cx != null) {
-            val (up, _) = DocGeometry.rotateToUpright(listOf(Pt(cx, h / 2f)), imageRotDeg, w, h)
+            val (up, _) = DocGeometry.rotateToUpright(listOf(Pt(cx, fh / 2f)), imageRotDeg, fw, fh)
             val p = up.first()
             if (swap) guideH = p.y else guideV = p.x
         }
         if (cy != null) {
-            val (up, _) = DocGeometry.rotateToUpright(listOf(Pt(w / 2f, cy)), imageRotDeg, w, h)
+            val (up, _) = DocGeometry.rotateToUpright(listOf(Pt(fw / 2f, cy)), imageRotDeg, fw, fh)
             val p = up.first()
             if (swap) guideV = p.x else guideH = p.y
         }
@@ -1947,7 +2116,14 @@ class DocAnalyzer(
         private const val LOG_INTERVAL_MS = 1_000L
         /** Nombre de frames journalisées à chaque analyse au démarrage (médiane mesurable sur 20 frames). */
         private const val BURST_FRAMES = 20
-        private const val MIN_AREA_RATIO = 0.05
+        /**
+         * Mode unique relâché (option B, déc. 2026) : plus de paliers « strict / tolérant » — une
+         * seule politique, plus permissive. Aire minimale 0,8 % du frame (au lieu de 5 %) : un
+         * ticket tenu à distance ou un demi-cadre reste un candidat ; le score de forme et la
+         * cohérence inter-frames font le tri (faux quads écartés par les angles, la
+         * rectangularité et le support de contour, pas par la taille).
+         */
+        private const val MIN_AREA_RATIO = 0.008
         // Verrou de cible : CADÉ dès la 1re frame, VERROUILLÉ après 80 ms de CADÉ, HOLD 1500 ms
         // verrouillé, rayon d'acceptation 0.35 × diagonale, perte après 3 frames sans cible.
         // R4 : 2 frames + 150 ms coûtaient ~200-280 ms mesurés (cf. logs `lock acquisition=`) ;
@@ -1967,7 +2143,10 @@ class DocAnalyzer(
         private const val ADAPTIVE_BLOCK = 51
         private const val ADAPTIVE_C = 9.0
         // Score de forme des quads candidats (angles droits + remplissage du minAreaRect).
-        private const val MAX_ANGLE_DEV_DEG = 38f
+        // 50° de tolérance angulaire (mode unique relâché) : photos prises de biais, perspective
+        // forte et coins légèrement arrondis passent ; la rectangularité et le support de contour
+        // restent les garde-fous anti faux positifs.
+        private const val MAX_ANGLE_DEV_DEG = 50f
         private const val MIN_RECTANGULARITY = 0.62f
         // Quad approximé (contour ouvert) : tolérance angulaire et remplissage minimal du triangle.
         private const val SUPPORT_MIN_RATIO = 0.75f
@@ -1982,6 +2161,13 @@ class DocAnalyzer(
         private const val APPROX_EPS = 0.03
         private const val APPROX_MAX_ANGLE_DEV = 42f
         private const val APPROX_TRI_FILL = 0.45f
+        /**
+         * Cohérence inter-frames exigée d'un quad approximé pour qu'il compte comme cible valable
+         * (voir [isApproxStable]) : 3 % de la diagonale entre deux frames consécutives.
+         */
+        private const val APPROX_STABLE_RATIO = 0.03f
+        /** Ré-armement du tick d'entrée en zone magnétique : ≥ 1 s hors zone (ms). */
+        private const val MAGNET_REARM_MS = 1_000L
         // Re-détection ciblée du double tap : crop carré 60 % du petit côté de la trame, seuils
         // abaissés (piste du doigt, document que la détection plein cadre rate).
         private const val ROI_SIDE_RATIO = 0.6f
@@ -2117,6 +2303,15 @@ internal object GuideFinder {
     /** Colonnes à ≥ ce facteur du maximum : départagées par la proximité du centre. */
     private const val TIE_FRAC = 0.9f
 
+    /**
+     * Seuil GLOBAL du repli [pickAny] : pic ≥ k × moyenne de tout le profil. 3,0 = une arête qui
+     * couvre ≥ ~33 % de l'axe ; un fond de texte dense reste en dessous.
+     */
+    const val K_GLOBAL = 3.0f
+
+    /** Bande morte (px) aux extrémités du profil dans [pickAny] : les bords de l'image. */
+    private const val EDGE_SKIP = 3
+
     /** Demi-largeur (px) du plateau dont on prend le centroïde pour affiner la position. */
     private const val RUN_MAX = 4
 
@@ -2149,6 +2344,47 @@ internal object GuideFinder {
             if (d < bestD) { bestD = d; best = i }
         }
         if (best < 0) return null
+        var acc = 0f
+        var wsum = 0f
+        val r0 = (best - RUN_MAX).coerceAtLeast(lo)
+        val r1 = (best + RUN_MAX).coerceAtMost(hi)
+        for (i in r0..r1) {
+            val v = profile[i]
+            if (v < tie) continue
+            acc += i * v
+            wsum += v
+        }
+        return if (wsum > 0f) acc / wsum else best.toFloat()
+    }
+
+    /**
+     * Repli « filet hors fenêtre » : meilleur pic sur TOUT le profil, pour les arêtes franches qui
+     * ne passent pas près du centre — typiquement les BORDS de la feuille, qui sont à ~0 % et
+     * ~100 % de l'axe quand le document remplit le cadre (cas portrait : le filet vertical est aux
+     * extrémités de l'axe, donc invisible pour [pick] dont la fenêtre fait ±12 %).
+     *
+     * Garde-fous volontairement plus stricts que [pick] :
+     *  - seuil GLOBAL (k × moyenne du profil entier) : un plateau large — intérieur d'un bloc de
+     *    texte où toutes les colonnes se valent — ne peut pas passer ;
+     *  - bande morte de [EDGE_SKIP] px aux deux bouts : l'image elle-même a ses propres bords.
+     *
+     * @return position en pixels (sous-pixel) ou null si aucun pic crédible.
+     */
+    fun pickAny(profile: FloatArray, n: Int): Float? {
+        if (n < 8 || profile.size < n) return null
+        val lo = EDGE_SKIP.coerceAtMost(n / 4)
+        val hi = (n - 1 - EDGE_SKIP).coerceAtLeast(n / 2)
+        if (hi - lo < 4) return null
+        var sum = 0.0
+        for (i in lo..hi) sum += profile[i]
+        val mean = (sum / (hi - lo + 1)).toFloat()
+        val thr = maxOf(ABS_MIN, K_GLOBAL * mean)
+        var best = -1
+        var maxV = 0f
+        for (i in lo..hi) if (profile[i] > maxV) { maxV = profile[i]; best = i }
+        if (best < 0 || maxV < thr) return null
+        // Centroïde du plateau (même logique que [pick]) autour du pic.
+        val tie = maxV * TIE_FRAC
         var acc = 0f
         var wsum = 0f
         val r0 = (best - RUN_MAX).coerceAtLeast(lo)

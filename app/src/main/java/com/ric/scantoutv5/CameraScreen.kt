@@ -332,11 +332,21 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val docLineState = remember { mutableStateOf<List<LineAnchorFrame>>(emptyList()) }
     // Guides magnétiques (filets H/V aimantés) : canal séparé du quad, alimenté en RECHERCHE seulement.
     val docGuideState = remember { mutableStateOf<GuideFrame?>(null) }
+    // Accroche magnétique : signal publié par l'analyseur sur les TRANSITIONS seulement (entrée de
+    // zone = tick doux + snap ; verrou effectif = tick fort). Consommé par l'overlay.
+    val docMagnetState = remember { mutableStateOf<MagnetInfo?>(null) }
+    // Filets sur lesquels le cadre flottant est calé (bit 0 = filet vertical, bit 1 = horizontal) :
+    // retour visuel « aligné » côté GuideOverlay.
+    val guideAlignedState = remember { mutableStateOf(0) }
+    // Cadre flottant piloté au gyro : porte l'offset (dx, dy) du réticule de RECHERCHE. Vit ici (et
+    // non dans l'overlay) pour que les gestes — double tap = recentrage — y aient accès.
+    val floatingFrame = remember { FloatingFrame() }
     val docAnalyzer = remember {
         DocAnalyzer(
             onFrame = { f -> docFrameState.value = f },
             onLine = { l -> docLineState.value = l },
             onGuides = { g -> docGuideState.value = g },
+            onMagnet = { m -> docMagnetState.value = m },
         )
     }
     val mlKitAnalyzer = remember {
@@ -1152,19 +1162,22 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             pendingManualCommit = true   // heldQuad libéré quand le 1er frame manuel arrive
                         }
                     }
-                    // P5.1 — appui long ≈450 ms sur le quad AFFICHÉ = gel/dégel de l'overlay.
-                    // Hit-test ≥ 44 dp (dans le quad ou à 22 dp d'un bord) ; le geste est annulé dès
-                    // qu'on pince (2 doigts = zoom, conservé) ou qu'on dépasse le touchSlop (glisser =
-                    // repositionner le cadre), et il ne peut pas être confondu avec le double tap qui
-                    // se décide au relâchement (S1 conservé). Aucun autre geste n'est ajouté.
+                    // APPUI LONG (≈450 ms, doigt immobile) — 3 intentions, dans cet ordre :
+                    //  1. un contour est ancré → le libérer (retour détection auto) ;
+                    //  2. le doigt est sur le cadre AFFICHÉ → gel/dégel de l'overlay (P5.1) ;
+                    //  3. ailleurs → AUTO-SÉLECTION sous le doigt (ex-double tap : plus grand
+                    //     candidat sous le doigt, sinon ancrage d'un trait droit, sinon toast).
+                    // Le geste est annulé dès qu'on pince (2 doigts = zoom) ou qu'on dépasse le
+                    // touchSlop (glisser = repositionner le cadre). Le double tap ne fait plus
+                    // d'auto-sélection : il recentre le cadre flottant (avenant Ric 23:59).
                     var longPressFired = false
                     val longPressHit = grabQuad != null && OverlayGesture.hitsQuad(
                         grabQuad, down.position.x, down.position.y, uiDensity
                     )
                     while (true) {
                         // Doigt immobile : aucun PointerEvent n'arrive. On borne donc l'attente par
-                        // l'échéance du long press, seule façon de déclencher le gel sans mouvement.
-                        val left = if (longPressHit && !longPressFired && !pinching &&
+                        // l'échéance du long press, seule façon de déclencher sans mouvement.
+                        val left = if (!longPressFired && !pinching &&
                             totalPan.getDistance() <= viewConfiguration.touchSlop
                         ) OverlayGesture.LONG_PRESS_MS - (System.currentTimeMillis() - downTime) else -1L
                         val ev = if (left > 0L) {
@@ -1173,15 +1186,34 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             }
                         } else awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
                         if (ev == null) {
-                            // Échéance atteinte, doigt immobile sur le cadre : BASCULE gel/dégel.
+                            // Échéance atteinte, doigt immobile : appui long consommé.
                             longPressFired = true
-                            grabMode = 0          // le gel prime : plus de translation/redimensionnement
+                            grabMode = 0
                             pendingTap.job?.cancel()
-                            overlayFrozen = !overlayFrozen
-                            CamHaptics.play(context, CamHaptics.TICK)
-                            AppToast.post(
-                                if (overlayFrozen) "Cadre gelé — appui long pour dégeler" else "Cadre dégelé"
-                            )
+                            when {
+                                manualAnchored -> {
+                                    docAnalyzer.requestManualClear()
+                                    manualAnchored = false
+                                    AppToast.post("Contour effacé")
+                                }
+                                longPressHit -> {
+                                    overlayFrozen = !overlayFrozen
+                                    CamHaptics.play(context, CamHaptics.TICK)
+                                    AppToast.post(
+                                        if (overlayFrozen) "Cadre gelé — appui long pour dégeler" else "Cadre dégelé"
+                                    )
+                                }
+                                else -> {
+                                    // Auto-sélection : la détection OCV est nécessaire pour trouver
+                                    // les candidats sous le doigt (même bascule qu'avant).
+                                    if (docMode != Settings.DOC_DETECT_OPENCV) {
+                                        docMode = Settings.DOC_DETECT_OPENCV
+                                        Settings.setDocDetectMode(context, Settings.DOC_DETECT_OPENCV)
+                                    }
+                                    docAnalyzer.requestAutoSelect(down.position.x, down.position.y, rootSize.width.toFloat(), rootSize.height.toFloat())
+                                    CamHaptics.play(context, CamHaptics.TICK)
+                                }
+                            }
                             continue
                         }
                         if (ev.changes.all { it.isConsumed }) break  // un enfant (boutons/vignette…) gère
@@ -1198,26 +1230,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 if (isDoubleTap) {
                                     // 2e tap : le tap simple du 1er tap ne doit pas partir.
                                     pendingTap.job?.cancel()
-                                    // P2.4 : le double tap annule la correction en cours et repart du
-                                    // quad AFFICHÉ (force LOCKED) — sans ça, l'ancrage manuel est
-                                    // immédiatement « tiré » par l'aimant.
-                                    overlayResetTick++
-                                    // Double tap : poser un coin (4 taps = contour ancré) ; 5e tap = effacer
-                                    if (docMode != Settings.DOC_DETECT_OPENCV) {
-                                        docMode = Settings.DOC_DETECT_OPENCV
-                                        Settings.setDocDetectMode(context, Settings.DOC_DETECT_OPENCV)
-                                    }
-                                    if (manualAnchored) {
-                                        // Double tap sur le contour ancré : on désancre (retour détection auto)
-                                        docAnalyzer.requestManualClear()
-                                        manualAnchored = false
-                                        AppToast.post("Contour effacé")
-                                    } else {
-                                        // Double tap sur l'objet : encadrement auto (quad LK ancré) ;
-                                        // à défaut de contour, l'analyseur tente un ancrage sur trait.
-                                        docAnalyzer.requestAutoSelect(down.position.x, down.position.y, rootSize.width.toFloat(), rootSize.height.toFloat())
-                                        CamHaptics.play(context, CamHaptics.TICK)
-                                    }
+                                    // AVENANT Ric (23:59) : le double tap RECENTRE le cadre flottant
+                                    // (offset → 0, ressort amorti ~200 ms). Il ne fait plus
+                                    // l'auto-sélection d'objet/ancrage de trait : celle-ci est passée
+                                    // sur l'APPUI LONG (même geste que le gel/dégel, voir plus haut).
+                                    floatingFrame.recenter()
+                                    CamHaptics.play(context, CamHaptics.TICK)
                                     lastTapAt = 0L
                                 } else {
                                     // S1 — un geste = une intention : le tap simple (AF + verrou OCV) ne
@@ -1406,10 +1424,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
-        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, rigidPrior = overlayRigid, calibCapture = calibCapture, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad, frozen = overlayFrozen)
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, rigidPrior = overlayRigid, calibCapture = calibCapture, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad, frozen = overlayFrozen, analyzer = docAnalyzer, floating = floatingFrame, magnetState = docMagnetState, guideState = docGuideState, alignedState = guideAlignedState)
         // Guides magnétiques : filets H/V aimantés, sous l'overlay du quad (l'analyseur les efface
         // dès qu'un quad est détecté ; ce canal ne touche ni au verrou ni au scoring).
-        GuideOverlay(docGuideState)
+        GuideOverlay(docGuideState, guideAlignedState)
         // Un changement de moteur de détection (OFF → OCV → ML Kit) remet le gel à zéro : sinon on
         // rouvrirait l'overlay déjà gelé, sans raison visible pour l'utilisateur.
         LaunchedEffect(docMode) { overlayFrozen = false }
@@ -2535,6 +2553,50 @@ private class OverlayRotator(context: android.content.Context) :
         }
         return outBuf
     }
+
+    /**
+     * Déplacement du CONTENU de la scène sous le point ([cx], [cy]) en px vue, entre [fromNs] et
+     * [toNs] — c'est le flux qui pilote le cadre flottant en RECHERCHE.
+     *
+     * Réutilise la chaîne exacte de [project] (`K·exp(−θ)·K⁻¹`, remap capteur → redressé → vue) :
+     * un petit carré est projeté autour du point, la moyenne des déplacements de ses 4 sommets est
+     * le flux cherché. Aucun second capteur, aucune convention de signe réinventée — le cadre
+     * flottant bouge donc EXACTEMENT comme le feed-forward du tracker.
+     *
+     * [out] reçoit `[dx, dy]` (px vue) et `[2]` = module de la rotation mesurée sur la fenêtre
+     * (radians), qui sert au seuil de « geste franc ».
+     * @return false si la fenêtre gyro n'est pas couverte (démarrage, capteur muet) : l'appelant ne
+     *   doit alors rien intégrer (on ne devine pas la rotation manquante).
+     */
+    fun centerFlow(cx: Float, cy: Float, fromNs: Long, toNs: Long, out: FloatArray): Boolean {
+        if (!enabled || toNs <= fromNs) return false
+        val rv = imu.rotationBetween(fromNs, toNs) ?: return false
+        val raw = GyroProjector.deviceToRaw(rv, sensorOrientation)
+        val rr = if (calib.isIdentity) raw else calib.apply(raw)
+        val e = FLOW_EPS_PX
+        val q = floatArrayOf(
+            cx - e, cy - e,
+            cx + e, cy - e,
+            cx + e, cy + e,
+            cx - e, cy + e
+        )
+        val p = project(q, rr) ?: return false
+        var sx = 0f
+        var sy = 0f
+        for (i in 0 until 4) {
+            sx += p[i * 2] - q[i * 2]
+            sy += p[i * 2 + 1] - q[i * 2 + 1]
+        }
+        out[0] = sx / 4f
+        out[1] = sy / 4f
+        out[2] = kotlin.math.sqrt(rv[0] * rv[0] + rv[1] * rv[1] + rv[2] * rv[2])
+        return true
+    }
+
+    private companion object {
+        /** Demi-arête (px vue) du carré témoin projeté : assez grand pour éviter tout dégénéré. */
+        const val FLOW_EPS_PX = 8f
+    }
 }
 
 /**
@@ -2543,7 +2605,7 @@ private class OverlayRotator(context: android.content.Context) :
  * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
  */
 @Composable
-private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, rigidPrior: Boolean = false, calibCapture: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null, frozen: Boolean = false) {
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, rigidPrior: Boolean = false, calibCapture: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null, frozen: Boolean = false, analyzer: DocAnalyzer? = null, floating: FloatingFrame? = null, magnetState: androidx.compose.runtime.MutableState<MagnetInfo?>? = null, guideState: androidx.compose.runtime.State<GuideFrame?>? = null, alignedState: androidx.compose.runtime.MutableState<Int>? = null) {
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
@@ -2600,6 +2662,11 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     // coin entre deux dessins (px écran) — publié en p95 dans le log perf (DocLatency).
     val jitPrev = remember { FloatArray(8) }
     val jitHasPrev = remember { booleanArrayOf(false) }
+    // Cadre flottant (RECHERCHE) : offset courant publié au dessin, tampon de flux gyro et instant
+    // du pas précédent. `floatPos` est un état Compose : sa mise à jour invalide le Canvas.
+    val floatPos = remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val flowBuf = remember { FloatArray(3) }
+    val lastFlowNs = remember { longArrayOf(0L) }
     LaunchedEffect(Unit) {
         while (true) {
             androidx.compose.runtime.withFrameNanos {
@@ -2615,6 +2682,111 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                     rotator.rotDeg = pub.rotDeg
                     rotator.viewW = viewSize.value.width.toFloat()
                     rotator.viewH = viewSize.value.height.toFloat()
+                }
+                // -----------------------------------------------------------------------------
+                // CADRE FLOTTANT (RECHERCHE uniquement). L'offset (dx, dy) du réticule est intégré
+                // au flux gyro déjà calculé pour le tracker (même source IMU, même projection) :
+                //  - geste franc (|ω| > seuil) ⇒ le cadre colle au contenu ;
+                //  - en dessous ⇒ aucune vitesse injectée, le cadre NE DÉRIVE PAS, seule l'inertie
+                //    acquise s'éteint par friction ;
+                //  - aimantation sur les FILETS des guides (priorité) quand il en approche.
+                // La position est republiée à l'analyseur en px image redressée : c'est elle qui
+                // décide de l'accroche magnétique sur les quads candidats.
+                // -----------------------------------------------------------------------------
+                val ff = floating
+                val vsNow = viewSize.value
+                val frNow = meta.value
+                val searchingNow = frNow == null || frNow.lockState == DocLockState.SEARCH
+                if (ff != null && vsNow.width > 0 && vsNow.height > 0) {
+                    val vw = vsNow.width.toFloat()
+                    val vh = vsNow.height.toFloat()
+                    val imgW = frNow?.width ?: analyzer?.uprightWidth() ?: 0
+                    val imgH = frNow?.height ?: analyzer?.uprightHeight() ?: 0
+                    if (searchingNow && imgW > 0 && imgH > 0) {
+                        rotator.imgW = imgW
+                        rotator.imgH = imgH
+                        rotator.rotDeg = frNow?.rotDeg ?: analyzer?.uprightRotDeg() ?: 0
+                        rotator.viewW = vw
+                        rotator.viewH = vh
+                        val dtMs = if (lastFlowNs[0] != 0L)
+                            ((drawNs - lastFlowNs[0]) / 1_000_000f).coerceIn(1f, 100f) else 16.667f
+                        val flowOk = lastFlowNs[0] != 0L && rotator.centerFlow(
+                            vw / 2f + ff.dx, vh / 2f + ff.dy, lastFlowNs[0], drawNs, flowBuf
+                        )
+                        val decisive = flowOk &&
+                            FloatingFramePolicy.isDecisive(flowBuf[2] / (dtMs / 1000f))
+                        // Aimantation sur les filets : le réticule est rappelé sur le filet dès que
+                        // son écart passe sous 8 % de la diagonale de la vue (rappel amorti, il
+                        // glisse — il ne saute pas).
+                        var attractX: Float? = null
+                        var attractY: Float? = null
+                        val g = guideState?.value
+                        if (g != null && g.width > 0 && g.height > 0) {
+                            val reach = FloatingFramePolicy.ATTRACT_DIST_RATIO *
+                                kotlin.math.hypot(vw, vh)
+                            g.v?.let { gxImg ->
+                                DocGeometry.mapToView(
+                                    listOf(Pt(gxImg, g.height / 2f)), g.width, g.height, vw, vh
+                                ).firstOrNull()?.let { p ->
+                                    val target = p.x - vw / 2f
+                                    if (kotlin.math.abs(target - ff.dx) < reach) attractX = target
+                                }
+                            }
+                            g.h?.let { gyImg ->
+                                DocGeometry.mapToView(
+                                    listOf(Pt(g.width / 2f, gyImg)), g.width, g.height, vw, vh
+                                ).firstOrNull()?.let { p ->
+                                    val target = p.y - vh / 2f
+                                    if (kotlin.math.abs(target - ff.dy) < reach) attractY = target
+                                }
+                            }
+                        }
+                        ff.step(
+                            dtMs, vw, vh,
+                            if (flowOk) flowBuf[0] else 0f,
+                            if (flowOk) flowBuf[1] else 0f,
+                            decisive, attractX, attractY
+                        )
+                        // Retour visuel « calé sur le filet » (chevrons + libellé côté dessin).
+                        val mask = (if (attractX != null) 1 else 0) or (if (attractY != null) 2 else 0)
+                        if (alignedState != null && alignedState.value != mask) alignedState.value = mask
+                        // Le cadre flottant republié en px IMAGE REDRESSÉE : l'accroche magnétique
+                        // des quads y travaille (même repère que DocFrame.quad).
+                        val up = DocGeometry.unmapFromView(
+                            Pt(vw / 2f + ff.dx, vh / 2f + ff.dy), imgW, imgH, vw, vh
+                        )
+                        if (up != null) analyzer?.setFloatingFrame(up.x, up.y)
+                        if (floatPos.value.x != ff.dx || floatPos.value.y != ff.dy) {
+                            floatPos.value = androidx.compose.ui.geometry.Offset(ff.dx, ff.dy)
+                        }
+                        // Signal d'accroche magnétique (transitions seulement, publié par
+                        // l'analyseur) : entrée de zone = tick doux + snap sur le candidat ;
+                        // verrou acquis = tick FORT (le verrou lui-même suit le circuit habituel).
+                        magnetState?.value?.let { mi ->
+                            magnetState.value = null
+                            if (mi.locked) {
+                                CamHaptics.play(ctx, CamHaptics.LOCK)
+                                ff.reset()
+                            } else if (mi.zoneEntry && attractX == null && attractY == null) {
+                                DocGeometry.mapToView(
+                                    listOf(Pt(mi.cx, mi.cy)), imgW, imgH, vw, vh
+                                ).firstOrNull()?.let { p ->
+                                    CamHaptics.play(ctx, CamHaptics.TICK)
+                                    ff.snapTo(p.x - vw / 2f, p.y - vh / 2f)
+                                }
+                            }
+                        }
+                    } else {
+                        // Hors RECHERCHE (verrou, cadre ancré, détection OFF) : le cadre flottant
+                        // n'a plus de sens — le quad détecté (ou rien) occupe l'écran.
+                        ff.reset()
+                        analyzer?.clearFloatingFrame()
+                        if (floatPos.value.x != 0f || floatPos.value.y != 0f) {
+                            floatPos.value = androidx.compose.ui.geometry.Offset.Zero
+                        }
+                        if (alignedState != null && alignedState.value != 0) alignedState.value = 0
+                    }
+                    lastFlowNs[0] = drawNs
                 }
                 if (pub != null && pub.postNs != 0L && pub.postNs != lastDrawnPostNs[0]) {
                     lastDrawnPostNs[0] = pub.postNs
@@ -2724,11 +2896,44 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             .onGloballyPositioned { viewSize.value = it.size }
     ) {
         val held = heldQuadState?.value
+        // Cadre flottant DÉCALÉ : on l'affiche aussi quand un quad a déjà été vu (sinon l'offset
+        // deviendrait invisible dès le premier verrou, alors qu'il est LA position de visée en
+        // RECHERCHE). Aucun dessin quand il est au centre : le réticule d'origine suffit.
+        val ffo = floatPos.value
+        if (held == null && frameState.value == null &&
+            (kotlin.math.abs(ffo.x) > 1f || kotlin.math.abs(ffo.y) > 1f)
+        ) {
+            drawnQuad?.value = null
+            val c2 = androidx.compose.ui.geometry.Offset(size.width / 2f + ffo.x, size.height / 2f + ffo.y)
+            val r2 = 34.dp.toPx()
+            val amber2 = Color(0xFFFFC400).copy(alpha = 0.9f)
+            val dash2 = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
+            drawCircle(amber2, radius = r2, center = c2,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), pathEffect = dash2))
+            drawCircle(Color(0xFFFFC400).copy(alpha = 0.35f), radius = 2.5.dp.toPx(),
+                center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f))
+            drawLine(amber2, androidx.compose.ui.geometry.Offset(c2.x - r2 - 14.dp.toPx(), c2.y), androidx.compose.ui.geometry.Offset(c2.x - r2 * 0.35f, c2.y), strokeWidth = 2.dp.toPx())
+            drawLine(amber2, androidx.compose.ui.geometry.Offset(c2.x + r2 * 0.35f, c2.y), androidx.compose.ui.geometry.Offset(c2.x + r2 + 14.dp.toPx(), c2.y), strokeWidth = 2.dp.toPx())
+            drawLine(amber2, androidx.compose.ui.geometry.Offset(c2.x, c2.y - r2 - 14.dp.toPx()), androidx.compose.ui.geometry.Offset(c2.x, c2.y - r2 * 0.35f), strokeWidth = 2.dp.toPx())
+            drawLine(amber2, androidx.compose.ui.geometry.Offset(c2.x, c2.y + r2 * 0.35f), androidx.compose.ui.geometry.Offset(c2.x, c2.y + r2 + 14.dp.toPx()), strokeWidth = 2.dp.toPx())
+            return@Canvas
+        }
         if (held == null && meta.value == null) {
             drawnQuad?.value = null
-            // Recherche de contours : réticule central pointillé (ambre), cible = centre de l'objectif
-            val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+            // Recherche de contours : réticule pointillé (ambre) = centre de visée. En RECHERCHE il
+            // est FLOTTANT : sa position est le centre de l'écran + l'offset gyro (inertie,
+            // aimantation sur les filets) — il suit le contenu quand on pivote franchement.
+            val fo = floatPos.value
+            val c = androidx.compose.ui.geometry.Offset(size.width / 2f + fo.x, size.height / 2f + fo.y)
             val r = 34.dp.toPx()
+            // Repère du centre de l'objectif : un point discret rappelle d'où le cadre est parti
+            // (sans lui, un cadre décalé se lit comme un bug de cadrage).
+            if (kotlin.math.abs(fo.x) > 1f || kotlin.math.abs(fo.y) > 1f) {
+                drawCircle(
+                    Color(0xFFFFC400).copy(alpha = 0.35f), radius = 2.5.dp.toPx(),
+                    center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+                )
+            }
             val amber = Color(0xFFFFC400).copy(alpha = 0.85f)
             val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f)
             drawCircle(amber, radius = r, center = c, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), pathEffect = dash))
@@ -2885,7 +3090,10 @@ private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<List<Lin
  * qu'en RECHERCHE et les efface (flux null) dès qu'un quad fermé ou approximé apparaît.
  */
 @Composable
-private fun GuideOverlay(guideState: androidx.compose.runtime.State<GuideFrame?>) {
+private fun GuideOverlay(
+    guideState: androidx.compose.runtime.State<GuideFrame?>,
+    alignedState: androidx.compose.runtime.State<Int>? = null
+) {
     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
         val g = guideState.value ?: return@Canvas
         if (g.width <= 0 || g.height <= 0) return@Canvas
@@ -2893,9 +3101,36 @@ private fun GuideOverlay(guideState: androidx.compose.runtime.State<GuideFrame?>
         val vh = size.height
         if (vw <= 0f || vh <= 0f) return@Canvas
         if (g.v == null && g.h == null) return@Canvas
-        val amber = Color(0xFFFFC400).copy(alpha = 0.9f)
+        val mask = alignedState?.value ?: 0
+        // Lisibilité (retour Ric : invisibles sur fond clair) : alpha plein, trait 3,5 dp et halo
+        // sombre — un filet ambre mince se perdait sur un mur blanc.
+        val amber = Color(0xFFFFC400)
         val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(26f, 16f), 0f)
-        val style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx(), pathEffect = dash)
+        val style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.5.dp.toPx(), pathEffect = dash)
+        val haloStyle = androidx.compose.ui.graphics.drawscope.Stroke(
+            width = 7.dp.toPx(), pathEffect = dash
+        )
+        fun chevrons(center: androidx.compose.ui.geometry.Offset, vertical: Boolean, on: Boolean) {
+            if (!on) return
+            // « Calé sur le filet » : deux chevrons verts plein, à 1/4 et 3/4 du filet.
+            val col = Color(0xFF00E676)
+            val arm = 9.dp.toPx()
+            for (f in floatArrayOf(0.25f, 0.75f)) {
+                val c = if (vertical) androidx.compose.ui.geometry.Offset(center.x, vh * f)
+                else androidx.compose.ui.geometry.Offset(vw * f, center.y)
+                if (vertical) {
+                    drawLine(col, androidx.compose.ui.geometry.Offset(c.x - arm, c.y - arm),
+                        androidx.compose.ui.geometry.Offset(c.x, c.y), strokeWidth = 2.5.dp.toPx())
+                    drawLine(col, androidx.compose.ui.geometry.Offset(c.x + arm, c.y - arm),
+                        androidx.compose.ui.geometry.Offset(c.x, c.y), strokeWidth = 2.5.dp.toPx())
+                } else {
+                    drawLine(col, androidx.compose.ui.geometry.Offset(c.x - arm, c.y - arm),
+                        androidx.compose.ui.geometry.Offset(c.x, c.y), strokeWidth = 2.5.dp.toPx())
+                    drawLine(col, androidx.compose.ui.geometry.Offset(c.x - arm, c.y + arm),
+                        androidx.compose.ui.geometry.Offset(c.x, c.y), strokeWidth = 2.5.dp.toPx())
+                }
+            }
+        }
         // Même projection que le quad (PreviewView FILL_CENTER) : 1 point suffit pour un filet droit.
         g.v?.let { x ->
             val p = DocGeometry.mapToView(
@@ -2906,7 +3141,9 @@ private fun GuideOverlay(guideState: androidx.compose.runtime.State<GuideFrame?>
                     moveTo(p.x, 0f)
                     lineTo(p.x, vh)
                 }
+                drawPath(path, color = Color.Black.copy(alpha = 0.35f), style = haloStyle)
                 drawPath(path, color = amber, style = style)
+                chevrons(androidx.compose.ui.geometry.Offset(p.x, p.y), vertical = true, on = (mask and 1) != 0)
             }
         }
         g.h?.let { y ->
@@ -2918,7 +3155,9 @@ private fun GuideOverlay(guideState: androidx.compose.runtime.State<GuideFrame?>
                     moveTo(0f, p.y)
                     lineTo(vw, p.y)
                 }
+                drawPath(path, color = Color.Black.copy(alpha = 0.35f), style = haloStyle)
                 drawPath(path, color = amber, style = style)
+                chevrons(androidx.compose.ui.geometry.Offset(p.x, p.y), vertical = false, on = (mask and 2) != 0)
             }
         }
     }
