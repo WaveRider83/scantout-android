@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoSizeSelectActual
 import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.FilterAlt
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Check
@@ -1525,13 +1526,28 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     val context = LocalContext.current
     var captures by remember { mutableStateOf(CapturesStore.list(context)) }
     var orderMode by remember { mutableStateOf(Settings.orderMode(context)) }
+    // Filtre « groupe actif » : session seulement (pas persisté) ; actif = liste limitée au sous-arbre.
+    var filterActiveOnly by remember { mutableStateOf(false) }
+    // Types de capture (PHOTO/ÉTIQUETTE/TICKET/DOCUMENT) pour le tri « Type » : une seule lecture JSON.
+    val captureTypes = remember(captures) { CaptureTypeStore.load(context) }
     val manualOrder = remember { mutableStateOf(Settings.manualOrder(context)) }
     fun entryKey(e: HistEntry): String = when (e) {
         is CaptureEntry -> "f:" + e.file.name
         is GroupEntry -> "g:" + e.group.id
     }
+    fun typeRank(e: HistEntry): Int = when (e) {
+        is CaptureEntry -> captureTypes[e.file.name]?.ordinal ?: 99
+        // Groupe : rang de sa page la mieux classée (un groupe de tickets avant un groupe de photos).
+        is GroupEntry -> e.group.pages.mapNotNull { captureTypes[it]?.ordinal }.minOrNull() ?: 99
+    }
     fun sortItems(items: List<HistEntry>): List<HistEntry> = when (orderMode) {
         Settings.ORDER_DATE_ASC -> items.sortedBy { it.time }
+        Settings.ORDER_NAME -> items.sortedWith(compareBy({ when (it) {
+            is CaptureEntry -> it.file.name.lowercase()
+            is GroupEntry -> it.group.name.lowercase()
+        } }, { it.time }))
+        // Types absents (capture_types.json vide) → tout à égalité, départage par date décroissante.
+        Settings.ORDER_TYPE -> items.sortedWith(compareBy({ typeRank(it) }, { -it.time }))
         Settings.ORDER_CUSTOM -> {
             val idx = manualOrder.value.withIndex().associate { it.value to it.index }
             items.sortedWith(compareBy({ idx[entryKey(it)] ?: Int.MAX_VALUE }, { -it.time }))
@@ -1621,6 +1637,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     fun clearActiveGroup() {
         GroupsStore.setActiveGroupId(context, null)
         activeGroupId = null
+        filterActiveOnly = false
         refreshGroups()
         toast(context, "Capture sans groupe")
     }
@@ -1857,7 +1874,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     }
     var filterText by remember { mutableStateOf("") }
     // Les pages groupées vivent dans leur groupe ; `entries` (ci-dessous) donne l'ordre visuel complet.
-    val entries = remember(captures, groups, orderMode, expandedGroups, manualOrder.value, filterText) {
+    val entries = remember(captures, groups, orderMode, expandedGroups, manualOrder.value, filterText, filterActiveOnly, activeGroupId, captureTypes) {
         val grouped = groups.flatMap { it.pages }.toSet()
         val groupIds = groups.map { it.id }.toSet()
         // un groupe dont le parent n'existe plus est remonté à la racine (sinon il devient invisible)
@@ -1870,12 +1887,16 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             val grp = if (parentId == null) kids else (childrenOf[parentId].orEmpty().map { GroupEntry(it, depth, CapturesStore.newestPageTime(context, it.pages, it.createdAt)) })
             for (e in sortItems(grp)) {
                 add(e)
-                if (e is GroupEntry && e.group.id in expandedGroups) {
+                // Filtre « groupe actif » : on déplie tout pour que le sous-arbre soit entièrement listé
+                // (l'utilisateur ne voit alors que ce sous-arbre, le repli n'a plus de sens).
+                if (e is GroupEntry && (e.group.id in expandedGroups || filterActiveOnly)) {
                     // pages du groupe : tri chronologique selon l'ordre choisi ; ordre manuel en mode « personnalisé »
                     val groupPages = e.group.pages.map { File(dir, it) }.filter { it.exists() }
                     val orderedPages = when (orderMode) {
                         Settings.ORDER_DATE_ASC -> groupPages.sortedBy { CapturesStore.photoTime(it) }
                         Settings.ORDER_DATE_DESC -> groupPages.sortedByDescending { CapturesStore.photoTime(it) }
+                        Settings.ORDER_NAME -> groupPages.sortedBy { it.name.lowercase() }
+                        Settings.ORDER_TYPE -> groupPages.sortedWith(compareBy({ captureTypes[it.name]?.ordinal ?: 99 }, { -CapturesStore.photoTime(it) }))
                         else -> groupPages
                     }
                     orderedPages.forEach { f -> add(CaptureEntry(f, depth + 1)) }
@@ -1885,12 +1906,32 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         }
         val flat = rec(null, 0)
         val q = filterText.trim()
-        if (q.isEmpty()) flat else flat.filter { e ->
+        var out = if (q.isEmpty()) flat else flat.filter { e ->
             when (e) {
                 is CaptureEntry -> e.file.name.contains(q, ignoreCase = true)
                 is GroupEntry -> e.group.name.contains(q, ignoreCase = true)
             }
         }
+        if (filterActiveOnly) {
+            val scope = activeGroupId?.let { id ->
+                val ids = HashSet<String>()
+                val byParent = groups.groupBy { it.parentId }
+                groups.firstOrNull { it.id == id }?.let { ids.add(it.id) }
+                fun addRec(pid: String) { byParent[pid].orEmpty().forEach { ids.add(it.id); addRec(it.id) } }
+                addRec(id)
+                val pages = groups.filter { it.id in ids }.flatMap { it.pages }.toSet()
+                ids to pages
+            }
+            if (scope != null) {
+                out = out.filter { e ->
+                    when (e) {
+                        is CaptureEntry -> e.file.name in scope.second
+                        is GroupEntry -> e.group.id in scope.first
+                    }
+                }
+            }
+        }
+        out
     }
     val groupTotals = remember(groups) {
         val byParent = groups.groupBy { it.parentId }
@@ -1920,9 +1961,30 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     // d'une capture (note éditée dans la fiche capture ou la fiche NDF).
     val capturesAvecNote = CaptureNotes.rememberNamesWithNote(context, captures.map { it.name }, version = ocrGen)
     var selected by remember { mutableStateOf<File?>(null) }
+    /** Ouvre la fiche capture et aligne le groupe actif sur le groupe propriétaire (racine → Sans groupe). */
+    fun openCapture(f: java.io.File) {
+        selected = f
+        val gid = groups.firstOrNull { f.name in it.pages }?.id
+        if (gid != activeGroupId) {
+            GroupsStore.setActiveGroupId(context, gid)
+            android.util.Log.d("ScantoutGroup", "openCapture -> activeGroupId=$gid")
+            activeGroupId = gid
+        }
+    }
+
     // Capture ouverte = priorité utilisateur : le fond (NDF, BackgroundWork) se met en pause.
     ForegroundPriority("vue-capture", enabled = selected != null)
     var viewMode by remember { mutableStateOf(runCatching { ViewMode.valueOf(Settings.viewMode(context)) }.getOrDefault(ViewMode.GRID)) }
+    var denseGrid by remember { mutableStateOf(Settings.denseGrid(context)) }
+    var ocrUnderThumbs by remember { mutableStateOf(Settings.ocrUnderThumbs(context)) }
+    var confirmClear by remember { mutableStateOf(false) }
+    // Première ligne OCR par capture : UNE passe sur `ocr_selection.json` (jamais de lecture par cellule,
+    // cf. coût mesuré 792 ms du parse par item). Sert au texte sous les vignettes.
+    val ocrFirstLines = remember(captures, ocrGen, ocrUnderThumbs) {
+        if (!ocrUnderThumbs) emptyMap() else OcrSelectionStore.allTexts(context)
+            .mapValues { (_, t) -> t.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty() }
+            .filterValues { it.isNotEmpty() }
+    }
     val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "GRID"))
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "LIST"))
     val detailState = rememberLazyListState(initialFirstVisibleItemIndex = Settings.scrollPos(context, "DETAIL"))
@@ -2013,7 +2075,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         if (missing.isNotEmpty()) { setExpanded(expandedGroups + missing); return@LaunchedEffect }
         val idx = entries.indexOfFirst { it is CaptureEntry && it.file.name == name }
         if (idx >= 0) scrollAllTo(idx)
-        captures.firstOrNull { it.name == name }?.let { selected = it }
+        captures.firstOrNull { it.name == name }?.let { openCapture(it) }
         focusHandled = true
     }
 
@@ -2320,19 +2382,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     Icon(Icons.Default.AddPhotoAlternate, modifier = Modifier.size(20.dp), contentDescription = "Importer une image",
                         tint = MaterialTheme.colorScheme.primary)
                 }
-                // Libellé honnête : ouvre le sélecteur d'activation, pas la création d'un groupe.
-                TextButton(
-                    onClick = { historyGroupPickerOpen = true },
-                    modifier = Modifier.height(48.dp)
-                        .semantics { contentDescription = "Changer de groupe actif" },
-                    contentPadding = PaddingValues(horizontal = 8.dp)
-                ) {
-                    Icon(Icons.Default.Folder, modifier = Modifier.size(18.dp), contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Groupe ▾", style = MaterialTheme.typography.labelLarge, maxLines = 1,
-                        color = MaterialTheme.colorScheme.primary)
-                }
+                // Le sélecteur de groupe actif vit dans le bandeau « Groupe actif » + le menu ⋮ (plus de bouton dédié).
                 IconButton(modifier = Modifier.size(48.dp), onClick = {
                     if (exportInFlight) {
                         OneDriveBackupState.cancelRequested.value = true
@@ -2398,35 +2448,114 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     Icon(Icons.Default.CheckCircle, modifier = Modifier.size(20.dp), contentDescription = "Sélection multiple",
                         tint = MaterialTheme.colorScheme.onSurface)
                 }
-                IconButton(modifier = Modifier.size(48.dp), onClick = {
-                    orderMode = when (orderMode) {
-                        Settings.ORDER_DATE_DESC -> Settings.ORDER_DATE_ASC
-                        Settings.ORDER_DATE_ASC -> {
-                            val topKeys = entries.filter { it !is CaptureEntry || it.depth == 0 }.map { entryKey(it) }
-                            if (manualOrder.value.isEmpty()) {
-                                manualOrder.value = topKeys
-                                Settings.setManualOrder(context, topKeys)
-                            }
-                            Settings.ORDER_CUSTOM
-                        }
-                        else -> Settings.ORDER_DATE_DESC
+                // Menu unique ⋮ : filtre groupe actif, affichage (densité/vignettes/tri), nouveau groupe,
+                // effacer l'historique (destructif, toujours en bas).
+                var moreOpen by remember { mutableStateOf(false) }
+                var affichageOpen by remember { mutableStateOf(false) }
+                fun setOrder(mode: String) {
+                    if (mode == Settings.ORDER_CUSTOM && manualOrder.value.isEmpty()) {
+                        val topKeys = entries.filter { it !is CaptureEntry || it.depth == 0 }.map { entryKey(it) }
+                        manualOrder.value = topKeys
+                        Settings.setManualOrder(context, topKeys)
                     }
-                    Settings.setOrderMode(context, orderMode)
-                }) {
-                    Icon(
-                        when (orderMode) {
-                            Settings.ORDER_DATE_ASC -> Icons.Default.KeyboardArrowUp
-                            Settings.ORDER_CUSTOM -> Icons.AutoMirrored.Filled.List
-                            else -> Icons.Default.KeyboardArrowDown
-                        },
-                        modifier = Modifier.size(20.dp),
-                        contentDescription = when (orderMode) {
-                            Settings.ORDER_DATE_ASC -> "Ordre chronologique (ancien → récent) — toucher pour ordre personnalisé"
-                            Settings.ORDER_CUSTOM -> "Ordre personnalisé (glisser-déposer) — toucher pour ordre par date"
-                            else -> "Ordre anti-chronologique (récent → ancien) — toucher pour ordre chronologique"
-                        },
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    orderMode = mode
+                    Settings.setOrderMode(context, mode)
+                }
+                Box {
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { moreOpen = true }) {
+                        Icon(Icons.Default.MoreVert, modifier = Modifier.size(20.dp),
+                            contentDescription = "Options de l'historique", tint = MaterialTheme.colorScheme.primary)
+                    }
+                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text("Filtrer : groupe actif")
+                                    Text(
+                                        if (activeGroupId == null) "Aucun groupe actif" else "Liste limitée au sous-arbre",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            leadingIcon = { Icon(Icons.Default.FilterAlt, modifier = Modifier.size(20.dp), contentDescription = null,
+                                tint = if (filterActiveOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
+                            trailingIcon = if (filterActiveOnly) {
+                                { Icon(Icons.Default.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                            } else null,
+                            enabled = activeGroupId != null,
+                            onClick = { filterActiveOnly = !filterActiveOnly; moreOpen = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Affichage") },
+                            leadingIcon = { Icon(Icons.Default.ViewAgenda, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            trailingIcon = { Icon(Icons.Default.ChevronRight, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            onClick = { moreOpen = false; affichageOpen = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Nouveau groupe…") },
+                            leadingIcon = { Icon(Icons.Default.CreateNewFolder, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            onClick = {
+                                moreOpen = false
+                                newGroupFromPicker = false
+                                pickerParentId = activeGroupId
+                                createAtRoot = activeGroupId == null
+                                showNewGroupFromSel = true
+                            }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Effacer l'historique…", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(Icons.Default.Delete, modifier = Modifier.size(20.dp), contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error) },
+                            onClick = { moreOpen = false; confirmClear = true }
+                        )
+                    }
+                    // Sous-menu « Affichage » (ancré sur le même bouton) : densité, texte OCR, tri.
+                    DropdownMenu(expanded = affichageOpen, onDismissRequest = { affichageOpen = false }) {
+                        Text("AFFICHAGE", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp))
+                        DropdownMenuItem(
+                            text = { Text(if (denseGrid) "Densité : Compacte" else "Densité : Confortable") },
+                            leadingIcon = { Icon(Icons.Default.PhotoSizeSelectSmall, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            trailingIcon = { Icon(Icons.Default.Check, modifier = Modifier.size(20.dp), contentDescription = null,
+                                tint = if (denseGrid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0f)) },
+                            onClick = {
+                                denseGrid = !denseGrid
+                                Settings.setDenseGrid(context, denseGrid)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ocrUnderThumbs) "Vignettes : texte OCR visible" else "Vignettes : sans texte OCR") },
+                            leadingIcon = { Icon(Icons.Default.Description, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            trailingIcon = { Icon(Icons.Default.Check, modifier = Modifier.size(20.dp), contentDescription = null,
+                                tint = if (ocrUnderThumbs) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0f)) },
+                            onClick = {
+                                ocrUnderThumbs = !ocrUnderThumbs
+                                Settings.setOcrUnderThumbs(context, ocrUnderThumbs)
+                            }
+                        )
+                        HorizontalDivider()
+                        Text("TRI", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp))
+                        listOf(
+                            Settings.ORDER_DATE_DESC to "Date EXIF ↓",
+                            Settings.ORDER_DATE_ASC to "Date EXIF ↑",
+                            Settings.ORDER_NAME to "Nom",
+                            Settings.ORDER_TYPE to "Type de capture",
+                            Settings.ORDER_CUSTOM to "Personnalisé (glisser-déposer)"
+                        ).forEach { (mode, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                trailingIcon = if (orderMode == mode) {
+                                    { Icon(Icons.Default.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                } else null,
+                                onClick = { setOrder(mode); affichageOpen = false }
+                            )
+                        }
+                    }
                 }
             } else {
                 val smallBtn = Modifier.size(48.dp)
@@ -2652,7 +2781,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             when (viewMode) {
                 ViewMode.GRID -> LazyVerticalGrid(
                     state = gridState,
-                    columns = GridCells.Fixed(3),
+                    columns = GridCells.Fixed(if (denseGrid) 4 else 3),
                     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = if (selectionMode) 96.dp else 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2709,7 +2838,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                             .fillMaxWidth()
                                             .aspectRatio(1f)
                                             .tapOrLongPress(
-                                                onTap = { if (selectionMode) toggleCheck(file) else selected = file },
+                                                onTap = { if (selectionMode) toggleCheck(file) else openCapture(file) },
                                                 onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
                                     )
                                 }
@@ -2796,7 +2925,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 .dropHighlight(dragOverPage == file.name, radius = 10f)
                                 .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(10.dp)) else Modifier)
                                 .tapOrLongPress(
-                                                onTap = { if (selectionMode) toggleCheck(file) else selected = file },
+                                                onTap = { if (selectionMode) toggleCheck(file) else openCapture(file) },
                                                 onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -2816,6 +2945,14 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 Text(fmtDate(file), style = MaterialTheme.typography.bodyMedium)
                                 Text(fmtSize(file), style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (ocrUnderThumbs) {
+                                    val ocrLine = ocrFirstLines[file.name]
+                                    if (!ocrLine.isNullOrBlank()) {
+                                        Text(ocrLine, style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary, maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    }
+                                }
                                 if (cropMap[file.name] != null) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         CropBadge(sizeDp = 12)
@@ -2880,7 +3017,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         val depth = entry.depth
                         val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 256, cropMap[file.name])
                         val isChecked = file.absolutePath in checked
-                        val sn = remember(file.name) { OcrSelectionStore.loadText(context, file.name)?.let { snOf(it) }.orEmpty() }
+                        val sn = remember(file.name, ocrUnderThumbs) {
+                            if (!ocrUnderThumbs) "" else OcrSelectionStore.loadText(context, file.name)?.let { snOf(it) }.orEmpty()
+                        }
                         Row(
                             Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                             verticalAlignment = Alignment.CenterVertically
@@ -2893,7 +3032,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     .dropHighlight(dragOverPage == file.name, radius = 10f)
                                     .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(10.dp)) else Modifier)
                                     .tapOrLongPress(
-                                        onTap = { if (selectionMode) toggleCheck(file) else selected = file },
+                                        onTap = { if (selectionMode) toggleCheck(file) else openCapture(file) },
                                         onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
                                     .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -2990,7 +3129,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 .dropHighlight(dragOverPage == file.name, radius = 12f)
                                 .then(if (isChecked) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier)
                                 .tapOrLongPress(
-                                                onTap = { if (selectionMode) toggleCheck(file) else selected = file },
+                                                onTap = { if (selectionMode) toggleCheck(file) else openCapture(file) },
                                                 onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
                         ) {
                             Column {
@@ -3028,6 +3167,14 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1)
+                                        if (ocrUnderThumbs) {
+                                            val ocrLine = ocrFirstLines[file.name]
+                                            if (!ocrLine.isNullOrBlank()) {
+                                                Text(ocrLine, style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary, maxLines = 1,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3414,6 +3561,30 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
 
     pendingMove?.let { (title, action) ->
         PendingMoveDialog(title = title, onConfirm = { pendingMove = null; action() }, onDismiss = { pendingMove = null })
+    }
+
+    // « Effacer l'historique… » (menu ⋮) : confirmation et purge conservées (déplacées depuis le menu caméra).
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Effacer l'historique ?") },
+            text = { Text("Toutes les captures seront supprimées définitivement.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    CapturesStore.deleteAll(context)
+                    GroupsStore.deleteAll(context)
+                    activeGroupId = null
+                    groups = emptyList()
+                    captures = emptyList()
+                    filterActiveOnly = false
+                    expandedGroups = emptySet()
+                    Settings.setExpandedGroups(context, emptySet())
+                    confirmClear = false
+                    toast(context, "Historique effacé")
+                }) { Text("Effacer", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Annuler") } }
+        )
     }
 
 }
