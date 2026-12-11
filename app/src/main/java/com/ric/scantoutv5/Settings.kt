@@ -12,6 +12,8 @@ object Settings {
     private const val KEY_HL_DOUBT = "highlight_doubts"
     private const val KEY_SHOW_QR = "show_qr_zone"
     private const val KEY_VIEW_MODE = "view_mode"
+    private const val KEY_GRID_DENSE = "grid_dense"
+    private const val KEY_OCR_UNDER_THUMBS = "ocr_under_thumbs"
     private const val KEY_SORT_ASC = "sort_asc"
     private const val KEY_SCROLL = "scroll_"
     private const val KEY_EXPANDED = "expanded_groups"
@@ -61,6 +63,8 @@ object Settings {
     const val ORDER_DATE_DESC = "date_desc"
     const val ORDER_DATE_ASC = "date_asc"
     const val ORDER_CUSTOM = "custom"
+    const val ORDER_NAME = "name"
+    const val ORDER_TYPE = "type"
 
     fun darkTheme(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DARK, true)
@@ -91,6 +95,20 @@ object Settings {
 
     fun setViewMode(context: Context, value: String) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_VIEW_MODE, value).apply()
+
+    /** Grille d'historique en 4 colonnes (compacte) au lieu de 3 (confortable). */
+    fun denseGrid(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_GRID_DENSE, false)
+
+    fun setDenseGrid(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_GRID_DENSE, value).apply()
+
+    /** Texte OCR (n° de série, extrait) sous les vignettes de l'historique. */
+    fun ocrUnderThumbs(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_OCR_UNDER_THUMBS, true)
+
+    fun setOcrUnderThumbs(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_OCR_UNDER_THUMBS, value).apply()
 
     fun sortAscending(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SORT_ASC, true)

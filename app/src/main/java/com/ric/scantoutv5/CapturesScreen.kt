@@ -1880,11 +1880,27 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         // un groupe dont le parent n'existe plus est remonté à la racine (sinon il devient invisible)
         val childrenOf = groups.groupBy { g -> g.parentId?.takeIf { it in groupIds } }
         val dir = CapturesStore.scansDir(context)
-        val roots: List<HistEntry> = captures.filter { it.name !in grouped }.map { CaptureEntry(it, 0) } +
-            (childrenOf[null].orEmpty().map { GroupEntry(it, 0, CapturesStore.newestPageTime(context, it.pages, it.createdAt)) })
+        // Filtre « groupe actif » : sous-arbre (groupe + descendants) calculé AVANT la construction de la
+        // liste — les autres branches ne sont pas rendues du tout. Filtrer après coup ferait réapparaître
+        // les captures d'un autre groupe partageant une page (clés LazyColumn dupliquées → crash).
+        val scope: Set<String>? = if (!filterActiveOnly) null else activeGroupId?.let { id ->
+            val ids = HashSet<String>()
+            fun addSubtree(pid: String) { childrenOf[pid].orEmpty().forEach { ids.add(it.id); addSubtree(it.id) } }
+            groups.firstOrNull { it.id == id }?.let { ids.add(it.id); addSubtree(id) }
+            ids
+        }
+        fun inScope(g: com.ric.scantoutv5.CaptureGroup): Boolean = scope == null || g.id in scope
+        val roots: List<HistEntry> = if (scope != null) {
+            childrenOf[null].orEmpty().filter { inScope(it) }
+                .map { GroupEntry(it, 0, CapturesStore.newestPageTime(context, it.pages, it.createdAt)) }
+        } else {
+            captures.filter { it.name !in grouped }.map { CaptureEntry(it, 0) } +
+                (childrenOf[null].orEmpty().map { GroupEntry(it, 0, CapturesStore.newestPageTime(context, it.pages, it.createdAt)) })
+        }
         fun rec(parentId: String?, depth: Int): List<HistEntry> = buildList {
-            val kids = if (parentId == null) roots else emptyList()
-            val grp = if (parentId == null) kids else (childrenOf[parentId].orEmpty().map { GroupEntry(it, depth, CapturesStore.newestPageTime(context, it.pages, it.createdAt)) })
+            val grp = if (parentId == null) roots
+                else childrenOf[parentId].orEmpty().filter { inScope(it) }
+                    .map { GroupEntry(it, depth, CapturesStore.newestPageTime(context, it.pages, it.createdAt)) }
             for (e in sortItems(grp)) {
                 add(e)
                 // Filtre « groupe actif » : on déplie tout pour que le sous-arbre soit entièrement listé
@@ -1904,34 +1920,15 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 }
             }
         }
-        val flat = rec(null, 0)
+        // distinctBy : une page partagée entre deux groupes ne doit jamais produire deux clés LazyColumn.
+        val flat = rec(null, 0).distinctBy { it.key }
         val q = filterText.trim()
-        var out = if (q.isEmpty()) flat else flat.filter { e ->
+        if (q.isEmpty()) flat else flat.filter { e ->
             when (e) {
                 is CaptureEntry -> e.file.name.contains(q, ignoreCase = true)
                 is GroupEntry -> e.group.name.contains(q, ignoreCase = true)
             }
         }
-        if (filterActiveOnly) {
-            val scope = activeGroupId?.let { id ->
-                val ids = HashSet<String>()
-                val byParent = groups.groupBy { it.parentId }
-                groups.firstOrNull { it.id == id }?.let { ids.add(it.id) }
-                fun addRec(pid: String) { byParent[pid].orEmpty().forEach { ids.add(it.id); addRec(it.id) } }
-                addRec(id)
-                val pages = groups.filter { it.id in ids }.flatMap { it.pages }.toSet()
-                ids to pages
-            }
-            if (scope != null) {
-                out = out.filter { e ->
-                    when (e) {
-                        is CaptureEntry -> e.file.name in scope.second
-                        is GroupEntry -> e.group.id in scope.first
-                    }
-                }
-            }
-        }
-        out
     }
     val groupTotals = remember(groups) {
         val byParent = groups.groupBy { it.parentId }

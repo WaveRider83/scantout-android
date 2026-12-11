@@ -238,7 +238,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val autoScope = rememberCoroutineScope()
     var hapticsOn by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
     var showAbout by remember { mutableStateOf(false) }
-    var confirmClear by remember { mutableStateOf(false) }
     var lastCaptured by remember { mutableStateOf<File?>(null) }
     var capturing by remember { mutableStateOf(false) }
     // Job de la séquence stab en cours (pour annulation au relâché)
@@ -2236,10 +2235,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         text = { Text("À propos") },
                         onClick = { menuOpen = false; showAbout = true }
                     )
-                    DropdownMenuItem(
-                        text = { Text("Effacer l'historique…") },
-                        onClick = { menuOpen = false; confirmClear = true }
-                    )
                     }
                 }
             }
@@ -2432,26 +2427,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             onManage = { groupPickerOpen = false; onOpenCaptures(null) },
             onDismiss = { groupPickerOpen = false },
             onGroupsChanged = { groups = GroupsStore.list(context) }
-        )
-    }
-
-    if (confirmClear) {
-        AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            title = { Text("Effacer l'historique ?") },
-            text = { Text("Toutes les captures seront supprimées définitivement.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    CapturesStore.deleteAll(context)
-                    GroupsStore.deleteAll(context)
-                    activeGroupId = null
-                    groups = emptyList()
-                    lastCaptured = null
-                    confirmClear = false
-                    AppToast.post("Historique effacé")
-                }) { Text("Effacer") }
-            },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Annuler") } }
         )
     }
 }
