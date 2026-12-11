@@ -294,6 +294,16 @@ internal enum class ShareFormat(
     }
 }
 
+/**
+ * Style HTML effectif : préférence explicite respectée (date de l'incohérence « ndf sans fiche » -> capture),
+ * sinon auto : « ndf » seulement si la sélection contient au moins une fiche NDF.
+ */
+private fun resolveShareHtmlStyle(pref: String, ndfPresent: Boolean): String = when (pref) {
+    "ndf" -> if (ndfPresent) "ndf" else "capture"
+    "capture" -> "capture"
+    else -> if (ndfPresent) "ndf" else "capture"
+}
+
 private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
     // recadrages mémorisés, lus une seule fois pour tout le document
@@ -536,6 +546,10 @@ private fun buildShareHtml(
         fiche = fiches[f.name],
         notes = notes[f.name].orEmpty(),
         ocr = ocrTextOf(context, f),
+        dateLabel = runCatching {
+            val t = CapturesStore.exifTime(f) ?: f.lastModified()
+            java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE).format(java.util.Date(t))
+        }.getOrNull(),
     )
 
     val htmlSections = (sections ?: listOf(ShareSection(null, null, files))).map { sec ->
@@ -547,8 +561,8 @@ private fun buildShareHtml(
     }
     val horodatage = java.text.SimpleDateFormat("dd/MM/yyyy à HH:mm", java.util.Locale.FRANCE)
         .format(java.util.Date())
-    val htmlStyleEffective = if (Settings.shareHtmlStyle(context) == "ndf" && files.any { fiches.containsKey(it.name) }) "ndf" else "capture"
-    val html = if (htmlStyleEffective == "ndf") {
+    val ndfPresent = files.any { fiches.containsKey(it.name) }
+    val html = if (resolveShareHtmlStyle(Settings.shareHtmlStyle(context), ndfPresent) == "ndf") {
         com.ric.scantoutv5.receipt.RecapHtml.render(
             titre = baseName.trim().ifBlank { "Récapitulatif" },
             sections = htmlSections,
@@ -788,9 +802,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     val ndfDispo = remember(files) {
         runCatching { TicketsStore.load(context).keys.any { nom -> files.any { it.name == nom } } }.getOrDefault(false)
     }
-    var htmlStyle by remember {
-        mutableStateOf(Settings.shareHtmlStyle(context).let { st -> if (st == "ndf" && !ndfDispo) "capture" else st })
-    }
+    var htmlStyle by remember { mutableStateOf(resolveShareHtmlStyle(Settings.shareHtmlStyle(context), ndfDispo)) }
     var htmlStyleOpen by remember { mutableStateOf(false) }
     var name by remember(files) { mutableStateOf(groupNameSugs.firstOrNull() ?: allSuggestions.firstOrNull()?.text ?: "captures_ocr") }
     val missingOcr = remember(files) { files.count { ocrTextOf(context, it).isNullOrBlank() } }

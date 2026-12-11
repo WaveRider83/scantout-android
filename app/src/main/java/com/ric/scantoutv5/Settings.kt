@@ -282,9 +282,12 @@ object Settings {
         return if (v in setOf("image", "pdf", "texte", "html")) v!! else "pdf"
     }
 
-    /** Style d'export HTML : « capture » (défaut, mise en page façon PDF) ou « ndf » (récap notes de frais). */
+    /**
+     * Style d'export HTML : « capture » (mise en page façon PDF), « ndf » (récap notes de frais),
+     * ou "" = auto (choisi selon que la sélection contient des fiches NDF).
+     */
     fun shareHtmlStyle(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SHARE_HTML_STYLE, "capture") ?: "capture"
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SHARE_HTML_STYLE, "") ?: ""
 
     fun setShareHtmlStyle(context: Context, value: String) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SHARE_HTML_STYLE, value).apply()

@@ -24,6 +24,8 @@ data class HtmlCapture(
     val notes: List<TicketChamp> = emptyList(),
     /** Texte OCR de la capture ; `null` ou blanc = bloc OCR omis. */
     val ocr: String? = null,
+    /** Date d'affichage préformatée pour le format « capture » (EXIF/mtime, jamais la fiche NDF). */
+    val dateLabel: String? = null,
 )
 
 /** Un groupe du partage. [titre] `null` = sélection sans regroupement (pas d'en-tête). */
@@ -193,9 +195,8 @@ object RecapHtml {
                             .append("\" title=\"Télécharger l'image\"><img alt=\"").append(echapper(c.nom))
                             .append("\" src=\"").append(echapper(uri)).append("\"></a>\n")
                     }
-                    val date = c.fiche?.let { dateHeure(it) }
                     append("<div class=\"cap\"><b>").append(echapper(c.nom)).append("</b>")
-                    if (date != null) append("<span>").append(echapper(date)).append("</span>")
+                    c.dateLabel?.takeIf { it.isNotBlank() }?.let { append("<span>").append(echapper(it)).append("</span>") }
                     append("</div>\n")
                     val notes = NotesCapture.lignes(c.notes)
                     if (notes.isNotEmpty()) {
