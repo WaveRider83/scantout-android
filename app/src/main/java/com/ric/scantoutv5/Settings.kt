@@ -44,6 +44,8 @@ object Settings {
     private const val KEY_DOC_DETECT_MODE = "doc_detect_mode"
     private const val KEY_DOC_DETECT_MODE_MIGRATED = "doc_detect_mode_migrated_v1"
     private const val KEY_OCV_SENSITIVITY = "ocv_contour_sensitivity"
+    private const val KEY_ECO_CAMERA = "eco_camera_enabled"
+    private const val KEY_ECO_CAMERA_TIMEOUT = "eco_camera_timeout_s"
 
     /** Détection document : 0 = OFF (défaut), 1 = OpenCV, 2 = ML Kit. */
     const val DOC_DETECT_OFF = 0
@@ -338,4 +340,25 @@ object Settings {
 
     fun setBarcodesEnabled(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BARCODES, value).apply()
+
+    /**
+     * Économie caméra : coupe la caméra (veille de l'écran caméra) après inactivité.
+     * Opt-in (défaut OFF) — la veille peut surprendre au premier usage.
+     */
+    fun ecoCameraEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ECO_CAMERA, false)
+
+    fun setEcoCameraEnabled(context: Context, value: Boolean) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ECO_CAMERA, value).apply()
+
+    /** Seuil d'inactivité avant veille caméra, en secondes (défaut 60 s, borné). */
+    fun ecoCameraTimeout(context: Context): Int =
+        EcoIdle.clampTimeout(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getInt(KEY_ECO_CAMERA_TIMEOUT, EcoIdle.DEFAULT_TIMEOUT_S)
+        )
+
+    fun setEcoCameraTimeout(context: Context, seconds: Int) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_ECO_CAMERA_TIMEOUT, EcoIdle.clampTimeout(seconds)).apply()
 }

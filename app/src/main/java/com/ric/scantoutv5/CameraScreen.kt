@@ -70,6 +70,8 @@ import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.RequestQuote
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.*
 import kotlin.math.roundToInt
 import androidx.compose.runtime.*
@@ -277,6 +279,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var stabAutoOn by remember { mutableStateOf(Settings.stabAuto(context)) }
     var niveauOn by remember { mutableStateOf(Settings.niveauEnabled(context)) }
     var gridOn by remember { mutableStateOf(Settings.gridEnabled(context)) }
+    // Économie caméra : veille de l'écran caméra après inactivité (carte t_15e7ed70).
+    var ecoOn by remember { mutableStateOf(Settings.ecoCameraEnabled(context)) }
+    var ecoTimeout by remember { mutableStateOf(Settings.ecoCameraTimeout(context)) }
+    var camSleeping by remember { mutableStateOf(false) }
     var stabTotal by remember { mutableStateOf(1) }
     val holdProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(holdingShutter) {
@@ -403,14 +409,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
     LaunchedEffect(docNeedsFrames) {
         // no-op tant que la caméra n'est pas liée (le bind initial lit déjà docNeedsFrames)
-        if (!groupPickerOpen) sessionRebind.bind?.invoke(docNeedsFrames)
+        // ni pendant la veille « économie caméra » (le réveil rebinde avec le bon mode).
+        if (!groupPickerOpen && !camSleeping) sessionRebind.bind?.invoke(docNeedsFrames)
     }
 
-    // Feuille groupe ouverte → caméra coupée (unbind) ; fermée → re-bind
+    // Feuille groupe ouverte → caméra coupée (unbind) ; fermée → re-bind (sauf si en veille)
     LaunchedEffect(groupPickerOpen) {
         if (groupPickerOpen) {
             try { cameraProviderHolder.provider?.unbindAll() } catch (_: Exception) {}
-        } else if (cameraProviderHolder.provider != null) {
+        } else if (cameraProviderHolder.provider != null && !camSleeping) {
             sessionRebind.bind?.invoke(docNeedsFrames)
         }
     }
@@ -421,6 +428,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         onDispose {
             val id = docExecutorSeq.get()
             android.util.Log.i("DocDetect", "onDispose → teardown doc-detect (executor courant #$id)")
+            // 0) Libérer la caméra en quittant l'écran : sans ça le device reste OPEN
+            //    (preview + analyse) sur l'écran Historique → ressource et batterie.
+            try { cameraProviderHolder.provider?.unbindAll() } catch (_: Throwable) {}
+            camera = null
             // 1) Couper la livraison d'images AVANT de fermer les analyseurs.
             docAnalyzer.enabled = false
             mlKitAnalyzer.enabled = false
@@ -931,6 +942,115 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 flashStep = 2
             }
         }
+    }
+
+    // --- Économie caméra (t_15e7ed70) : veille de l'écran caméra après inactivité.
+    // Inactivité = aucun mouvement capteur + aucune interaction tactile (lastTouch) + aucune
+    // capture/stab en cours + aucun document suivi (si la détection doc est active).
+    // On ne rajoute AUCUN flux d'analyse : le coût mesuré d'une analyse continue (~1 cœur)
+    // dépasserait le gain ; la veille coupe la caméra (unbind) et le réveil rebinde à l'identique.
+    val lastActivity = remember { java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis()) }
+    fun noteActivity() { lastActivity.set(System.currentTimeMillis()) }
+
+    fun sleepCamera() {
+        if (camSleeping) return
+        camSleeping = true
+        // Couper la session caméra (comme la feuille groupe) : preview + analyse s'arrêtent.
+        try { cameraProviderHolder.provider?.unbindAll() } catch (_: Exception) {}
+        try { camera?.cameraControl?.enableTorch(false) } catch (_: Exception) {}
+        if (flashStep == 3) flashStep = 2
+        TorchController.attach(null)
+        camera = null
+        // État d'analyse remis à zéro : pas de cadre périmé, pas de rafale au réveil.
+        docAnalyzer.enabled = false
+        mlKitAnalyzer.enabled = false
+        docFrameState.value = null
+        docLineState.value = emptyList()
+        manualAnchored = false
+        lineAnchored = false
+        docAnalyzer.requestManualClear()
+        docAnalyzer.requestLineClear()
+        android.util.Log.i("ScantoutEco", "veille caméra (inactivité ${EcoIdle.label(ecoTimeout)})")
+    }
+
+    fun wakeCamera() {
+        if (!camSleeping) return
+        noteActivity()
+        // Réarmement de l'analyseur ; le preview est recomposé et rebinde la session une seule fois.
+        docAnalyzer.enabled = docMode == Settings.DOC_DETECT_OPENCV
+        mlKitAnalyzer.enabled = docMode == Settings.DOC_DETECT_MLKIT
+        camSleeping = false
+        android.util.Log.i("ScantoutEco", "réveil caméra (mode doc ${docModeName(docMode)})")
+    }
+
+    // Capteur de mouvement, enregistré seulement quand l'économie caméra est active.
+    // SENSOR_DELAY_UI (~60 ms) suffit : on ne mesure pas la stabilité de prise de vue ici.
+    DisposableEffect(ecoOn) {
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val acc = sm?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+            ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (!ecoOn || sm == null || acc == null) {
+            onDispose { }
+        } else {
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(e: SensorEvent) {
+                    val v = e.values
+                    val mag = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+                    val delta = if (e.sensor.type == Sensor.TYPE_LINEAR_ACCELERATION) mag
+                        else kotlin.math.abs(mag - SensorManager.GRAVITY_EARTH)
+                    if (EcoIdle.isMotion(delta, null)) noteActivity()
+                }
+                override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
+            }
+            sm.registerListener(listener, acc, SensorManager.SENSOR_DELAY_UI)
+            onDispose { sm.unregisterListener(listener) }
+        }
+    }
+
+    // Boucle d'inactivité : évaluée 1×/s, jamais pendant une capture ou un menu ouvert.
+    LaunchedEffect(ecoOn, ecoTimeout, camSleeping) {
+        if (!ecoOn || camSleeping) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(1_000)
+            val busy = capturing || stabilizing || holdingShutter || groupPickerOpen || menuOpen ||
+                pendingTap.job?.isActive == true
+            if (busy) { noteActivity(); continue }
+            // Inactivité = ni mouvement capteur (lastActivity) ni toucher (lastTouch).
+            // On ne se sert PAS de la présence d'un document : un cadre suivi reste « présent »
+            // en permanence (dernier frame mémorisé) et empêcherait toute veille.
+            if (EcoIdle.shouldSleep(System.currentTimeMillis(), maxOf(lastActivity.get(), lastTouch.value), ecoTimeout)) {
+                sleepCamera()
+                return@LaunchedEffect
+            }
+        }
+    }
+
+    // Veille « économie caméra » : on ne compose QUE l'écran de veille — pas de preview, pas
+    // d'icônes animées (l'animation AF pulsée redessine sinon à 60 fps et annulerait le gain).
+    // Les analyseurs/executor restent composés (déclarés plus haut) : le réveil rebinde, pas de rafale.
+    if (camSleeping) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF05070F))
+                .clickable { wakeCamera() },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.Bedtime, contentDescription = null,
+                    tint = Color(0xFF00E5FF), modifier = Modifier.size(56.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("Caméra en veille", color = Color(0xFF00E5FF),
+                    style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Text(EcoIdle.sleepHint(ecoTimeout), color = Color(0xCCFFFFFF),
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(20.dp))
+                Text("Touchez l'écran pour réactiver", color = Color(0x99FFFFFF),
+                    style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        return
     }
 
     Box(
@@ -1875,6 +1995,38 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             Settings.setHapticsEnabled(context, hapticsOn)
                         }
                     )
+                    // Économie caméra : opt-in + seuil de veille (préréglages 30 s / 1 / 2 / 5 min).
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Bedtime, contentDescription = null) },
+                        text = {
+                            Column {
+                                Text(if (ecoOn) "Économie caméra : ON" else "Économie caméra : OFF")
+                                Text(
+                                    if (ecoOn) "Veille après ${EcoIdle.label(ecoTimeout)} sans mouvement ni toucher"
+                                    else "Coupe la caméra après inactivité (batterie)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
+                        onClick = {
+                            ecoOn = !ecoOn
+                            Settings.setEcoCameraEnabled(context, ecoOn)
+                            if (!ecoOn && camSleeping) wakeCamera() else noteActivity()
+                        }
+                    )
+                    if (ecoOn) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Timer, contentDescription = null) },
+                            text = { Text("Veille caméra après : ${EcoIdle.label(ecoTimeout)}") },
+                            onClick = {
+                                ecoTimeout = EcoIdle.nextPreset(ecoTimeout)
+                                Settings.setEcoCameraTimeout(context, ecoTimeout)
+                                noteActivity()
+                                AppToast.post("Veille caméra : ${EcoIdle.label(ecoTimeout)}")
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
                         text = { Text("Détection doc : ${docModeName(docMode)}") },
