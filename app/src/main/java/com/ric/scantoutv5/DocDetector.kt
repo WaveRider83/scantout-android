@@ -706,7 +706,12 @@ class DocAnalyzer(
                             }
                         }
                     }
-                    if (kept != null) out.add(kept)
+                    if (kept != null) {
+                        // Pénalise les « bandes de bord » (contour accroché au bord du cadre, haut/bas
+                        // ou écrans latéraux) : elles dominent le score sinon et le cadre part en haut/bas.
+                        val penalized = QuadCand(kept.pts, kept.score * borderBandPenalty(kept.pts, src.cols(), src.rows()), kept.conf)
+                        out.add(penalized)
+                    }
                 } finally {
                     curve.release()
                 }
@@ -773,6 +778,28 @@ class DocAnalyzer(
         if (a == null) return b?.copyOf()
         if (b == null) return a.copyOf()
         return FloatArray(4) { i -> 0.5f * (a[i] + b[i]) }
+    }
+
+    /**
+     * Pénalité multiplicative pour les quads collés à un bord du cadre : un contour plat le long du
+     * bord (table, horizon, tranche d'écran) produit des quads « bande » (hauteur ou largeur < 35 %
+     * du cadre) qui s'accrochent en haut/en bas ou sur les côtés. Un document plein cadre (bande
+     * haute) n'est PAS pénalisé. Retourne 1.0 si le quad est sain, 0.25 sinon.
+     */
+    private fun borderBandPenalty(pts: List<Pt>, w: Int, h: Int): Double {
+        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        for (p in pts) {
+            if (p.x < minX) minX = p.x
+            if (p.x > maxX) maxX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.y > maxY) maxY = p.y
+        }
+        val mY = h * 0.025f; val mX = w * 0.025f
+        val bandH = maxY - minY; val bandW = maxX - minX
+        if ((minY < mY || maxY > h - mY) && bandH < 0.35f * h) return 0.25
+        if ((minX < mX || maxX > w - mX) && bandW < 0.35f * w) return 0.25
+        return 1.0
     }
 
     /**
