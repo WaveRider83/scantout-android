@@ -83,6 +83,7 @@ fun App() {
         }
         }
 
+        UpdateLaunchCheck()
         crashText?.let { trace ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { crashText = null },
