@@ -1,5 +1,6 @@
 package com.ric.scantoutv5.receipt
 
+import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,8 +21,9 @@ class ReceiptClassifierTest {
             File("qa/ndf-fixtures/$nom"),
         )
         val f = candidats.firstOrNull { it.exists() }
-            ?: throw AssertionError("fixture introuvable : $nom (cwd=${File(".").absolutePath})")
-        return f.readText()
+        // qa/ est hors git (tickets réels = données perso) : hors poste de Ric, ces tests sont ignorés.
+        assumeTrue("fixture qa/ndf-fixtures/$nom absente (hors dépôt, données perso) — test ignoré", f != null)
+        return f!!.readText()
     }
 
     // ------------------------------------------------------------ tickets réels
