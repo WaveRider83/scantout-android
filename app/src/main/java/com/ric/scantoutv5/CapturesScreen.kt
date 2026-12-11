@@ -1505,6 +1505,20 @@ private fun rememberThumb(context: Context, file: java.io.File, rotation: Int, m
     return state.value
 }
 
+// Chemin complet d'un groupe (racine → groupe), séparateur « › » ; null si le groupe n'existe plus.
+internal fun groupPathLabel(groups: List<CaptureGroup>, id: String?): String? {
+    if (id == null) return null
+    val byId = groups.associateBy { it.id }
+    val parts = mutableListOf<String>()
+    var cur: CaptureGroup? = byId[id]
+    var guard = 0
+    while (cur != null && guard++ < 64) {
+        parts.add(0, cur.name)
+        cur = cur.parentId?.let { byId[it] }
+    }
+    return if (parts.isEmpty()) null else parts.joinToString(" › ")
+}
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, onOpenBase: (() -> Unit)? = null, focusName: String? = null) {
@@ -1602,6 +1616,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         if (!ids.containsAll(expandedGroups)) {
             setExpanded(expandedGroups.intersect(ids))
         }
+    }
+    // Même effet que la ligne « Sans groupe » du sélecteur.
+    fun clearActiveGroup() {
+        GroupsStore.setActiveGroupId(context, null)
+        activeGroupId = null
+        refreshGroups()
+        toast(context, "Capture sans groupe")
     }
     var expandScrollTarget by remember { mutableStateOf<String?>(null) }
     fun toggleExpand(id: String) {
@@ -2264,9 +2285,14 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     Column(Modifier.fillMaxSize().onGloballyPositioned { listBounds = it.boundsInRoot() }.dragTrackerGesture(armed = { dragArmed }, onMove = { dragMoved(it) }, onDrop = { pos -> dragPoint.value = pos; dragArmed = false; dragEnded() })) {
     Box(Modifier.weight(1f).fillMaxWidth()) {
     Column(Modifier.fillMaxSize()) {
-        // Barre haute : retour + titre + modes d'affichage + sélection
+        // Barre haute : retour + titre + modes d'affichage + sélection.
+        // En mode normal la barre défile horizontalement : à 9 actions elle dépasse la largeur écran (384 dp)
+        // et les derniers boutons (sélection, ordre) étaient rognés ; en mode sélection le poids du titre suffit.
+        val toolbarScroll = rememberScrollState()
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth()
+                .then(if (selectionMode) Modifier else Modifier.horizontalScroll(toolbarScroll))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(modifier = Modifier.size(48.dp), onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
@@ -2279,7 +2305,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
             }
             if (!selectionMode) {
                 IconButton(modifier = Modifier.size(48.dp), onClick = {
@@ -2294,9 +2320,18 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     Icon(Icons.Default.AddPhotoAlternate, modifier = Modifier.size(20.dp), contentDescription = "Importer une image",
                         tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(modifier = Modifier.size(48.dp), onClick = { historyGroupPickerOpen = true }) {
-                    Icon(Icons.Default.Folder, modifier = Modifier.size(20.dp), contentDescription = "Choisir le groupe actif",
+                // Libellé honnête : ouvre le sélecteur d'activation, pas la création d'un groupe.
+                TextButton(
+                    onClick = { historyGroupPickerOpen = true },
+                    modifier = Modifier.height(48.dp)
+                        .semantics { contentDescription = "Changer de groupe actif" },
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) {
+                    Icon(Icons.Default.Folder, modifier = Modifier.size(18.dp), contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Groupe ▾", style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                        color = MaterialTheme.colorScheme.primary)
                 }
                 IconButton(modifier = Modifier.size(48.dp), onClick = {
                     if (exportInFlight) {
@@ -2398,6 +2433,48 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 IconButton(modifier = smallBtn, onClick = { selectionMode = false; clearSelection() }) {
                     Icon(Icons.Default.Close, modifier = Modifier.size(20.dp), contentDescription = "Quitter la sélection")
                 }
+            }
+        }
+
+        // Bandeau permanent « Groupe actif » : tap → sélecteur, ✕ → « Sans groupe »
+        val activeGroupPath = remember(activeGroupId, groups) { groupPathLabel(groups, activeGroupId) }
+        Row(
+            Modifier.fillMaxWidth()
+                .background(
+                    if (activeGroupPath != null) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                )
+                .clickable(onClickLabel = "Choisir le groupe actif") { historyGroupPickerOpen = true }
+                .padding(start = 12.dp)
+                .semantics {
+                    contentDescription = if (activeGroupPath != null)
+                        "Groupe actif : $activeGroupPath. Toucher pour changer de groupe"
+                    else "Sans groupe. Toucher pour choisir un groupe"
+                }
+                .heightIn(min = 40.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                if (activeGroupPath != null) Icons.Default.Folder else Icons.Default.FolderOff,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = if (activeGroupPath != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(6.dp))
+            if (activeGroupPath != null) {
+                Text("Groupe actif : ", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(activeGroupPath, style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f))
+                IconButton(modifier = Modifier.size(40.dp), onClick = { clearActiveGroup() }) {
+                    Icon(Icons.Default.Close, modifier = Modifier.size(16.dp), contentDescription = "Retirer le groupe actif")
+                }
+            } else {
+                Text("Sans groupe — toucher pour choisir", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
             }
         }
 
@@ -2557,10 +2634,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     if (id != null) {
                         markGroupActive(id)
                     } else {
-                        GroupsStore.setActiveGroupId(context, null)
-                        activeGroupId = null
-                        refreshGroups()
-                        toast(context, "Capture sans groupe")
+                        clearActiveGroup()
                     }
                     historyGroupPickerOpen = false
                 },
