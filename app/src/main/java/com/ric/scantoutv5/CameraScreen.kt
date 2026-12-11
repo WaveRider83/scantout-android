@@ -29,6 +29,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.input.pointer.pointerInput
@@ -2056,6 +2057,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     Icon(Icons.Default.Settings, contentDescription = "Options", tint = Color(0xFF00E5FF))
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    // Menu volumineux (options caméra + NDF + navigation) : scroll vertical borné,
+                    // sinon il déborde de l'écran sans possibilité de défiler.
+                    androidx.compose.foundation.layout.Column(
+                        modifier = Modifier
+                            .heightIn(max = 560.dp)
+                            .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                    ) {
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
                         text = { Text(if (barcodesOn) "QR / codes-barres : ON" else "QR / codes-barres : OFF (forcé par SN↔code-barres)") },
@@ -2222,6 +2230,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         text = { Text("Effacer l'historique…") },
                         onClick = { menuOpen = false; confirmClear = true }
                     )
+                    }
                 }
             }
         }
