@@ -48,8 +48,13 @@ object OcrSelectionStore {
         com.ric.scantoutv5.CaptureNotes.readAll(store(context))
 
     @Synchronized
-    fun saveNote(context: Context, fileName: String, champs: List<com.ric.scantoutv5.receipt.TicketChamp>) =
+    fun saveNote(context: Context, fileName: String, champs: List<com.ric.scantoutv5.receipt.TicketChamp>): Boolean =
         com.ric.scantoutv5.CaptureNotes.write(store(context), fileName, champs)
+
+    /** Efface `ocr_selection.json` (texte OCR, notes, #rot/#crop/#quad…) — utilisé par « Effacer l'historique ». */
+    fun clear(context: Context) = clear(store(context))
+
+    internal fun clear(f: File) = com.ric.scantoutv5.CaptureNotes.writeAtomic(f, org.json.JSONObject())
 
     @Synchronized
     fun saveText(context: Context, fileName: String, text: String?) {

@@ -595,8 +595,8 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         // HTML impossible (décodage/écriture) : repli texte plutôt qu'un partage vide.
         AppToast.post("HTML indisponible — partage en texte")
     }
-    // TEXTE explicite, ou Image sans capture possible (groupe vide) : texte seul.
-    if (format == ShareFormat.TEXTE || files.isEmpty()) {
+    // TEXTE explicite, repli HTML échoué, ou Image sans capture possible (groupe vide) : texte seul.
+    if (format == ShareFormat.TEXTE || format == ShareFormat.HTML || files.isEmpty()) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, plainText)
