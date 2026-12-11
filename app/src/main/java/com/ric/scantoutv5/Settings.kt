@@ -43,6 +43,7 @@ object Settings {
     private const val KEY_DOC_DETECT_MODE = "doc_detect_mode"
     private const val KEY_DOC_DETECT_MODE_MIGRATED = "doc_detect_mode_migrated_v1"
     private const val KEY_OCV_SENSITIVITY = "ocv_contour_sensitivity"
+    private const val KEY_UPDATE_CHECK_TS = "update_check_last_ts"
 
     /** Détection document : 0 = OFF (défaut), 1 = OpenCV, 2 = ML Kit. */
     const val DOC_DETECT_OFF = 0
@@ -325,4 +326,11 @@ object Settings {
 
     fun setBarcodesEnabled(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BARCODES, value).apply()
+
+    /** Dernière vérif de mise à jour (epoch ms), 0 si jamais. */
+    fun lastUpdateCheck(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_UPDATE_CHECK_TS, 0L)
+
+    fun setLastUpdateCheck(context: Context, ts: Long) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_UPDATE_CHECK_TS, ts).apply()
 }
