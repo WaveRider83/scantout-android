@@ -1549,7 +1549,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         Icon(Icons.Default.GridOn, contentDescription = "Grille de cadrage",
                             tint = if (gridOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Icônes d'options empilées dans la MÊME colonne (48 dp) : le panneau était
+                    // large de 3 icônes (144 dp mesurés sur S25, 405 px) et masquait une partie du
+                    // viseur. Les cibles de tap restent des IconButton de 48 dp.
             IconButton(modifier = Modifier.size(48.dp), onClick = { cycleDocMode() }) {
                 Icon(
                     Icons.Default.DocumentScanner,
@@ -1612,7 +1614,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     }
                 )
             }
-                }
                     if (focusMode == "spot") {
                         val manualLock = manualFocusAt.longValue > 0L
                         IconButton(modifier = Modifier.size(48.dp), onClick = {
