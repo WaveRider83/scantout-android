@@ -19,3 +19,6 @@ __pycache__/
 
 # Worktrees locaux (revues/chantiers) — jamais sur GitHub
 .worktrees/
+
+# Données de test locales (tickets réels) — jamais commitées
+qa/
