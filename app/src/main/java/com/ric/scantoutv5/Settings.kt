@@ -38,6 +38,7 @@ object Settings {
     private const val KEY_PDF_QUALITY = "pdf_quality_maxdim"
     private const val KEY_PDF_QUALITY_MIG1280 = "pdf_quality_mig_1280"
     private const val KEY_SHARE_FORMAT = "share_format"
+    private const val KEY_SHARE_HTML_STYLE = "share_html_style"
     private const val KEY_NIVEAU = "niveau_enabled"
     private const val KEY_LEVEL_BADGE = "level_badge_enabled"
     private const val KEY_GRID = "grid_enabled"
@@ -280,6 +281,13 @@ object Settings {
         val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SHARE_FORMAT, "pdf")
         return if (v in setOf("image", "pdf", "texte", "html")) v!! else "pdf"
     }
+
+    /** Style d'export HTML : « capture » (défaut, mise en page façon PDF) ou « ndf » (récap notes de frais). */
+    fun shareHtmlStyle(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SHARE_HTML_STYLE, "capture") ?: "capture"
+
+    fun setShareHtmlStyle(context: Context, value: String) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SHARE_HTML_STYLE, value).apply()
 
     fun setShareFormat(context: Context, value: String) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SHARE_FORMAT, value).apply()

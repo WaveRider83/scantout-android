@@ -547,11 +547,20 @@ private fun buildShareHtml(
     }
     val horodatage = java.text.SimpleDateFormat("dd/MM/yyyy à HH:mm", java.util.Locale.FRANCE)
         .format(java.util.Date())
-    val html = com.ric.scantoutv5.receipt.RecapHtml.render(
-        titre = baseName.trim().ifBlank { "Récapitulatif" },
-        sections = htmlSections,
-        genereLe = "Généré le $horodatage",
-    )
+    val htmlStyleEffective = if (Settings.shareHtmlStyle(context) == "ndf" && files.any { fiches.containsKey(it.name) }) "ndf" else "capture"
+    val html = if (htmlStyleEffective == "ndf") {
+        com.ric.scantoutv5.receipt.RecapHtml.render(
+            titre = baseName.trim().ifBlank { "Récapitulatif" },
+            sections = htmlSections,
+            genereLe = "Généré le $horodatage",
+        )
+    } else {
+        com.ric.scantoutv5.receipt.RecapHtml.renderCapture(
+            titre = baseName.trim().ifBlank { "Récapitulatif" },
+            sections = htmlSections,
+            genereLe = "Généré le $horodatage",
+        )
+    }
     val dir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
     val out = java.io.File(dir, "$safe.html")
     out.writeText(html, Charsets.UTF_8)
@@ -775,6 +784,14 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     var formatOpen by remember { mutableStateOf(false) }
     var pdfLayoutKey by remember { mutableStateOf(Settings.pdfLayout(context)) }
     var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
+    // Le style « Note de frais » n'est proposé que si la sélection contient au moins un fichier avec fiche NDF.
+    val ndfDispo = remember(files) {
+        runCatching { TicketsStore.load(context).keys.any { nom -> files.any { it.name == nom } } }.getOrDefault(false)
+    }
+    var htmlStyle by remember {
+        mutableStateOf(Settings.shareHtmlStyle(context).let { st -> if (st == "ndf" && !ndfDispo) "capture" else st })
+    }
+    var htmlStyleOpen by remember { mutableStateOf(false) }
     var name by remember(files) { mutableStateOf(groupNameSugs.firstOrNull() ?: allSuggestions.firstOrNull()?.text ?: "captures_ocr") }
     val missingOcr = remember(files) { files.count { ocrTextOf(context, it).isNullOrBlank() } }
     var analyzeMissing by remember { mutableStateOf(true) }
@@ -849,6 +866,32 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                                 label = { Text(label) },
                                 leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             )
+                        }
+                    }
+                }
+                if (format == ShareFormat.HTML) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("Style HTML", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ExposedDropdownMenuBox(expanded = htmlStyleOpen, onExpandedChange = { htmlStyleOpen = it }) {
+                        OutlinedTextField(
+                            value = if (htmlStyle == "ndf") "Note de frais" else "Capture (résumé de groupes)",
+                            onValueChange = {},
+                            readOnly = true,
+                            singleLine = true,
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = htmlStyleOpen) },
+                            modifier = Modifier.fillMaxWidth().menuAnchor(),
+                        )
+                        ExposedDropdownMenu(expanded = htmlStyleOpen, onDismissRequest = { htmlStyleOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Capture (résumé de groupes)") },
+                                onClick = { htmlStyle = "capture"; Settings.setShareHtmlStyle(context, "capture"); htmlStyleOpen = false },
+                            )
+                            if (ndfDispo) {
+                                DropdownMenuItem(
+                                    text = { Text("Note de frais") },
+                                    onClick = { htmlStyle = "ndf"; Settings.setShareHtmlStyle(context, "ndf"); htmlStyleOpen = false },
+                                )
+                            }
                         }
                     }
                 }

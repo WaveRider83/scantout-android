@@ -124,11 +124,95 @@ object RecapHtml {
     .notes { margin: 8px 0 0; font-size: 13px; }
     .notes li { margin: 2px 0; }
     .alerte { color: #b91c1c; font-size: 13px; margin-top: 6px; }
-    details { margin-top: 8px; font-size: 12px; }
-    pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; max-height: 260px; overflow: auto;
-          background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; }
+    .ocrtitre { font-size: 11px; font-weight: 700; color: #6b7280; text-transform: uppercase;
+                letter-spacing: .08em; margin-top: 8px; }
+    pre.ocr { white-space: pre-wrap; word-break: break-word; margin: 4px 0 0; max-height: 280px; overflow: auto;
+          background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; font-size: 12px; }
     @media print { body { background: #fff; padding: 0; } .carte, .totaux { break-inside: avoid; } }
     """
+
+
+    private const val CSS_CAPTURE = """
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+           background: #f5f6f8; color: #16181d; }
+    .wrap { max-width: 1080px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .meta { color: #6b7280; font-size: 13px; margin-bottom: 16px; }
+    .band { background: #1f2937; color: #fff; border-radius: 10px; padding: 12px 14px; margin: 18px 0 12px; }
+    .band .path { font-weight: 700; font-size: 14px; }
+    .band .count { color: #9ca3af; font-size: 12px; margin-top: 2px; }
+    .band .gnotes { color: #e5e7eb; font-size: 12px; font-style: italic; margin-top: 6px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+    .cell { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 10px;
+            display: flex; flex-direction: column; gap: 6px; }
+    .cell a img { width: 100%; height: auto; max-height: 300px; object-fit: contain; background: #f3f4f6;
+                  border-radius: 8px; display: block; }
+    .cap { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .cap b { font-size: 12px; word-break: break-word; }
+    .cap span { color: #6b7280; white-space: nowrap; }
+    .notes { margin: 0; font-size: 12px; padding-left: 18px; }
+    .notes li { margin: 2px 0; }
+    .ocrtitre { font-size: 10px; font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: .08em; }
+    pre.ocr { white-space: pre-wrap; word-break: break-word; margin: 2px 0 0; max-height: 240px; overflow: auto;
+              background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; font-size: 11px; }
+    @media print { body { background: #fff; padding: 0; } .cell, .band { break-inside: avoid; } }
+    """
+
+    /**
+     * Format « capture » (défaut) : mise en page proche du PDF — un bandeau par groupe (chemin,
+     * nombre de captures, notes de groupe) puis une grille de cellules image + nom + date +
+     * OCR visible + notes. Aucune donnée fiche NDF n'est imposée ; les notes dynamiques, si
+     * présentes, sont affichées. Pour la version complète fiche NDF (montants, TVA), voir [render].
+     */
+    fun renderCapture(titre: String, sections: List<HtmlSection>, genereLe: String): String {
+        val captures = sections.flatMap { it.captures }
+        return buildString {
+            append("<!doctype html>\n<html lang=\"fr\">\n<head>\n<meta charset=\"utf-8\">\n")
+            append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+            append("<title>").append(echapper(titre)).append("</title>\n<style>").append(CSS_CAPTURE).append("</style>\n")
+            append("</head>\n<body>\n<div class=\"wrap\">\n")
+            append("<h1>").append(echapper(titre)).append("</h1>\n")
+            append("<div class=\"meta\">").append(echapper(genereLe)).append(" · ")
+                .append(captures.size).append(" capture(s)</div>\n")
+            sections.forEach { sec ->
+                if (!sec.titre.isNullOrBlank()) {
+                    append("<div class=\"band\"><div class=\"path\">").append(echapper(sec.titre)).append("</div>\n")
+                    append("<div class=\"count\">").append(sec.captures.size).append(" capture(s)</div>\n")
+                    sec.notes?.takeIf { it.isNotBlank() }?.let {
+                        append("<div class=\"gnotes\">").append(echapper(it)).append("</div>\n")
+                    }
+                    append("</div>\n")
+                }
+                append("<div class=\"grid\">\n")
+                sec.captures.forEach { c ->
+                    append("<div class=\"cell\">\n")
+                    c.imageDataUri?.takeIf { it.isNotBlank() }?.let { uri ->
+                        append("<a href=\"").append(echapper(uri)).append("\" download=\"").append(echapper(c.nom))
+                            .append("\" title=\"Télécharger l'image\"><img alt=\"").append(echapper(c.nom))
+                            .append("\" src=\"").append(echapper(uri)).append("\"></a>\n")
+                    }
+                    val date = c.fiche?.let { dateHeure(it) }
+                    append("<div class=\"cap\"><b>").append(echapper(c.nom)).append("</b>")
+                    if (date != null) append("<span>").append(echapper(date)).append("</span>")
+                    append("</div>\n")
+                    val notes = NotesCapture.lignes(c.notes)
+                    if (notes.isNotEmpty()) {
+                        append("<ul class=\"notes\">\n")
+                        notes.forEach { append("<li>").append(echapper(it)).append("</li>\n") }
+                        append("</ul>\n")
+                    }
+                    c.ocr?.takeIf { it.isNotBlank() }?.let {
+                        append("<div class=\"ocrtitre\">Texte OCR</div><pre class=\"ocr\">").append(echapper(it)).append("</pre>\n")
+                    }
+                    append("</div>\n")
+                }
+                append("</div>\n")
+            }
+            append("</div>\n</body>\n</html>\n")
+        }
+    }
 
     /**
      * Document HTML autonome (aucune ressource externe : images en data URI). [titre] est le nom
@@ -191,8 +275,10 @@ object RecapHtml {
     /** Une carte du récap (image + informations + notes + OCR replié). */
     private fun carteHtml(c: HtmlCapture): String = buildString {
         append("<article class=\"carte\">\n")
-        c.imageDataUri?.takeIf { it.isNotBlank() }?.let {
-            append("<img alt=\"").append(echapper(c.nom)).append("\" src=\"").append(echapper(it)).append("\">\n")
+        c.imageDataUri?.takeIf { it.isNotBlank() }?.let { uri ->
+            append("<a href=\"").append(echapper(uri)).append("\" download=\"").append(echapper(c.nom))
+                .append("\" title=\"Télécharger l'image\"><img alt=\"").append(echapper(c.nom))
+                .append("\" src=\"").append(echapper(uri)).append("\"></a>\n")
         }
         append("<div class=\"infos\">\n<div class=\"nom\">").append(echapper(c.nom)).append("</div>\n")
         val f = c.fiche
@@ -218,7 +304,7 @@ object RecapHtml {
             append("<div class=\"alerte\">⚠ ").append(echapper(it)).append("</div>\n")
         }
         c.ocr?.takeIf { it.isNotBlank() }?.let {
-            append("<details><summary>Texte OCR</summary><pre>").append(echapper(it)).append("</pre></details>\n")
+            append("<div class=\"ocrtitre\">Texte OCR</div><pre class=\"ocr\">").append(echapper(it)).append("</pre>\n")
         }
         append("</div>\n</article>\n")
     }
