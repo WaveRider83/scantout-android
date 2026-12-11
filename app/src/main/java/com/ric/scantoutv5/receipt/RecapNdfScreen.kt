@@ -23,6 +23,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -59,6 +62,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import com.ric.scantoutv5.AppToast
+import com.ric.scantoutv5.ShareFormatDialog
+import com.ric.scantoutv5.ShareSection
 
 /**
  * Récap NDF **in-app** (carte [NDF 9]) : Compose natif, **jamais de WebView**.
@@ -86,29 +91,10 @@ fun RecapNdfScreen(onClose: () -> Unit) {
     // Fiche NDF ouverte (nom de capture) / écran de classement OCR des captures.
     var ficheOuverte by remember { mutableStateOf<String?>(null) }
     var classement by remember { mutableStateOf(false) }
-    var partageEnCours by remember { mutableStateOf(false) }
+    var showShare by remember { mutableStateOf(false) }
+    var purgerEnCours by remember { mutableStateOf(false) }
+    var confirmerPurge by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-
-    fun partagerHtml() {
-        if (partageEnCours || entrees.isEmpty()) return
-        partageEnCours = true
-        AppToast.post("Génération du HTML…")
-        scope.launch {
-            val out = withContext(Dispatchers.IO) { buildRecapHtml(context, entrees, rotations, crops) }
-            partageEnCours = false
-            if (out == null) {
-                AppToast.post("Échec de la génération HTML")
-                return@launch
-            }
-            val uri = androidx.core.content.FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", out)
-            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                type = "text/html"
-                putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(android.content.Intent.createChooser(intent, "Partager le récap NDF"))
-        }
-    }
 
     LaunchedEffect(reload) {
         chargement = true
@@ -151,6 +137,50 @@ fun RecapNdfScreen(onClose: () -> Unit) {
 
     BackHandler { onClose() }
 
+    if (confirmerPurge) {
+        AlertDialog(
+            onDismissRequest = { confirmerPurge = false },
+            title = { Text("Re-analyser la bibliothèque ?") },
+            text = {
+                Text(
+                    "Les fiches NDF qui ne correspondent plus au classifieur strict (date + montant) seront supprimées. " +
+                        "Un backup tickets.json horodaté est écrit avant toute suppression. Le type de capture (photo / étiquette / ticket / document) est recalculé pour toutes les captures OCR."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmerPurge = false
+                    purgerEnCours = true
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) { com.ric.scantoutv5.NdfPurge.reanalyser(context) }
+                        purgerEnCours = false
+                        AppToast.post("Nettoyage : ${res.supprimees} fiche(s) supprimée(s), ${res.conservees} conservée(s)" +
+                            (res.backup?.let { " — backup $it" } ?: ""))
+                        reload++
+                    }
+                }) { Text("Purger") }
+            },
+            dismissButton = { TextButton(onClick = { confirmerPurge = false }) { Text("Annuler") } },
+        )
+    }
+
+    if (showShare) {
+        val dirScans = CapturesStore.scansDir(context)
+        val shareSections = RecapNdf.grouperParMois(entrees).map { rm ->
+            val fichiers = rm.entrees.mapNotNull { e -> File(dirScans, e.nom).takeIf { it.isFile } }
+            com.ric.scantoutv5.ShareSection(
+                RecapNdf.libelleMois(rm.mois),
+                "${rm.entrees.size} fiche(s) · ${euros(RecapNdf.totaux(rm.entrees).ttc)} TTC",
+                fichiers,
+            )
+        }
+        ShareFormatDialog(
+            files = shareSections.flatMap { it.files },
+            sectionsOverride = shareSections,
+            onDismiss = { showShare = false },
+        )
+    }
+
     val totaux = remember(entrees) { RecapNdf.totaux(entrees) }
     val mois = remember(entrees) { RecapNdf.grouperParMois(entrees) }
 
@@ -171,8 +201,15 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = { partagerHtml() }, enabled = !partageEnCours && entrees.isNotEmpty()) {
-                    Icon(Icons.Default.Share, contentDescription = "Partager le récap en HTML")
+                IconButton(onClick = { confirmerPurge = true }, enabled = !purgerEnCours && entrees.isNotEmpty()) {
+                    if (purgerEnCours) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = "Re-analyser la bibliothèque (purger les fausses fiches)")
+                    }
+                }
+                IconButton(onClick = { showShare = true }, enabled = entrees.isNotEmpty()) {
+                    Icon(Icons.Default.Share, contentDescription = "Partager le récap (format au choix)")
                 }
                 IconButton(onClick = { classement = true }) {
                     Icon(Icons.Default.RequestQuote, contentDescription = "Analyse des captures")
@@ -430,50 +467,3 @@ private fun euros(v: Double?): String = v?.let { String.format(Locale.FRANCE, "%
 private fun pourcent(v: Double): String =
     (if (v == v.toLong().toDouble()) v.toLong().toString() else String.format(Locale.FRANCE, "%.1f", v)) + " %"
 
-
-/**
- * Génère le récap NDF en HTML autonome (mêmes sections par mois, mêmes images rendues
- * [recadrage + rotation] et notes dynamiques que le partage HTML des captures), écrit dans
- * cacheDir/update/recap-ndf.html et prêt à partager via FileProvider.
- */
-private fun buildRecapHtml(
-    context: android.content.Context,
-    entrees: List<RecapEntree>,
-    rotations: Map<String, Int>,
-    crops: Map<String, FloatArray>,
-): File? = runCatching {
-    val dirScans = CapturesStore.scansDir(context)
-    fun dataUri(nom: String): String? = runCatching {
-        val b = loadRotatedBitmap(context, File(dirScans, nom), 1280, rotations[nom] ?: 0) ?: return@runCatching null
-        val c = cropBitmap(b, crops[nom])
-        val bytes = java.io.ByteArrayOutputStream()
-        c.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bytes)
-        if (c !== b) c.recycle()
-        b.recycle()
-        "data:image/jpeg;base64," + java.util.Base64.getEncoder().encodeToString(bytes.toByteArray())
-    }.getOrNull()
-    val sections = RecapNdf.grouperParMois(entrees).map { rm ->
-        HtmlSection(
-            titre = RecapNdf.libelleMois(rm.mois),
-            notes = null,
-            captures = rm.entrees.map { e ->
-                HtmlCapture(
-                    nom = e.nom,
-                    imageDataUri = dataUri(e.nom),
-                    fiche = e.fiche,
-                    notes = e.notes,
-                    ocr = OcrSelectionStore.textOf(context, e.nom),
-                )
-            },
-        )
-    }
-    val horodatage = java.text.SimpleDateFormat("dd/MM/yyyy à HH:mm", Locale.FRANCE).format(java.util.Date())
-    val html = RecapHtml.render(
-        titre = "Récap notes de frais",
-        sections = sections,
-        genereLe = "Généré le $horodatage",
-    )
-    val out = File(File(context.cacheDir, "update").apply { mkdirs() }, "recap-ndf.html")
-    out.writeText(html, Charsets.UTF_8)
-    out
-}.getOrNull()

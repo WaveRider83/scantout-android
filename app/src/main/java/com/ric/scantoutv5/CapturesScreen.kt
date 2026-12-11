@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
@@ -221,7 +222,7 @@ private fun groupNameSuggestions(context: android.content.Context, files: List<F
     return names.toList()
 }
 
-private data class ShareSection(val title: String?, val notes: String?, val files: List<File>)
+internal data class ShareSection(val title: String?, val notes: String?, val files: List<File>)
 
 // Sections par groupe (ordre arborescence) ; null si la sélection ne couvre qu'un seul groupe.
 private fun buildShareSections(context: android.content.Context, files: List<File>, extraGroupIds: List<String> = emptyList()): List<ShareSection> {
@@ -284,7 +285,7 @@ internal enum class ShareFormat(
     val requiresFiles: Boolean = false,
     val usesOcr: Boolean = false,
 ) {
-    IMAGE("image", "Image", "Captures en JPEG ; texte OCR et notes dans le corps du message."),
+    IMAGE("image", "Image", "Captures en JPEG ; texte OCR et notes dans le corps du message.", requiresFiles = true),
     PDF("pdf", "PDF", "Une page par capture : image, texte OCR et notes."),
     TEXTE("texte", "Texte", "Texte seul : OCR et notes, aucune pièce jointe.", usesOcr = true),
     HTML("html", "HTML", "Récapitulatif autonome : images, montants, TVA et notes.", usesOcr = true);
@@ -781,11 +782,14 @@ private suspend fun saveToPhone(context: android.content.Context, files: List<Fi
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyList(), onDismiss: () -> Unit) {
+internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyList(), sectionsOverride: List<ShareSection>? = null, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val sections = remember(files, groupIds) {
-        val secs = buildShareSections(context, files, groupIds)
-        if (groupIds.isNotEmpty() || secs.size > 1) secs else null
+    val sections = remember(files, groupIds, sectionsOverride) {
+        if (sectionsOverride != null) sectionsOverride
+        else {
+            val secs = buildShareSections(context, files, groupIds)
+            if (groupIds.isNotEmpty() || secs.size > 1) secs else null
+        }
     }
     val groupNameSugs = remember(files, groupIds) { groupNameSuggestions(context, files, groupIds) }
     val allSuggestions = remember(files, groupIds) {
@@ -1131,7 +1135,7 @@ fun GroupMenu(onRename: (() -> Unit)?, onCover: (() -> Unit)?, onShare: (() -> U
             item(Icons.Default.Edit, "Renommer…", onRename)
             item(Icons.Default.CreateNewFolder, "Nouveau sous-groupe…", onNewSubgroup)
             item(Icons.Default.AddPhotoAlternate, "Image de couverture…", onCover)
-            item(Icons.Default.Share, "Partager / PDF…", onShare)
+            item(Icons.Default.Share, "Partager / Exporter…", onShare)
             item(Icons.Default.LinkOff, "Dégrouper (garder les photos)", onUngroup)
             HorizontalDivider()
             item(Icons.Default.Delete, "Supprimer le groupe et ses photos", onDelete, MaterialTheme.colorScheme.error)
@@ -1480,7 +1484,7 @@ private fun NoteBadge(modifier: Modifier = Modifier, sizeDp: Int = 16) {
 internal fun NdfBadge(badge: BadgeNdf, modifier: Modifier = Modifier, sizeDp: Int = 16) {
     val enCours = badge == BadgeNdf.EN_COURS
     Icon(
-        Icons.Default.Description,
+        Icons.Filled.Receipt,
         contentDescription = if (enCours) "Fiche NDF en cours" else "Fiche NDF disponible",
         modifier = modifier.size(sizeDp.dp),
         tint = if (enCours) MaterialTheme.colorScheme.tertiary else Color(0xFF00E5FF),
@@ -2752,18 +2756,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         Text("note", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFC857), maxLines = 1)
                                     }
                                 }
-                                ndfBadges[file.name]?.let { badge ->
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        NdfBadge(badge, sizeDp = 12)
-                                        Spacer(Modifier.width(3.dp))
-                                        Text(
-                                            if (badge == BadgeNdf.EN_COURS) "NDF en cours" else "NDF dispo",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (badge == BadgeNdf.EN_COURS) MaterialTheme.colorScheme.tertiary else Color(0xFF00E5FF),
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
+                                ndfBadges[file.name]?.let { NdfBadge(it, sizeDp = 14) }
                             }
                             Spacer(Modifier.weight(1f))
                             if (selectionMode) DragHandleIcon({ b -> dragStarted(file, b) })
@@ -2858,18 +2851,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                             Text("note", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFC857), maxLines = 1)
                                         }
                                     }
-                                    ndfBadges[file.name]?.let { badge ->
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            NdfBadge(badge, sizeDp = 12)
-                                            Spacer(Modifier.width(3.dp))
-                                            Text(
-                                                if (badge == BadgeNdf.EN_COURS) "NDF en cours" else "NDF dispo",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (badge == BadgeNdf.EN_COURS) MaterialTheme.colorScheme.tertiary else Color(0xFF00E5FF),
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
+                                    ndfBadges[file.name]?.let { NdfBadge(it, sizeDp = 14) }
                                     if (sn.isNotBlank()) {
                                         Text("SN $sn", style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary, maxLines = 1)
