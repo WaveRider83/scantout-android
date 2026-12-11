@@ -71,10 +71,10 @@ class OverlayTracker {
     private val VEL_EMA_OLD = 0.8f
     private val VEL_CLAMP = 2500f       // px/s max par axe
     private val TARGET_EMA_REST = 0.30f // à l'arrêt : très forte inertie (anti-frémissement)
-    private val TARGET_EMA_MOVE = 0.85f // en mouvement : la cible colle à la détection
+    private val TARGET_EMA_MOVE = 0.92f // en mouvement : la cible colle à la détection
     private val SPRING_K_REST = 140f
-    private val SPRING_K_MOVE = 340f
-    private val MOVE_ENTER = 350f       // px/s : entrée en régime « mouvement »
+    private val SPRING_K_MOVE = 400f
+    private val MOVE_ENTER = 250f       // px/s : entrée en régime « mouvement »
     private val MOVE_EXIT = 150f        // px/s : retour au régime « arrêt » (hystérésis)
     private val GAIN_SMOOTH = 0.25f     // interpolation des gains (par détection)
 
@@ -97,7 +97,7 @@ class OverlayTracker {
 
     /** Attraction renforcée (tel droit + objet centré) : aimantation quasi instantanée. */
     @Volatile var boost = false
-    private val BOOST_EMA = 0.90f
+    private val BOOST_EMA = 0.94f
     private val BOOST_K = 380f
     private val BOOST_SNAP = 14f
 
