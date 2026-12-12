@@ -58,6 +58,58 @@ class MagneticSnapTest {
         assertEquals(Float.MAX_VALUE, MagneticSnap.distanceToQuad(Pt(0f, 0f), listOf(Pt(1f, 1f))), 0f)
     }
 
+    // --- REPÈRE de l'accroche (revue B3) --------------------------------------------------------
+    //
+    // `floatCenterX/Y` est poussé par l'overlay en px image REDRESSÉE ; les candidats du balayage
+    // vivent en repère CAPTEUR brut. En production rotationDeg=90/270 (app portrait, analyse en
+    // paysage 960×540) les deux repères diffèrent d'une rotation : comparer le centre redressé aux
+    // quads bruts n'accroche rien (ou un candidat arbitraire). Ce test reproduit la géométrie réelle
+    // et exige que la sélection se fasse sur les sommets REDRESSÉS.
+
+    @Test
+    fun accroche_en_repere_redresse_et_non_brut_rotation_90() {
+        val srcW = 960
+        val srcH = 540
+        val rot = 90
+        // Deux candidats du balayage, repère CAPTEUR (paysage 960×540).
+        val rawA = quad(500f, 60f, 900f, 200f)
+        val rawB = quad(100f, 400f, 300f, 480f)
+        val upA = DocGeometry.rotateToUpright(rawA, rot, srcW, srcH).first
+        val upB = DocGeometry.rotateToUpright(rawB, rot, srcW, srcH).first
+        // Centre du cadre flottant tel que publié : px image REDRESSÉE (540×960).
+        val centerUp = Pt(400f, 700f)
+        val diag = kotlin.math.hypot(srcW.toDouble(), srcH.toDouble()).toFloat()
+
+        // Le candidat A contient bien ce centre… une fois redressé.
+        assertTrue(MagneticSnap.distanceToQuad(centerUp, upA) == 0f)
+
+        // BUG (avant revue B3) : centre redressé comparé aux quads BRUTS ⇒ aucun candidat.
+        assertEquals(-1, MagneticSnap.pickIndex(centerUp, 2, diag) { if (it == 0) rawA else rawB })
+        assertNull(
+            MagneticSnap.pick(
+                centerUp,
+                listOf(QuadCand(rawA, 1.0, null), QuadCand(rawB, 1.0, null)),
+                diag
+            )
+        )
+
+        // FIX : mêmes candidats en repère REDRESSÉ ⇒ le bon quad est accroché (index et objet).
+        assertEquals(0, MagneticSnap.pickIndex(centerUp, 2, diag) { if (it == 0) upA else upB })
+        val uprightCands = listOf(QuadCand(upA, 1.0, null), QuadCand(upB, 1.0, null))
+        assertSame(uprightCands[0], MagneticSnap.pick(centerUp, uprightCands, diag))
+    }
+
+    @Test
+    fun pick_index_et_pick_donnent_le_meme_candidat() {
+        val far = quad(0f, 0f, 50f, 50f)
+        val near = quad(490f, 490f, 900f, 900f)
+        val cands = listOf(QuadCand(far, 1.0, null), QuadCand(near, 1.0, null))
+        val center = Pt(460f, 460f)
+        // pickIndex est la seule implémentation du choix : pick ne fait que l'envelopper.
+        assertEquals(1, MagneticSnap.pickIndex(center, cands.size, 1000f) { cands[it].pts })
+        assertSame(cands[1], MagneticSnap.pick(center, cands, 1000f))
+    }
+
     // --- Continuité inter-frames du candidat magnétique (revue B2) ------------------------------
     //
     // Un candidat magnétique ne devient une CIBLE que s'il est le même que celui de la frame

@@ -657,16 +657,26 @@ class DocAnalyzer(
             magnetCand = null
             magnetCandUpright = null
             if (lockState == DocLockState.SEARCH && candidates.isNotEmpty() && !floatCenterX.isNaN()) {
+                // REPÈRE (revue B3) : `floatCenterX/Y` est poussé par l'overlay en px image
+                // REDRESSÉE, donc les candidats comparés doivent l'être aussi : c'est le SECOND
+                // élément de [lastCandsUpright] (repère écran), pas `.first` (repère CAPTEUR brut).
+                // En production rotationDeg=90/270, comparer au repère brut accrochait un candidat
+                // arbitraire (ou rien) et le verrou B2 validait ensuite un quad faux.
                 val centerUp = Pt(floatCenterX, floatCenterY)
-                // Sélection : MagneticSnap.pick, seul lieu de choix du candidat (revue N1).
-                val picked = MagneticSnap.pick(centerUp, lastCandsUpright.map { it.first }, diag)
-                val pickedUp = if (picked == null) null
-                else lastCandsUpright.firstOrNull { it.first === picked }?.second
-                if (picked == null || pickedUp == null) {
+                // Sélection : MagneticSnap.pickIndex, seul lieu de choix du candidat (revue N1).
+                val idx = MagneticSnap.pickIndex(
+                    centerUp, lastCandsUpright.size, diag
+                ) { lastCandsUpright[it].second }
+                if (idx < 0) {
                     magnetGate.reset()
                 } else {
-                    magnetCandUpright = pickedUp
-                    magnetCand = if (magnetGate.offer(picked.pts, rotationDeg, now, diag, lastQuad)) picked else null
+                    val entry = lastCandsUpright[idx]
+                    magnetCandUpright = entry.second
+                    // La continuité ([MagnetCandGate]) et [stabilize] travaillent en repère
+                    // CAPTEUR (comme [lastQuad]) : c'est le candidat brut `.first` qui entre.
+                    magnetCand =
+                        if (magnetGate.offer(entry.first.pts, rotationDeg, now, diag, lastQuad)) entry.first
+                        else null
                 }
             } else {
                 magnetGate.reset()

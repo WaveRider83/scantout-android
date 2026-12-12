@@ -423,15 +423,35 @@ internal object MagneticSnap {
         diag: Float,
         maxDistRatio: Float = SNAP_DIST_RATIO
     ): QuadCand? {
-        if (cands.isEmpty() || diag <= 0f) return null
+        val i = pickIndex(center, cands.size, diag, maxDistRatio) { cands[it].pts }
+        return if (i < 0) null else cands[i]
+    }
+
+    /**
+     * INDEX du candidat retenu par l'accroche (‑1 si aucun), sans construire de `QuadCand` ni de
+     * liste intermédiaire : l'analyseur travaille sur des paires (candidat repère CAPTEUR, sommets
+     * repère ÉCRAN) et a besoin des DEUX repères du même candidat.
+     *
+     * [center] et ce que rend [quadAt] doivent être dans le MÊME repère (px image redressée) —
+     * c'est la régression corrigée en revue B3 : le centre est redressé, les candidats aussi.
+     * `inline` + lambda : aucune allocation par frame (revue B3-c).
+     */
+    inline fun pickIndex(
+        center: Pt,
+        candsCount: Int,
+        diag: Float,
+        maxDistRatio: Float = SNAP_DIST_RATIO,
+        quadAt: (Int) -> List<Pt>
+    ): Int {
+        if (candsCount <= 0 || diag <= 0f) return -1
         val maxDist = diag * maxDistRatio
-        var best: QuadCand? = null
+        var best = -1
         var bestDist = maxDist
-        for (c in cands) {
-            val d = distanceToQuad(center, c.pts)
+        for (i in 0 until candsCount) {
+            val d = distanceToQuad(center, quadAt(i))
             if (d <= bestDist) {
                 bestDist = d
-                best = c
+                best = i
             }
         }
         return best
