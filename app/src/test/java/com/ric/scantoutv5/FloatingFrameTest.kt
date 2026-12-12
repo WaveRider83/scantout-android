@@ -369,4 +369,42 @@ class FloatingFrameTest {
         assertFalse(r.update(9.81f, 0f, 1_200L))
         assertTrue(r.update(0f, 9.81f, 2_000L))
     }
+
+    // --- Threads (revue B3-a) : recenter() arrive du thread CAPTEUR ------------------------------
+    //
+    // `OrientationAxisReset` appelle `FloatingFrame.recenter()` depuis l'écouteur de capteurs alors
+    // que `step()` tourne sur la boucle de dessin. Sans synchronisation, un recentrage pouvait
+    // tomber au milieu d'un pas d'intégration (snapping/target/dx incohérents, voire un
+    // `snapping = true` qui ne s'éteint jamais). Les mutateurs sont `@Synchronized` et les champs
+    // publiés `@Volatile` : l'invariant de clamp doit tenir sous cette concurrence.
+
+    @Test
+    fun recenter_depuis_le_thread_capteur_ne_casse_pas_l_integration() {
+        val f = FloatingFrame()
+        val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val worker = Thread {
+            try {
+                while (!stop.get()) {
+                    f.recenter()
+                    Thread.yield()
+                }
+            } catch (t: Throwable) {
+                errors.add(t)
+            }
+        }
+        worker.start()
+        try {
+            repeat(2000) {
+                f.step(16.7f, viewW, viewH, flowDx = 40f, flowDy = -25f, decisive = true)
+                assertTrue("dx=${f.dx} maxDx=${f.maxDx}", abs(f.dx) <= f.maxDx + 0.01f)
+                assertTrue("dy=${f.dy} maxDy=${f.maxDy}", abs(f.dy) <= f.maxDy + 0.01f)
+                assertTrue(f.dx.isFinite() && f.dy.isFinite())
+            }
+        } finally {
+            stop.set(true)
+            worker.join(2_000)
+        }
+        assertTrue("exceptions en concurrence : ${errors.toList()}", errors.isEmpty())
+    }
 }

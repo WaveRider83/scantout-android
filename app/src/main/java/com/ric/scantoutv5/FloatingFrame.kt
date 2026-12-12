@@ -137,6 +137,13 @@ internal class DecisiveGate(
  * L'offset suit le CONTENU de la scène : la vitesse injectée vient du déplacement (px vue) du
  * point de scène situé sous le réticule, projeté par le gyroscope (`OverlayRotator`, même chaîne
  * que le feed-forward du tracker). Aucune convention de signe n'est réinventée ici.
+ *
+ * ## Threads (revue B3-a)
+ * L'intégration ([step]) et les snap publiés tournent sur la boucle de dessin (vsync), mais
+ * [recenter] est appelé depuis l'écouteur de capteurs (`OrientationAxisReset`, thread
+ * `sensor-…`). Les MUTATEURS sont donc `@Synchronized` (moniteur non contesté en pratique :
+ * ~60 appels/s d'un côté, une poignée de l'autre) et les champs lus par l'overlay sont
+ * `@Volatile` — l'overlay lit toujours un état cohérent, jamais un (dx, maxDx) à moitié écrit.
  */
 internal class FloatingFrame(
     private val frictionPerFrame: Float = FloatingFramePolicy.FRICTION_PER_FRAME,
@@ -146,29 +153,29 @@ internal class FloatingFrame(
     private val recenterOmega: Float = FloatingFramePolicy.RECENTER_OMEGA_PER_S
 ) {
     /** Offset courant (px vue), 0 = réticule au centre. */
-    var dx = 0f
+    @Volatile var dx = 0f
         private set
-    var dy = 0f
+    @Volatile var dy = 0f
         private set
 
     /** Vitesse de l'offset (px/s) — l'inertie. */
-    var vx = 0f
+    @Volatile var vx = 0f
         private set
-    var vy = 0f
+    @Volatile var vy = 0f
         private set
 
     /** Vrai pendant l'animation de snap (accroche magnétique). */
-    var snapping = false
+    @Volatile var snapping = false
         private set
 
     /** Vrai pendant l'animation de recentrage (double tap). */
-    var recentering = false
+    @Volatile var recentering = false
         private set
 
     /** Bornes de clamp courantes (px), recalculées à chaque pas à partir de la taille de vue. */
-    var maxDx = 0f
+    @Volatile var maxDx = 0f
         private set
-    var maxDy = 0f
+    @Volatile var maxDy = 0f
         private set
 
     private var targetX = 0f
@@ -194,6 +201,7 @@ internal class FloatingFrame(
      *   garde exactement sa position (pas de dérive de visée, pas de frémissement), seule
      *   l'inertie acquise continue de s'éteindre.
      */
+    @Synchronized
     fun step(
         dtMs: Float,
         viewW: Float,
@@ -257,6 +265,7 @@ internal class FloatingFrame(
      * Recentrage demandé par un DOUBLE TAP : l'offset revient au centre par un ressort amorti
      * (~200 ms), sans à-coup.
      */
+    @Synchronized
     fun recenter() {
         recentering = true
         snapping = true
@@ -265,6 +274,7 @@ internal class FloatingFrame(
     }
 
     /** Accroche magnétique : ressort critique de l'offset vers la cible (px vue, même repère). */
+    @Synchronized
     fun snapTo(x: Float, y: Float) {
         recentering = false
         snapping = true
@@ -273,6 +283,7 @@ internal class FloatingFrame(
     }
 
     /** Remise à zéro immédiate (verrou acquis, changement de mode, perte de cible). */
+    @Synchronized
     fun reset() {
         dx = 0f
         dy = 0f
