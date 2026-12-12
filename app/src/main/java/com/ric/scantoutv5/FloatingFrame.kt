@@ -555,6 +555,15 @@ internal object OrientationResetPolicy {
     /** Écart angulaire (degrés) au-delà duquel l'axe dominant a changé : la quantification à 90°. */
     const val AXIS_CHANGE_DEG = 45f
 
+    /**
+     * BANDE MORTE (degrés) de l'hystérésis (revue B3-b) : un recentrage n'est déclenché que si
+     * l'angle de gravité s'écarte de plus de [AXIS_CHANGE_DEG] + [HYSTERESIS_DEG] du centre de
+     * l'axe courant. Sans elle, un roulis tenu à ~45° (limite exacte de la quantification) faisait
+     * osciller le quadrant à chaque frame : la quantification seule ne suffit pas, elle n'a aucune
+     * mémoire. 6° ≈ le bruit d'une main qui tient l'appareil sans bouger.
+     */
+    const val HYSTERESIS_DEG = 6f
+
     /** Deux resets ne peuvent pas être plus proches que ça (secousse autour de la limite). */
     const val MIN_INTERVAL_MS = 600L
 
@@ -562,22 +571,36 @@ internal object OrientationResetPolicy {
     const val MIN_PLANE_G = 2f
 
     /**
+     * Angle de la gravité projetée dans le plan de l'écran, en degrés normalisés 0..360 (0 = axe
+     * +x de l'appareil), ou null si l'appareil est trop proche de l'horizontale pour que l'axe ait
+     * un sens.
+     */
+    fun axisAngleDeg(gx: Float, gy: Float): Float? {
+        if (hypot(gx, gy) < MIN_PLANE_G) return null
+        val deg = Math.toDegrees(atan2(gy.toDouble(), gx.toDouble())).toFloat()
+        return ((deg % 360f) + 360f) % 360f
+    }
+
+    /**
      * Quadrant de l'axe dominant de la gravité projetée (0 = +x, 1 = +y, 2 = -x, 3 = -y), ou null
      * si l'appareil est trop proche de l'horizontale pour que l'axe ait un sens.
      */
     fun axisQuadrant(gx: Float, gy: Float): Int? {
-        if (hypot(gx, gy) < MIN_PLANE_G) return null
-        val deg = Math.toDegrees(atan2(gy.toDouble(), gx.toDouble())).toFloat()
-        val r = ((deg % 360f) + 360f) % 360f
+        val r = axisAngleDeg(gx, gy) ?: return null
         return (((r + AXIS_CHANGE_DEG) % 360f) / 90f).toInt()
     }
+
+    /** Écart angulaire SIGNE le plus court entre deux angles (résultat dans ]-180, 180]). */
+    fun angleDelta(fromDeg: Float, toDeg: Float): Float =
+        ((toDeg - fromDeg) % 360f + 540f) % 360f - 180f
 }
 
 /**
  * Suit l'axe dominant de la gravité et signale les changements (portrait ↔ paysage) : portrait en
  * haut (0°, axe +y) → paysage (90°, axe +x) franchit [OrientationResetPolicy.AXIS_CHANGE_DEG].
- * Hystérésis par quantification à 90° + intervalle minimal, donc une secousse autour de la limite
- * ne recentre pas en boucle.
+ * Hystérésis par BANDE MORTE ([OrientationResetPolicy.HYSTERESIS_DEG]) + intervalle minimal : il
+ * faut s'écarter franchement du centre de l'axe courant, donc un roulis maintenu autour de la
+ * limite de 45° ne recentre ni en boucle ni une fois par intervalle.
  */
 internal class OrientationAxisReset(
     private val minIntervalMs: Long = OrientationResetPolicy.MIN_INTERVAL_MS
@@ -590,16 +613,23 @@ internal class OrientationAxisReset(
      *   flottant (`FloatingFrame.recenter()`).
      */
     fun update(gx: Float, gy: Float, nowMs: Long): Boolean {
-        val q = OrientationResetPolicy.axisQuadrant(gx, gy)
-        if (q == null) {
+        val deg = OrientationResetPolicy.axisAngleDeg(gx, gy)
+        if (deg == null) {
             // À plat : plus d'axe dominant fiable, la prochaine mesure installe la référence.
             axis = -1
             return false
         }
         if (axis == -1) {
-            axis = q
+            axis = OrientationResetPolicy.axisQuadrant(gx, gy) ?: -1
             return false
         }
+        // Hystérésis : rester dans la bande morte autour de l'axe courant n'est PAS un changement,
+        // même si la quantification, elle, a déjà basculé de quadrant.
+        val delta = abs(OrientationResetPolicy.angleDelta(axis * 90f, deg))
+        if (delta <= OrientationResetPolicy.AXIS_CHANGE_DEG + OrientationResetPolicy.HYSTERESIS_DEG) {
+            return false
+        }
+        val q = OrientationResetPolicy.axisQuadrant(gx, gy) ?: return false
         if (q == axis) return false
         axis = q
         if (lastResetMs >= 0 && nowMs - lastResetMs < minIntervalMs) return false

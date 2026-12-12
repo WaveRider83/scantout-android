@@ -360,6 +360,28 @@ class FloatingFrameTest {
     }
 
     @Test
+    fun roulis_tenu_autour_de_45_degres_ne_recentre_pas_en_boucle() {
+        // Revue B3-b : la quantification à 90° n'a aucune mémoire — à ~45° de roulis, le quadrant
+        // basculait à chaque frame et le recentrage repartait à chaque fenêtre de 600 ms. La bande
+        // morte (45° + 6°) exige de s'écarter FRANCHEMENT du centre de l'axe courant.
+        val r = OrientationAxisReset()
+        assertFalse(r.update(0f, 9.81f, 1_000L))          // référence : axe +y (90°)
+        // 40° de gravité depuis +x ⇒ 50° d'écart au centre de l'axe : dans la bande morte.
+        fun g(degFromX: Double): Pair<Float, Float> {
+            val rad = Math.toRadians(degFromX)
+            return (9.81f * kotlin.math.cos(rad).toFloat()) to (9.81f * kotlin.math.sin(rad).toFloat())
+        }
+        val (gx40, gy40) = g(50.0)
+        assertFalse(r.update(gx40, gy40, 1_100L))
+        // Insister en franchissant la limite de 45° de quantification : toujours rien.
+        val (gx44, gy44) = g(44.0)
+        repeat(20) { assertFalse(r.update(gx44, gy44, 1_200L + it * 1_000L)) }
+        val (gx38, gy38) = g(38.0)
+        // 52° d'écart : hors bande morte ⇒ le changement d'axe est enfin légitime.
+        assertTrue(r.update(gx38, gy38, 40_000L))
+    }
+
+    @Test
     fun telephone_a_plat_remet_la_reference_sans_recentrer() {
         val r = OrientationAxisReset()
         assertFalse(r.update(0f, 9.81f, 1_000L))
