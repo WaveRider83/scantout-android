@@ -186,9 +186,12 @@ class DocAnalyzer(
     private var seenSinceAt = 0L
     /** Nombre de paliers de recherche consommés par la dernière acquisition initiale (mesure R5). */
     private var acquireSteps = 0
-    /** Candidats de la dernière frame, en repère capteur ET en repère écran (hit-test du tap). */
-    private var lastCands: List<Pair<List<Pt>, List<Pt>>> = emptyList()
-    /** Candidats de la dernière frame avec leur géométrie ÉCRAN, pour l'accroche magnétique. */
+    /**
+     * Candidats de la dernière frame, avec leurs DEUX repères (une seule liste par frame, revue
+     * B3-c) : `.first` = candidat en repère CAPTEUR brut (celui de [lastQuad], du verrouillage au
+     * tap et de la continuité magnétique), `.second` = ses sommets en repère ÉCRAN/redressé (hit-test
+     * du tap et accroche magnétique, comme le centre du cadre flottant).
+     */
     private var lastCandsUpright: List<Pair<QuadCand, List<Pt>>> = emptyList()
     /**
      * Centre du cadre flottant (px image REDRESSÉE, même repère que [DocFrame.quad]) poussé par
@@ -516,13 +519,18 @@ class DocAnalyzer(
                     } else raw
                     if (useHalf) approxQuad = approxQuad?.map { Pt(it.x * 2f, it.y * 2f) }
                     cands.also { cs ->
-                        // Mêmes candidats dans le repère écran, pour le hit-test du tap.
-                        lastCands = cs.map { it.pts to DocGeometry.rotateToUpright(it.pts, rotationDeg, srcW, srcH).first }
-                        // …et pour l'accroche magnétique (qui travaille en repère ÉCRAN, comme le
-                        // cadre flottant publié par l'overlay).
-                        lastCandsUpright = cs.map { c ->
-                            c to DocGeometry.rotateToUpright(c.pts, rotationDeg, srcW, srcH).first
+                        // UN SEUL passage pour les deux repères du même candidat (revue B3-c) :
+                        // avant, deux `map` + DEUX `rotateToUpright` par candidat et par frame
+                        // (deux listes de 4 Pt jetées à chaque frame). Ici la rotation n'est
+                        // calculée qu'une fois et une seule liste est construite.
+                        val up = ArrayList<Pair<QuadCand, List<Pt>>>(cs.size)
+                        for (c in cs) {
+                            up.add(c to DocGeometry.rotateToUpright(c.pts, rotationDeg, srcW, srcH).first)
                         }
+                        // Mêmes candidats dans les deux repères : repère CAPTEUR (`.first.pts`, celui
+                        // de lastQuad, du verrouillage au tap et de la continuité B2) et repère ÉCRAN
+                        // (`.second`, hit-test du tap + accroche magnétique, comme le cadre flottant).
+                        lastCandsUpright = up
                     }
                 }
             } else emptyList()
@@ -595,7 +603,7 @@ class DocAnalyzer(
                 if (!tapHandled && p != null) {
                     // Parmi les quads DÉJÀ détectés : le plus GRAND qui contient le doigt (la
                     // page) — le plus petit accrochait un rectangle interne (étiquette, texte).
-                    hit = DocGeometry.pickBestAt(p, lastCands) { it.second }?.first
+                    hit = DocGeometry.pickBestAt(p, lastCandsUpright) { it.second }?.first?.pts
                     if (hit != null) source = "cands" else {
                         // re-détection locale autour du doigt, sur la trame brute.
                         val pRaw = DocGeometry.unrotateToRaw(p, rotationDeg, srcW, srcH)
@@ -609,8 +617,8 @@ class DocAnalyzer(
                 val frameArea = srcW.toFloat() * srcH
                 val cover = if (hit != null) DocGeometry.polygonArea(hit) / frameArea * 100f else 0f
                 val containing = if (p != null) {
-                    lastCands.filter { DocGeometry.pointInPolygon(p, it.second) }
-                        .map { DocGeometry.polygonArea(it.first) / frameArea * 100f }
+                    lastCandsUpright.filter { DocGeometry.pointInPolygon(p, it.second) }
+                        .map { DocGeometry.polygonArea(it.first.pts) / frameArea * 100f }
                         .sortedDescending()
                         .joinToString(",") { String.format(Locale.US, "%.1f", it) }
                 } else ""
@@ -1599,12 +1607,12 @@ class DocAnalyzer(
 
     /** Tap : verrouille le candidat sous le doigt, ou libère la cible si le tap tombe à côté. */
     private fun lockOrReleaseAt(p: Pt, rot: Int, now: Long) {
-        val hit = lastCands.firstOrNull { DocGeometry.pointInPolygon(p, it.second) }
+        val hit = lastCandsUpright.firstOrNull { DocGeometry.pointInPolygon(p, it.second) }
         if (hit == null) {
             resetLock()
             return
         }
-        lastQuad = hit.first
+        lastQuad = hit.first.pts
         lastQuadRot = rot
         lastQuadAt = now
         lastValidAt = now
