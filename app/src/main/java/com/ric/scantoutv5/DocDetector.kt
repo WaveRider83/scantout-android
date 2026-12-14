@@ -1038,14 +1038,15 @@ class DocAnalyzer(
                 val area = Imgproc.contourArea(contour)
                 seenContours++
                 if (area < minArea) { rejArea++; continue }
-                val curve = MatOfPoint2f(*contour.toArray())
+                val contourArr = contour.toArray()
+                val curve = MatOfPoint2f(*contourArr)
                 try {
                     val rotRect = Imgproc.minAreaRect(curve)
                     val rectArea = rotRect.size.width * rotRect.size.height
                     if (rectArea <= 0.0) continue
                     val perimeter = Imgproc.arcLength(curve, true)
                     var kept: QuadCand? = null
-                    val contourPts = curve.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
+                    val contourPts = contourArr.map { Pt(it.x.toFloat(), it.y.toFloat()) }
                 val diag = kotlin.math.hypot(src.cols().toDouble(), src.rows().toDouble()).toFloat()
                 val maxSupportDist = SUPPORT_DIST_RATIO * diag
                 for (eps in doubleArrayOf(0.02, 0.035, 0.05)) {
