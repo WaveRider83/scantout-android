@@ -1136,8 +1136,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     var last = down.position
                     var prevSpread = 0f
                     var pinching = false
-                    // Saisie tactile du cadre OCV : poignée de coin (redim. homothétique, coin opposé
-                    // ancré) ou glisser à 1 doigt dans le cadre (translation). Pinch reste = zoom caméra.
+                    // Saisie tactile du cadre OCV : poignée de coin LIBRE (les 3 autres coins restent fixes,
+                    // aimantation filets/traits) ou glisser à 1 doigt dans le cadre (translation). Pinch reste = zoom caméra.
                     val grabQuad = drawnQuad.value
                     val handleR = 26f * uiDensity
                     var grabMode = 0 // 0 aucun, 1 translation, 2 poignée de coin
@@ -1280,15 +1280,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     val d = ch.position - down.position
                                     grabQuad.map { Pt(it.x + d.x, it.y + d.y) }
                                 } else {
-                                    // Poignée : homothétie centrée sur le coin opposé (ancré).
-                                    val opp = grabQuad[(grabCorner + 2) % 4]
-                                    val diag = Offset(grabQuad[grabCorner].x - opp.x, grabQuad[grabCorner].y - opp.y)
-                                    val len2 = diag.getDistanceSquared()
-                                    val s = if (len2 > 1f) {
-                                        (((ch.position.x - opp.x) * diag.x + (ch.position.y - opp.y) * diag.y) / len2)
-                                            .coerceIn(0.15f, 6f)
-                                    } else 1f
-                                    grabQuad.map { Pt(opp.x + (it.x - opp.x) * s, opp.y + (it.y - opp.y) * s) }
+                                    // Coin LIBRE : seul le coin saisi bouge, les 3 autres restent en place ;
+                                    // aimantation sur les filets/traits détectés sous le doigt.
+                                    val d = ch.position - down.position
+                                    val raw = Pt(grabQuad[grabCorner].x + d.x, grabQuad[grabCorner].y + d.y)
+                                    val snapped = snapCorner(raw, rootSize, docLineState.value, docGuideState.value, 18f * uiDensity)
+                                    grabQuad.mapIndexed { i, p -> if (i == grabCorner) snapped else p }
                                 }
                             }
                         }
@@ -2163,11 +2160,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             autoCrop = !autoCrop
                             Settings.setAutoCrop(context, autoCrop)
                         }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                        text = { Text(if (docMode == Settings.DOC_DETECT_OFF) "Détection : OFF" else "Détection auto : ${docModeName(docMode)} (tap = OFF)") },
-                        onClick = { toggleDetection() }
                     )
                     if (docMode == Settings.DOC_DETECT_OPENCV) {
                         // P3 — flag de terrain (retiré après validation S22/S25) : prior de forme
@@ -3321,4 +3313,49 @@ private fun LockGlyph(color: Color, modifier: Modifier = Modifier) {
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.25f, w * 0.25f)
         )
     }
+}
+
+/**
+ * Aimantation d'un coin de cadre pendant le drag : candidat le plus proche parmi
+ *  - les filets magnétiques (GuideFrame.v / .h), projetés en repère vue ;
+ *  - les traits ancrés (LineAnchorFrame), projection point→segment.
+ * Seuil [maxDist] en px écran. Renvoie le point inchangé si rien n'est à portée.
+ */
+private fun snapCorner(p: Pt, root: androidx.compose.ui.unit.IntSize, lines: List<LineAnchorFrame>, guides: GuideFrame?, maxDist: Float): Pt {
+    val vw = root.width.toFloat(); val vh = root.height.toFloat()
+    if (vw <= 0f || vh <= 0f) return p
+    var bestX = p.x; var bestY = p.y; var bestD = maxDist
+    // 1) Filets filets H/V : accroche par axe indépendant.
+    guides?.let { g ->
+        if (g.width > 0 && g.height > 0) {
+            g.v?.let { gx ->
+                DocGeometry.mapToView(listOf(Pt(gx, g.height / 2f)), g.width, g.height, vw, vh).firstOrNull()?.let { m ->
+                    val d = kotlin.math.abs(m.x - p.x)
+                    if (d < bestD) { bestD = d; bestX = m.x }
+                }
+            }
+            g.h?.let { gy ->
+                DocGeometry.mapToView(listOf(Pt(g.width / 2f, gy)), g.width, g.height, vw, vh).firstOrNull()?.let { m ->
+                    val d = kotlin.math.abs(m.y - p.y)
+                    if (d < bestD) { bestD = d; bestY = m.y }
+                }
+            }
+        }
+    }
+    // 2) Traits ancrés : projection orthogonale sur le segment (les deux axes bougent ensemble).
+    for (l in lines) {
+        val m = DocGeometry.mapToView(listOf(l.p0, l.p1), l.width, l.height, vw, vh)
+        if (m.size != 2) continue
+        val ax = m[0].x; val ay = m[0].y
+        val bx = m[1].x; val by = m[1].y
+        val dx = bx - ax; val dy = by - ay
+        val len2 = dx * dx + dy * dy
+        if (len2 < 1f) continue
+        var t = ((p.x - ax) * dx + (p.y - ay) * dy) / len2
+        t = t.coerceIn(0f, 1f)
+        val px = ax + t * dx; val py = ay + t * dy
+        val d = kotlin.math.hypot(p.x - px, p.y - py)
+        if (d < bestD) { bestD = d; bestX = px; bestY = py }
+    }
+    return Pt(bestX, bestY)
 }
