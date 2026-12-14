@@ -3150,9 +3150,9 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             return@Canvas
         }
         // équerres de cadrage aux 4 coins (halo + trait net)
-        val arm = 38.dp.toPx()
-        val stroke = 5.5.dp.toPx()
-        val halo = 9.dp.toPx()
+        val arm = 26.dp.toPx()
+        val stroke = 4.dp.toPx()
+        val halo = 6.5.dp.toPx()
         for (i in 0 until 4) {
             val p = mapped[i]
             val prev = mapped[(i + 3) % 4]
@@ -3169,7 +3169,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                 drawLine(c, a, p, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
                 drawLine(c, p, b, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
             }
-            drawCircle(col, radius = 3.5.dp.toPx(), center = p)
+            drawCircle(col, radius = 2.5.dp.toPx(), center = p)
         }
     }
 }
