@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.LocalFlorist
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Folder
@@ -273,6 +274,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var lineAnchored by remember { mutableStateOf(false) }
     var lastTapAt by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
+    // Mode « visée » : réticule déplaçable (glisser) ; tap = le cadre s'accroche à la cible visée.
+    var aimMode by remember { mutableStateOf(false) }
+    var reticleNorm by remember { mutableStateOf(Offset(0.5f, 0.44f)) }
+    var aimTapAt by remember { mutableStateOf(0L) }
+    var aimTapPos by remember { mutableStateOf(Offset.Zero) }
     var focusTick by remember { mutableStateOf(0) }
     // À chaque (re)liaison caméra : AF auto continu, aucun verrou résiduel.
     // Vider manualFocusAt/afState NE SUFFIT PAS : la caméra garde sinon un trigger de focus encore
@@ -1143,6 +1149,71 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Final)
                     if (down.isConsumed) return@awaitEachGesture
                     val downTime = System.currentTimeMillis()
+                    if (aimMode) {
+                        // Mode visée : le glisser déplace le réticule (jamais le cadre), pinch = zoom,
+                        // tap = verrouiller le cadre sur la cible visée, double tap = recentrer.
+                        var lastAim = down.position
+                        var aimPan = Offset.Zero
+                        var aimPinch = 0f
+                        while (true) {
+                            val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                            if (ev.changes.all { it.isConsumed }) break
+                            val pressed = ev.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) {
+                                val quick = System.currentTimeMillis() - downTime < 350 &&
+                                    aimPan.getDistance() < viewConfiguration.touchSlop
+                                if (quick) {
+                                    val nowMs = System.currentTimeMillis()
+                                    if (nowMs - aimTapAt < DOUBLE_TAP_MS && (down.position - aimTapPos).getDistance() < DOUBLE_TAP_SLOP_PX) {
+                                        reticleNorm = Offset(0.5f, 0.44f)
+                                        aimTapAt = 0L
+                                        CamHaptics.play(context, CamHaptics.TICK)
+                                    } else {
+                                        aimTapAt = nowMs
+                                        aimTapPos = down.position
+                                        val w = rootSize.width.toFloat(); val h = rootSize.height.toFloat()
+                                        if (docMode != Settings.DOC_DETECT_OPENCV) {
+                                            docMode = Settings.DOC_DETECT_OPENCV
+                                            Settings.setDocDetectMode(context, Settings.DOC_DETECT_OPENCV)
+                                        }
+                                        docAnalyzer.requestAutoSelect(reticleNorm.x * w, reticleNorm.y * h, w, h)
+                                        CamHaptics.play(context, CamHaptics.TICK)
+                                    }
+                                }
+                                break
+                            }
+                            if (pressed.size >= 2) {
+                                val d = (pressed[0].position - pressed[1].position).getDistance()
+                                if (aimPinch > 0f && d > 0f) {
+                                    val cam = camera
+                                    if (cam != null) {
+                                        val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 5f
+                                        zoomRatio = (zoomRatio * (d / aimPinch)).coerceIn(1f, maxZoom)
+                                        cam.cameraControl.setZoomRatio(zoomRatio)
+                                    }
+                                }
+                                aimPinch = d
+                                pressed.forEach { it.consume() }
+                                continue
+                            }
+                            aimPinch = 0f
+                            val ch = pressed[0]
+                            val delta = ch.position - lastAim
+                            lastAim = ch.position
+                            aimPan += delta
+                            if (aimPan.getDistance() > viewConfiguration.touchSlop) {
+                                val w = rootSize.width.toFloat(); val h = rootSize.height.toFloat()
+                                if (w > 0f && h > 0f) {
+                                    reticleNorm = Offset(
+                                        (reticleNorm.x + delta.x / w).coerceIn(0.05f, 0.95f),
+                                        (reticleNorm.y + delta.y / h).coerceIn(0.05f, 0.95f)
+                                    )
+                                }
+                            }
+                            ch.consume()
+                        }
+                        return@awaitEachGesture
+                    }
                     var totalPan = Offset.Zero
                     var last = down.position
                     var prevSpread = 0f
@@ -1440,6 +1511,26 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
         DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, rigidPrior = overlayRigid, calibCapture = calibCapture, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad, frozen = overlayFrozen, analyzer = docAnalyzer, floating = floatingFrame, magnetState = docMagnetState, guideState = docGuideState, alignedState = guideAlignedState)
+        // Réticule de visée (mode « visée ») : déplaçable, tap = verrouiller sur la cible.
+        if (aimMode) {
+            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                val c = androidx.compose.ui.geometry.Offset(reticleNorm.x * size.width, reticleNorm.y * size.height)
+                val r = 30.dp.toPx()
+                val ext = r + 12.dp.toPx()
+                val inner = r * 0.35f
+                val cyan = Color(0xFF00E5FF)
+                val w = 2.5.dp.toPx()
+                drawCircle(Color.Black.copy(alpha = 0.55f), radius = r, center = c,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = w + 2.5.dp.toPx()))
+                drawCircle(cyan, radius = r, center = c,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = w))
+                drawLine(cyan, Offset(c.x - ext, c.y), Offset(c.x - inner, c.y), strokeWidth = w)
+                drawLine(cyan, Offset(c.x + inner, c.y), Offset(c.x + ext, c.y), strokeWidth = w)
+                drawLine(cyan, Offset(c.x, c.y - ext), Offset(c.x, c.y - inner), strokeWidth = w)
+                drawLine(cyan, Offset(c.x, c.y + inner), Offset(c.x, c.y + ext), strokeWidth = w)
+                drawCircle(cyan, radius = 2.2.dp.toPx(), center = c)
+            }
+        }
         // Guides magnétiques : filets H/V aimantés, sous l'overlay du quad (l'analyseur les efface
         // dès qu'un quad est détecté ; ce canal ne touche ni au verrou ni au scoring).
         GuideOverlay(docGuideState, guideAlignedState)
@@ -1843,6 +1934,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     }) {
                         Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
                             tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+                    }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = {
+                        aimMode = !aimMode
+                    }) {
+                        Icon(Icons.Default.GpsFixed, contentDescription = "Visée : réticule déplaçable, tap = verrouiller le cadre sur la cible",
+                            tint = if (aimMode) Color(0xFF00E5FF) else Color(0x55FFFFFF))
                     }
                     IconButton(modifier = Modifier.size(48.dp), onClick = {
                         niveauOn = !niveauOn
