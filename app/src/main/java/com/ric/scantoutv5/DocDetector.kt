@@ -667,6 +667,9 @@ class DocAnalyzer(
                     )
                 )
                 if (hit != null) {
+                    // Redressage : un quad ancré au tap est forcé en rectangle (angles 90°) via
+                    // minAreaRect dès qu'un coin dévie de plus de 8° (demande Ric : quads déformés).
+                    hit = rectifyQuad(hit)
                     manualPts.clear()
                     for (q in hit) manualPts.add(Pt(q.x, q.y))
                     manualLost = IntArray(4); manualLockedAt = 0L
@@ -1728,6 +1731,38 @@ class DocAnalyzer(
     }
 
     /**
+     * Redresse un quad en rectangle : si un coin dévie de plus de 8° de l'angle droit, l'ensemble
+     * est remplacé par son minAreaRect (rectangle englobant optimal, coins 90°). Un quad déjà
+     * rectangulaire est renvoyé tel quel. Utilisé UNIQUEMENT à l'ancrage au tap (les coins
+     * manipulés à la main et le suivi LK ne sont pas touchés).
+     */
+    private fun rectifyQuad(q: List<Pt>): List<Pt> {
+        if (q.size != 4) return q
+        fun angleAt(a: Pt, b: Pt, c: Pt): Double {
+            val ax = (a.x - b.x).toDouble(); val ay = (a.y - b.y).toDouble()
+            val cx = (c.x - b.x).toDouble(); val cy = (c.y - b.y).toDouble()
+            val n = kotlin.math.hypot(ax, ay) * kotlin.math.hypot(cx, cy)
+            if (n < 1e-6) return 90.0
+            val cos = ((ax * cx + ay * cy) / n).coerceIn(-1.0, 1.0)
+            return Math.toDegrees(kotlin.math.acos(cos))
+        }
+        var maxDev = 0.0
+        for (i in 0 until 4) {
+            val dev = kotlin.math.abs(angleAt(q[i], q[(i + 1) % 4], q[(i + 2) % 4]) - 90.0)
+            if (dev > maxDev) maxDev = dev
+        }
+        if (maxDev <= 8.0) return q
+        val m = MatOfPoint2f(*q.map { Point(it.x.toDouble(), it.y.toDouble()) }.toTypedArray())
+        val rect = Imgproc.minAreaRect(m)
+        m.release()
+        val box = MatOfPoint2f()
+        Imgproc.boxPoints(rect, box)
+        val out = box.toArray().map { Pt(it.x.toFloat(), it.y.toFloat()) }
+        box.release()
+        return out
+    }
+
+    /**
      * Dernier repli de l'auto-sélection (tap / visée) : objet PLEIN et approximativement CONVEXE
      * sous le doigt (rond, goutte, TV allongée…), indépendamment des 4-6 sommets. Segmente en
      * Otsu (deux polarités), retient le plus grand blob contient-le-doigt (solidité ≥ 0,75),
@@ -1755,6 +1790,7 @@ class DocAnalyzer(
                 val type = (if (inv) Imgproc.THRESH_BINARY_INV else Imgproc.THRESH_BINARY) + Imgproc.THRESH_OTSU
                 Imgproc.threshold(blurR, bin, 0.0, 255.0, type)
                 Imgproc.morphologyEx(bin, bin, Imgproc.MORPH_CLOSE, core)
+                Imgproc.erode(bin, bin, core)  // affine la cible : colle au cœur plein, pas au halo de flou
                 val contours = ArrayList<MatOfPoint>()
                 Imgproc.findContours(bin, contours, hierR, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
                 for (c0 in contours) {

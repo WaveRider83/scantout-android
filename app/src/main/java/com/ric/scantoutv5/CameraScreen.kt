@@ -279,6 +279,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var reticleNorm by remember { mutableStateOf(Offset(0.5f, 0.44f)) }
     var aimTapAt by remember { mutableStateOf(0L) }
     var aimTapPos by remember { mutableStateOf(Offset.Zero) }
+    var aimTapTick by remember { mutableStateOf(0) }
+    val aimPulse = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(aimTapTick) {
+        if (aimTapTick > 0) {
+            aimPulse.snapTo(1f)
+            aimPulse.animateTo(0f, androidx.compose.animation.core.tween(400))
+        }
+    }
     var focusTick by remember { mutableStateOf(0) }
     // À chaque (re)liaison caméra : AF auto continu, aucun verrou résiduel.
     // Vider manualFocusAt/afState NE SUFFIT PAS : la caméra garde sinon un trigger de focus encore
@@ -1178,6 +1186,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                         }
                                         docAnalyzer.requestAutoSelect(reticleNorm.x * w, reticleNorm.y * h, w, h)
                                         CamHaptics.play(context, CamHaptics.TICK)
+                                        aimTapTick += 1
                                     }
                                 }
                                 break
@@ -1529,6 +1538,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 drawLine(cyan, Offset(c.x, c.y - ext), Offset(c.x, c.y - inner), strokeWidth = w)
                 drawLine(cyan, Offset(c.x, c.y + inner), Offset(c.x, c.y + ext), strokeWidth = w)
                 drawCircle(cyan, radius = 2.2.dp.toPx(), center = c)
+                val pulse = aimPulse.value
+                if (pulse > 0.01f) {
+                    drawCircle(Color.White.copy(alpha = pulse * 0.85f),
+                        radius = (30 + (1f - pulse) * 36f).dp.toPx(), center = c,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+                }
             }
         }
         // Guides magnétiques : filets H/V aimantés, sous l'overlay du quad (l'analyseur les efface
