@@ -475,7 +475,7 @@ class DocAnalyzer(
             // Sonde d'aimantation (drag en cours côté UI) : publie le meilleur candidat (repère écran),
             // sans interférer avec le suivi. 3 frames sur 4 sautées pour limiter le coût.
             probeView?.let { pv ->
-                if (frameCount % 3L == 0L) {
+                if (frameCount % 6L == 0L) {
                     try {
                         val useHalf = halfDetect && grayHalf != null
                         val detSrc = if (useHalf) grayHalf!! else src
