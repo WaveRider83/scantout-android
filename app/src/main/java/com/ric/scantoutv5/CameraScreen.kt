@@ -1915,7 +1915,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             onLongClick = {
                                 tapFocusOn = !tapFocusOn
                                 Settings.setTapFocus(context, tapFocusOn)
-                                AppToast.post(if (tapFocusOn) "Mise au point tactile activée" else "Mise au point tactile désactivée")
+                                if (tapFocusOn) {
+                                    // Réactivation : réarme aussi un éventuel verrou manuel résiduel pour
+                                    // que l'AF repasse réellement en continu (icône verte).
+                                    manualFocusAt.longValue = 0L
+                                    try { camera?.cameraControl?.cancelFocusAndMetering() } catch (_: Exception) {}
+                                    afState = 0
+                                    lastAfAt.longValue = 0L
+                                }
+                                AppToast.post(if (tapFocusOn) "Mise au point tactile activée — AF auto" else "Mise au point tactile désactivée")
                                 android.util.Log.d("ScantoutCam", "AF bouton (long) : tapFocus=$tapFocusOn")
                             }
                         )) {
@@ -1933,7 +1941,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 AfMode.AUTO -> if (tapFocusOn) Color(0xFF00E676) else Color(0x55FFFFFF)
                             }
                             val afIcon: @Composable () -> Unit = {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(Icons.Default.CenterFocusStrong,
+                                modifier = Modifier.size(18.dp),
                                 contentDescription = when (afMode) {
                                     AfMode.LOCKED_MANUAL -> "Focus manuel verrouillé — appui : AF auto"
                                     AfMode.SEARCHING -> "AF : recherche…"
@@ -1943,13 +1953,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                         else "Mise au point tactile désactivée — appui : réarmer, appui long : activer"
                                 },
                                 tint = afTint)
+                                Text("AF", fontSize = 9.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = afTint, lineHeight = 9.sp)
+                                }
                             }
-                            if (afMode == AfMode.AUTO && !tapFocusOn) {
-                                // OFF explicite : badge « AF off » sur l'icône grise.
-                                BadgedBox(badge = { Badge(containerColor = Color(0xFFE53935)) { Text("OFF", fontSize = 8.sp, color = Color.White) } }) { afIcon() }
-                            } else {
-                                afIcon()
-                            }
+                            afIcon()
                             }
                         }
                     }
