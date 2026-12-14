@@ -1900,8 +1900,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
                     if (focusMode == "spot") {
                         val manualLock = manualFocusAt.longValue > 0L
-                        IconButton(modifier = Modifier.size(48.dp), onClick = {
-                            val wasManual = manualFocusAt.longValue > 0L
+                        Box(modifier = Modifier.size(48.dp).combinedClickable(
+                            onClick = {
                             // Réarmement identique dans TOUS les cas : vider manualFocusAt ne suffit pas,
                             // et un trigger AF encore actif laisse la caméra sur une distance figée alors
                             // que le bouton est vert. On annule donc systématiquement le trigger.
@@ -1909,16 +1909,17 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             try { camera?.cameraControl?.cancelFocusAndMetering() } catch (_: Exception) {}
                             afState = 0
                             lastAfAt.longValue = 0L
-                            if (wasManual) {
-                                AppToast.post("AF automatique réactivé")
-                            } else {
-                                // Hors verrou manuel, le bouton sert aussi d'interrupteur tap-focus.
+                            AppToast.post("AF automatique réactivé")
+                            android.util.Log.d("ScantoutCam", "AF bouton : trigger annulé, réarmement AF continu")
+                            },
+                            onLongClick = {
                                 tapFocusOn = !tapFocusOn
                                 Settings.setTapFocus(context, tapFocusOn)
-                                AppToast.post(if (tapFocusOn) "AF automatique réactivé" else "Mise au point tactile désactivée")
+                                AppToast.post(if (tapFocusOn) "Mise au point tactile activée" else "Mise au point tactile désactivée")
+                                android.util.Log.d("ScantoutCam", "AF bouton (long) : tapFocus=$tapFocusOn")
                             }
-                            android.util.Log.d("ScantoutCam", "AF bouton : trigger annulé, tapFocus=$tapFocusOn (AF continu)")
-                        }) {
+                        )) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             val afPulse by rememberInfiniteTransition(label = "af").animateFloat(
                                 initialValue = 0.35f, targetValue = 1f,
                                 animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse), label = "afPulse")
@@ -1937,10 +1938,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     AfMode.SEARCHING -> "AF : recherche…"
                                     AfMode.JUST_OK -> "AF : net (retour AF auto)"
                                     AfMode.FAILED -> "AF : échec (nouvel essai au prochain tap)"
-                                    AfMode.AUTO -> if (tapFocusOn) "AF auto continu — tap : couper la mise au point tactile"
-                                        else "Mise au point tactile désactivée — tap : AF auto"
+                                    AfMode.AUTO -> if (tapFocusOn) "AF auto continu — appui : réarmer, appui long : couper la mise au point tactile"
+                                        else "Mise au point tactile désactivée — appui : réarmer, appui long : activer"
                                 },
                                 tint = afTint)
+                            }
                         }
                     }
             }
