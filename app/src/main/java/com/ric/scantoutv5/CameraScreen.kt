@@ -53,7 +53,6 @@ import androidx.compose.material.icons.filled.LocalFlorist
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.FlashOff
-import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Folder
@@ -1950,12 +1949,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
                             tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
                     }
-                    IconButton(modifier = Modifier.size(48.dp), onClick = {
-                        aimMode = !aimMode
-                    }) {
-                        Icon(Icons.Default.GpsFixed, contentDescription = "Visée : réticule déplaçable, tap = verrouiller le cadre sur la cible",
-                            tint = if (aimMode) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-                    }
+                    // Réticule de visée : RETIRÉ de l'UI (retour test S22 — gêne, redondant avec le
+                    // cadre auto). Le code (aimMode, réticule, tap-verrouillage) est conservé pour debug.
                     IconButton(modifier = Modifier.size(48.dp), onClick = {
                         niveauOn = !niveauOn
                         Settings.setNiveauEnabled(context, niveauOn)

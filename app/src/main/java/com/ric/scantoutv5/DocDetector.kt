@@ -1216,6 +1216,16 @@ class DocAnalyzer(
         val cx = center?.x ?: (w / 2f)
         val cy = center?.y ?: (h / 2f)
         val diag = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
+        // Priorité absolue à l'objet SOUS LE CENTRE DU CADRE (ce que l'utilisateur vise, sans
+        // réticule) : tout candidat qui CONTIENT le centre l'emporte, sinon les paliers habituels.
+        run {
+            val inside = cands.filter { DocGeometry.pointInPolygon(Pt(cx, cy), it.pts) }
+            if (inside.isNotEmpty()) {
+                acquireSteps = 1
+                centerStep = 0
+                return inside.maxByOrNull { it.score }
+            }
+        }
         if (centerStep < CENTER_RATIOS.size) {
             val r = CENTER_RATIOS[centerStep] * diag
             val near = cands.filter { c -> DocGeometry.centroidDist(c.pts, Pt(cx, cy)) <= r }
