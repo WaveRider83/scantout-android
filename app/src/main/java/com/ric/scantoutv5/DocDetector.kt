@@ -1938,8 +1938,11 @@ class DocAnalyzer(
             try {
                 val cands = fullSet()?.let { findQuadCandidates(src, it) } ?: emptyList()
                 val diag = kotlin.math.hypot(src.cols().toDouble(), src.rows().toDouble()).toFloat()
+                // Dé-rive seulement : si l'utilisateur a déplacé le cadre volontairement (au-delà de
+                // 8 % de la diagonale du candidat le plus proche), on n'y touche PAS — sinon le cadre
+                // « revient » vers le document détecté au lieu de rester là où on l'a posé.
                 val best = cands.map { it.pts }
-                    .filter { c -> meanVertexDist(manualPts, alignCyclic(manualPts, c)) < diag * 0.35f }
+                    .filter { c -> meanVertexDist(manualPts, alignCyclic(manualPts, c)) < diag * 0.08f }
                     .maxByOrNull { DocGeometry.polygonArea(it) }
                 if (best != null) {
                     for (i in 0 until 4) {
