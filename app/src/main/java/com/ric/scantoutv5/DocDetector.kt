@@ -12,6 +12,8 @@ import org.opencv.core.Mat
 import org.opencv.core.MatOfPoint
 import org.opencv.core.Core
 import org.opencv.core.MatOfDouble
+import org.opencv.core.MatOfInt
+import org.opencv.core.Point
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.MatOfInt4
 import org.opencv.core.Rect
@@ -638,7 +640,12 @@ class DocAnalyzer(
                         // re-détection locale autour du doigt, sur la trame brute.
                         val pRaw = DocGeometry.unrotateToRaw(p, rotationDeg, srcW, srcH)
                         hit = detectQuadNear(src, pRaw)
-                        if (hit != null) source = "roi"
+                        if (hit != null) {
+                            source = "roi"
+                        } else {
+                            hit = detectBlobNear(src, pRaw)
+                            if (hit != null) source = "blob"
+                        }
                     }
                 }
                 // Couverture = part de la trame couverte par le quad ancré (diagnostic terrain :
@@ -1717,6 +1724,74 @@ class DocAnalyzer(
             return chosen.pts.map { Pt(it.x + x0, it.y + y0) }
         } finally {
             roi.release(); enhR.release(); blurR.release(); binR.release(); hierR.release()
+        }
+    }
+
+    /**
+     * Dernier repli de l'auto-sélection (tap / visée) : objet PLEIN et approximativement CONVEXE
+     * sous le doigt (rond, goutte, TV allongée…), indépendamment des 4-6 sommets. Segmente en
+     * Otsu (deux polarités), retient le plus grand blob contient-le-doigt (solidité ≥ 0,75),
+     * englobé dans son minAreaRect. Réservé au tap : le scan auto n'utilise jamais ce chemin.
+     */
+    private fun detectBlobNear(src: Mat, p: Pt): List<Pt>? {
+        if (src.empty()) return null
+        val w = src.cols()
+        val h = src.rows()
+        val side = (ROI_SIDE_RATIO * minOf(w, h)).toInt()
+        if (side < ROI_MIN_SIDE_PX || side > minOf(w, h)) return null
+        val x0 = (p.x - side / 2f).toInt().coerceIn(0, w - side)
+        val y0 = (p.y - side / 2f).toInt().coerceIn(0, h - side)
+        val roi = Mat(src, Rect(x0, y0, side, side))
+        val enhR = Mat(); val blurR = Mat(); val bin = Mat(); val hierR = Mat()
+        try {
+            val c = clahe
+            if (c != null) c.apply(roi, enhR) else roi.copyTo(enhR)
+            Imgproc.bilateralFilter(enhR, blurR, BILATERAL_D, BILATERAL_SIGMA, BILATERAL_SIGMA)
+            var bestQuad: List<Pt>? = null
+            var bestArea = 0.0
+            val core = kernel ?: return null
+            val px = Point((p.x - x0).toDouble(), (p.y - y0).toDouble())
+            for (inv in booleanArrayOf(false, true)) {
+                val type = (if (inv) Imgproc.THRESH_BINARY_INV else Imgproc.THRESH_BINARY) + Imgproc.THRESH_OTSU
+                Imgproc.threshold(blurR, bin, 0.0, 255.0, type)
+                Imgproc.morphologyEx(bin, bin, Imgproc.MORPH_CLOSE, core)
+                val contours = ArrayList<MatOfPoint>()
+                Imgproc.findContours(bin, contours, hierR, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+                for (c0 in contours) {
+                    val area = Imgproc.contourArea(c0)
+                    if (area < 0.05 * side * side.toDouble()) { c0.release(); continue }
+                    val c2fArr = c0.toArray()
+                    val cInt = MatOfPoint(*c2fArr)
+                    val c2f = MatOfPoint2f(*c2fArr)
+                    val hull = MatOfInt()
+                    Imgproc.convexHull(cInt, hull)
+                    val hullArr = hull.toArray().map { c2fArr[it] }.toTypedArray()
+                    var hullArea = 0.0
+                    if (hullArr.size >= 3) {
+                        val hullMat = MatOfPoint(*hullArr)
+                        hullArea = Imgproc.contourArea(hullMat)
+                        hullMat.release()
+                    }
+                    val solidity = if (hullArea > 0.0) area / hullArea else 0.0
+                    val contains = Imgproc.pointPolygonTest(c2f, px, false) >= 0
+                    if (contains && solidity >= 0.75f && area > bestArea) {
+                        val rect = Imgproc.minAreaRect(c2f)
+                        val rw = rect.size.width; val rh = rect.size.height
+                        val maxR = maxOf(rw, rh); val minR = minOf(rw, rh)
+                        if (minR > 1f && maxR / minR <= 10f) {
+                            val box = MatOfPoint2f()
+                            Imgproc.boxPoints(rect, box)
+                            bestQuad = box.toArray().map { Pt((it.x + x0).toFloat(), (it.y + y0).toFloat()) }
+                            bestArea = area
+                            box.release()
+                        }
+                    }
+                    c2f.release(); c0.release(); hull.release(); cInt.release()
+                }
+            }
+            return bestQuad
+        } finally {
+            roi.release(); enhR.release(); blurR.release(); bin.release(); hierR.release()
         }
     }
 
