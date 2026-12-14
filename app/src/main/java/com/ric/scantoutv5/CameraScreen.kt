@@ -415,6 +415,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         AppToast.post("Moteur : ${if (next == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"}")
     }
     val docNeedsFrames = docMode != Settings.DOC_DETECT_OFF
+    LaunchedEffect(docNeedsFrames) { if (!docNeedsFrames) drawnQuad.value = null }
     // Un seul analyseur attaché au flux, jamais les deux (bascule 0 → 1 → 2 → 0).
     LaunchedEffect(docMode) {
         docAnalyzer.enabled = docMode == Settings.DOC_DETECT_OPENCV
@@ -432,14 +433,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             else -> imageAnalysis.clearAnalyzer()
         }
     }
-    // Quad actuellement affiché, projeté en px vue (null si aucun cadre). Sert au hit-test de saisie.
-    fun currentViewQuad(): List<Pt>? {
-        if (docMode != Settings.DOC_DETECT_OPENCV || rootSize.width <= 0 || rootSize.height <= 0) return null
-        val f = docFrameState.value ?: return null
-        val mapped = DocGeometry.mapToView(f.quad, f.width, f.height, rootSize.width.toFloat(), rootSize.height.toFloat())
-        return if (mapped.size == 4) mapped else null
-    }
-
     // Relâche le cadre « tenu » quand le premier frame MANUEL arrive (évite le saut à l'écran)
     LaunchedEffect(pendingManualCommit, docFrameState.value?.manual) {
         if (pendingManualCommit && docFrameState.value?.manual == true) {
@@ -1145,7 +1138,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     var pinching = false
                     // Saisie tactile du cadre OCV : poignée de coin (redim. homothétique, coin opposé
                     // ancré) ou glisser à 1 doigt dans le cadre (translation). Pinch reste = zoom caméra.
-                    val grabQuad = drawnQuad.value ?: currentViewQuad()
+                    val grabQuad = drawnQuad.value
                     val handleR = 26f * uiDensity
                     var grabMode = 0 // 0 aucun, 1 translation, 2 poignée de coin
                     var grabCorner = -1
@@ -2994,6 +2987,16 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
                 }
                 val sampled = tracker.sample(drawNs)
                 out = sampled
+                // Source unique du hit-test = géométrie réellement affichée (ou tenue au doigt).
+                // Écrit dans la boucle de frame (logique), pas dans le Canvas (phase dessin).
+                drawnQuad?.let { dq ->
+                    val heldQ = heldQuadState?.value
+                    dq.value = when {
+                        heldQ != null -> heldQ.toList()
+                        sampled != null -> List(4) { Pt(sampled.x[it * 2], sampled.x[it * 2 + 1]) }
+                        else -> null
+                    }
+                }
                 // P7 — haptique sur les TRANSITIONS de cible (rien en régime permanent) : perte de
                 // verrou, re-verrouillage, bascule de quad ⇒ un tic court [CamHaptics.TICK]. Le
                 // réglage « Vibrations » reste maître (garde dans CamHaptics) ; aucun autre
@@ -3043,7 +3046,6 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         if (held == null && frameState.value == null &&
             (kotlin.math.abs(ffo.x) > 1f || kotlin.math.abs(ffo.y) > 1f)
         ) {
-            drawnQuad?.value = null
             val c2 = androidx.compose.ui.geometry.Offset(size.width / 2f + ffo.x, size.height / 2f + ffo.y)
             drawSearchReticle(c2, 34.dp.toPx())
             drawCircle(Color(0xFFFFC400).copy(alpha = RETICLE_ORIGIN_ALPHA), radius = 2.5.dp.toPx(),
@@ -3051,7 +3053,6 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             return@Canvas
         }
         if (held == null && meta.value == null) {
-            drawnQuad?.value = null
             // Recherche de contours : réticule pointillé (ambre) = centre de visée. En RECHERCHE il
             // est FLOTTANT : sa position est le centre de l'écran + l'offset gyro (inertie,
             // aimantation sur les filets) — il suit le contenu quand on pivote franchement.
@@ -3070,11 +3071,10 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         }
         val o = out
         val m = meta.value
-        if (held == null && (o == null || m == null)) { drawnQuad?.value = null; return@Canvas }
+        if (held == null && (o == null || m == null)) return@Canvas
         // Le tracker sort déjà des coordonnées ÉCRAN (quad projeté en amont) : aucune projection ici.
         val mapped = held?.map { androidx.compose.ui.geometry.Offset(it.x, it.y) }
             ?: List(4) { androidx.compose.ui.geometry.Offset(o!!.x[it * 2], o!!.x[it * 2 + 1]) }
-        drawnQuad?.value = List(4) { Pt(mapped[it].x, mapped[it].y) }
         val alpha = if (held != null) 1f else o!!.alpha
         val approx = m?.approx ?: false
         // P5.1 — cadre gelé : ambre + pointillés, pour que l'immobilité soit lue comme un ÉTAT
