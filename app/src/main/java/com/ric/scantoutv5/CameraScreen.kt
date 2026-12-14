@@ -267,6 +267,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     val uiDensity = androidx.compose.ui.platform.LocalDensity.current.density
     val drawnQuad = remember { mutableStateOf<List<Pt>?>(null) }
     var pendingManualCommit by remember { mutableStateOf(false) }
+    var manualAck by remember { mutableStateOf(0L) }
+    var manualAckBase by remember { mutableStateOf(0L) }
     var frameToastShown by remember { mutableStateOf(false) }
     var lineAnchored by remember { mutableStateOf(false) }
     var lastTapAt by remember { mutableStateOf(0L) }
@@ -334,6 +336,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Accroche magnétique : signal publié par l'analyseur sur les TRANSITIONS seulement (entrée de
     // zone = tick doux + snap ; verrou effectif = tick fort). Consommé par l'overlay.
     val docMagnetState = remember { mutableStateOf<MagnetInfo?>(null) }
+    val docCandidate = remember { mutableStateOf<List<Pt>?>(null) }
     // Filets sur lesquels le cadre flottant est RÉELLEMENT calé (bit 0 = filet vertical, bit 1 =
     // horizontal, ≤ 2,5 % de diagonale d'écart — pas la simple proximité d'attraction) : retour
     // visuel « calé » côté GuideOverlay.
@@ -352,6 +355,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             onLine = { l -> docLineState.value = l },
             onGuides = { g -> docGuideState.value = g },
             onMagnet = { m -> docMagnetState.value = m },
+            onManualQuadApplied = { manualAck = manualAck + 1 },
+            onCandidate = { q -> docCandidate.value = q },
         )
     }
     val mlKitAnalyzer = remember {
@@ -434,8 +439,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         }
     }
     // Relâche le cadre « tenu » quand le premier frame MANUEL arrive (évite le saut à l'écran)
-    LaunchedEffect(pendingManualCommit, docFrameState.value?.manual) {
-        if (pendingManualCommit && docFrameState.value?.manual == true) {
+    LaunchedEffect(pendingManualCommit, manualAck) {
+        // Libère le cadre tenu seulement quand le détecteur a ACCEPTÉ le quad manuel
+        // (évite le saut vers l'ancien quad si un mode manuel était déjà actif).
+        if (pendingManualCommit && manualAck > manualAckBase) {
             heldQuad = null
             pendingManualCommit = false
         }
@@ -443,8 +450,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     LaunchedEffect(pendingManualCommit) {
         if (pendingManualCommit) {
             kotlinx.coroutines.delay(900)
-            heldQuad = null
-            pendingManualCommit = false
+            // Repli sans détecteur OCV actif (ML Kit / OFF) : aucun ack possible — on GARDE le
+            // cadre là où il a été posé plutôt que de revenir à la position détectée.
+            if (docMode == Settings.DOC_DETECT_OPENCV) {
+                heldQuad = null
+                pendingManualCommit = false
+            }
         }
     }
     LaunchedEffect(docNeedsFrames) {
@@ -1153,11 +1164,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         ) grabMode = 1
                     }
                     val commitHold = {
+                        docAnalyzer.requestDragProbe(0f, 0f, false)
+                        docCandidate.value = null
                         val q = heldQuad
                         if (q != null) {
                             docAnalyzer.requestSetManualQuad(q, rootSize.width.toFloat(), rootSize.height.toFloat())
                             manualAnchored = true
-                            pendingManualCommit = true   // heldQuad libéré quand le 1er frame manuel arrive
+                            manualAckBase = manualAck     // référence pour l'ack du quad qu'on vient de poser
+                            pendingManualCommit = true   // heldQuad libéré quand le détecteur a appliqué le quad
                         }
                     }
                     // APPUI LONG (≈450 ms, doigt immobile) — 3 intentions, dans cet ordre :
@@ -1217,6 +1231,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         if (ev.changes.all { it.isConsumed }) break  // un enfant (boutons/vignette…) gère
                         val pressed = ev.changes.filter { it.pressed }
                         if (pressed.isEmpty()) {
+                            docAnalyzer.requestDragProbe(0f, 0f, false)
+                            docCandidate.value = null
                             commitHold()
                             // P5.1 : un appui long n'est jamais un tap — sinon le gel déclencherait
                             // aussi AF + verrou OCV au relâchement (S1 : un geste = une intention).
@@ -1277,14 +1293,18 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     frameToastShown = true
                                 }
                                 heldQuad = if (grabMode == 1) {
+                                    docAnalyzer?.requestDragProbe(rootSize.width.toFloat(), rootSize.height.toFloat(), true)
                                     val d = ch.position - down.position
-                                    grabQuad.map { Pt(it.x + d.x, it.y + d.y) }
+                                    val moved = grabQuad.map { Pt(it.x + d.x, it.y + d.y) }
+                                    val (sdx, sdy) = candidateAxisSnap(moved, docCandidate.value, 18f * uiDensity)
+                                    moved.map { Pt(it.x + sdx, it.y + sdy) }
                                 } else {
                                     // Coin LIBRE : seul le coin saisi bouge, les 3 autres restent en place ;
-                                    // aimantation sur les filets/traits détectés sous le doigt.
+                                    // aimantation sur les filets/traits détectés et sur le meilleur candidat.
+                                    docAnalyzer?.requestDragProbe(rootSize.width.toFloat(), rootSize.height.toFloat(), true)
                                     val d = ch.position - down.position
                                     val raw = Pt(grabQuad[grabCorner].x + d.x, grabQuad[grabCorner].y + d.y)
-                                    val snapped = snapCorner(raw, rootSize, docLineState.value, docGuideState.value, 18f * uiDensity)
+                                    val snapped = snapCorner(raw, rootSize, docLineState.value, docGuideState.value, docCandidate.value, 18f * uiDensity)
                                     grabQuad.mapIndexed { i, p -> if (i == grabCorner) snapped else p }
                                 }
                             }
@@ -3321,7 +3341,7 @@ private fun LockGlyph(color: Color, modifier: Modifier = Modifier) {
  *  - les traits ancrés (LineAnchorFrame), projection point→segment.
  * Seuil [maxDist] en px écran. Renvoie le point inchangé si rien n'est à portée.
  */
-private fun snapCorner(p: Pt, root: androidx.compose.ui.unit.IntSize, lines: List<LineAnchorFrame>, guides: GuideFrame?, maxDist: Float): Pt {
+private fun snapCorner(p: Pt, root: androidx.compose.ui.unit.IntSize, lines: List<LineAnchorFrame>, guides: GuideFrame?, candidate: List<Pt>?, maxDist: Float): Pt {
     val vw = root.width.toFloat(); val vh = root.height.toFloat()
     if (vw <= 0f || vh <= 0f) return p
     var bestX = p.x; var bestY = p.y; var bestD = maxDist
@@ -3342,7 +3362,20 @@ private fun snapCorner(p: Pt, root: androidx.compose.ui.unit.IntSize, lines: Lis
             }
         }
     }
-    // 2) Traits ancrés : projection orthogonale sur le segment (les deux axes bougent ensemble).
+    // 2) Bords du candidat détecté (même non validé) : projection orthogonale sur ses 4 arêtes.
+    if (candidate != null && candidate.size == 4) {
+        for (i in 0 until 4) {
+            val a = candidate[i]; val b = candidate[(i + 1) % 4]
+            val dx = b.x - a.x; val dy = b.y - a.y
+            val len2 = dx * dx + dy * dy
+            if (len2 < 1f) continue
+            val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).coerceIn(0f, 1f)
+            val px = a.x + t * dx; val py = a.y + t * dy
+            val d = kotlin.math.hypot(p.x - px, p.y - py)
+            if (d < bestD) { bestD = d; bestX = px; bestY = py }
+        }
+    }
+    // 3) Traits ancrés : projection orthogonale sur le segment (les deux axes bougent ensemble).
     for (l in lines) {
         val m = DocGeometry.mapToView(listOf(l.p0, l.p1), l.width, l.height, vw, vh)
         if (m.size != 2) continue
@@ -3358,4 +3391,39 @@ private fun snapCorner(p: Pt, root: androidx.compose.ui.unit.IntSize, lines: Lis
         if (d < bestD) { bestD = d; bestX = px; bestY = py }
     }
     return Pt(bestX, bestY)
+}
+
+/**
+ * Aimantation translation (cadre entier) vers le bord d'un candidat quad : recale dx (arêtes
+ * quasi-verticales) et dy (arêtes quasi-horizontales) sur l'arête en vis-à-vis la plus proche,
+ * indépendamment. Renvoie le décalage à ajouter (0f si rien à portée).
+ */
+private fun candidateAxisSnap(q: List<Pt>, candidate: List<Pt>?, maxDist: Float): Pair<Float, Float> {
+    if (candidate == null || candidate.size != 4 || q.size != 4) return 0f to 0f
+    fun edgeDir(a: Pt, b: Pt) = kotlin.math.abs(a.x - b.x) <= kotlin.math.abs(a.y - b.y) // true = quasi-verticale
+    // arêtes quasi-verticales → alignement en X ; quasi-horizontales → en Y
+    val heldV = listOf(Pair(0, 3), Pair(1, 2)) // (haut-gauche..bas-gauche, haut-droite..bas-droite) approx
+    val heldH = listOf(Pair(0, 1), Pair(3, 2))
+    var bestDx = 0f; var bestDxD = maxDist
+    var bestDy = 0f; var bestDyD = maxDist
+    for (i in 0 until 4) {
+        val j = (i + 1) % 4
+        val ca = candidate[i]; val cb = candidate[j]
+        if (edgeDir(ca, cb) && (kotlin.math.abs((cb.y - ca.y)) > 40f)) {
+            val cx = (ca.x + cb.x) / 2f
+            for ((a, b) in heldV) {
+                val hx = (q[a].x + q[b].x) / 2f
+                val d = kotlin.math.abs(cx - hx)
+                if (d < bestDxD) { bestDxD = d; bestDx = cx - hx }
+            }
+        } else if (!edgeDir(ca, cb) && kotlin.math.abs(cb.x - ca.x) > 40f) {
+            val cy = (ca.y + cb.y) / 2f
+            for ((a, b) in heldH) {
+                val hy = (q[a].y + q[b].y) / 2f
+                val d = kotlin.math.abs(cy - hy)
+                if (d < bestDyD) { bestDyD = d; bestDy = cy - hy }
+            }
+        }
+    }
+    return bestDx to bestDy
 }

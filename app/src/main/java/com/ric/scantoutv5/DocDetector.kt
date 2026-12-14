@@ -131,8 +131,17 @@ class DocAnalyzer(
     private val onFrame: (DocFrame?) -> Unit,
     private val onLine: (List<LineAnchorFrame>) -> Unit = {},
     private val onGuides: (GuideFrame?) -> Unit = {},
-    private val onMagnet: (MagnetInfo) -> Unit = {}
+    private val onMagnet: (MagnetInfo) -> Unit = {},
+    private val onManualQuadApplied: () -> Unit = {},
+    private val onCandidate: (List<Pt>?) -> Unit = {}
 ) : ImageAnalysis.Analyzer, AutoCloseable {
+    /** Sonde drag (aimantation) : si non nulle, publie le meilleur candidat quad (repère ÉCRAN) toutes les 3 frames. */
+    @Volatile private var probeView: FloatArray? = null
+    /** Active/coupe la sonde de drag ; viewW/viewH en px vue. */
+    fun requestDragProbe(viewW: Float, viewH: Float, active: Boolean) {
+        probeView = if (active) floatArrayOf(viewW, viewH) else null
+        if (!active) main.post { if (!closed) onCandidate(null) }
+    }
 
     @Volatile
     var enabled: Boolean = false
@@ -462,6 +471,27 @@ class DocAnalyzer(
             if (pendingUnlock) {
                 pendingUnlock = false
                 releaseAll()
+            }
+            // Sonde d'aimantation (drag en cours côté UI) : publie le meilleur candidat (repère écran),
+            // sans interférer avec le suivi. 3 frames sur 4 sautées pour limiter le coût.
+            probeView?.let { pv ->
+                if (frameCount % 3L == 0L) {
+                    try {
+                        val useHalf = halfDetect && grayHalf != null
+                        val detSrc = if (useHalf) grayHalf!! else src
+                        val set = if (useHalf) halfSet(srcW, srcH) else fullSet()
+                        val raw = if (set == null) emptyList() else findQuadCandidates(detSrc, set)
+                        val best = raw.maxByOrNull { DocGeometry.polygonArea(it.pts) }
+                        val qView = best?.let { c ->
+                            val scaled = if (useHalf) c.pts.map { Pt(it.x * 2f, it.y * 2f) } else c.pts
+                            val up = DocGeometry.rotateToUpright(scaled, rotationDeg, srcW, srcH).first
+                            DocGeometry.mapToView(up, uprightW, uprightH, pv[0], pv[1])
+                        }
+                        main.post { if (!closed) onCandidate(qView) }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "sonde drag : ${t.message}")
+                    }
+                }
             }
             // Mode coins manuels prioritaire : suivi LK, court-circuite la détection auto.
             if (handleManual(now, rotationDeg, srcW, srcH, src)) { clearGuides(); return }
@@ -1900,6 +1930,7 @@ class DocAnalyzer(
         // Quad posé au doigt (glisser / poignées de coin) : vue → redressé → capteur brut.
         pendingSetManualQuad?.let { req ->
             pendingSetManualQuad = null
+            var applied = false
             val uprightW = if (rot == 90 || rot == 270) srcH else srcW
             val uprightH = if (rot == 90 || rot == 270) srcW else srcH
             val vw = req[8]; val vh = req[9]
@@ -1917,7 +1948,9 @@ class DocAnalyzer(
                 manualPrev?.release(); manualPrev = null
                 clearLineAnchors()
                 lastEmitted = null
+                applied = true
             }
+            if (applied) main.post { onManualQuadApplied() }
         }
         if (manualPts.isEmpty()) return false
 
