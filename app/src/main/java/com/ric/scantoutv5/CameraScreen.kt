@@ -1932,9 +1932,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                 // Vert = AF continu réellement armé ; gris = tap-focus coupé.
                                 AfMode.AUTO -> if (tapFocusOn) Color(0xFF00E676) else Color(0x55FFFFFF)
                             }
-                            Icon(Icons.Default.CenterFocusStrong,
+                            val afIcon: @Composable () -> Unit = {
+                                Icon(Icons.Default.CenterFocusStrong,
                                 contentDescription = when (afMode) {
-                                    AfMode.LOCKED_MANUAL -> "Focus manuel verrouillé — tap : AF auto"
+                                    AfMode.LOCKED_MANUAL -> "Focus manuel verrouillé — appui : AF auto"
                                     AfMode.SEARCHING -> "AF : recherche…"
                                     AfMode.JUST_OK -> "AF : net (retour AF auto)"
                                     AfMode.FAILED -> "AF : échec (nouvel essai au prochain tap)"
@@ -1942,6 +1943,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                         else "Mise au point tactile désactivée — appui : réarmer, appui long : activer"
                                 },
                                 tint = afTint)
+                            }
+                            if (afMode == AfMode.AUTO && !tapFocusOn) {
+                                // OFF explicite : badge « AF off » sur l'icône grise.
+                                BadgedBox(badge = { Badge(containerColor = Color(0xFFE53935)) { Text("OFF", fontSize = 8.sp, color = Color.White) } }) { afIcon() }
+                            } else {
+                                afIcon()
+                            }
                             }
                         }
                     }
