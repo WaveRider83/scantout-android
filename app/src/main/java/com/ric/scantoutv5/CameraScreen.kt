@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import kotlin.math.roundToInt
 import androidx.compose.runtime.*
@@ -163,6 +164,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     }
 
     var focusMode by remember { mutableStateOf(Settings.focusMode(context).takeIf { it != "macro" } ?: "spot") }
+    // Feuille de réglages caméra ouverte (null = aucune) + tap-focus persisté (P1/P2, déc. 2026).
+    var camSheet by remember { mutableStateOf<CamSheet?>(null) }
+    var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
     val imageCapture = remember(focusMode) {
         // Pas d'AF forcé au binding (CONTROL_AF_MODE_OFF rejetait la session sur certains capteurs) —
         // l'AF est piloté au déclenchement et au tap via Camera2CameraControl.
@@ -1339,7 +1343,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                                     pendingTap.job?.cancel()
                                     pendingTap.job = tapScope.launch {
                                         kotlinx.coroutines.delay(DOUBLE_TAP_MS)
-                                        if (focusMode == "spot") focusAtPoint(down.position, manual = false)
+                                        if (focusMode == "spot" && tapFocusOn) focusAtPoint(down.position, manual = false)
                                         // Verrou de cible OCV : indépendant du réglage AF (le tap garde les deux rôles).
                                         if (!manualAnchored && docMode == Settings.DOC_DETECT_OPENCV) docLockTap(down.position)
                                     }
@@ -1777,7 +1781,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // (OCV = contour papier OpenCV, ML Kit = union des boîtes de texte).
         // L'icône ticket NDF est accrochée à ce même état : elle n'existe que si le mode NDF est
         // actif et suit le cadre OCV (verte quand le cadre est VERROUILLÉ et non approximé).
-        if (docMode != Settings.DOC_DETECT_OFF) {
+        if (docMode != Settings.DOC_DETECT_OFF && (overlayFrozen || lineAnchored)) {
             val docTag = if (docMode == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"
             val docFrameNow = docFrameState.value
             val docLocked = docFrameNow?.lockState == DocLockState.LOCKED
@@ -1797,12 +1801,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
                 else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
-            // P5.2 — horizon gyro exposé comme indicateur « droit » : on réutilise l'angle DÉJÀ
-            // calculé pour le niveau (horizonTilt), sans dessiner la grande ligne. NaN = téléphone à
-            // plat (aucun horizon) ⇒ rien n'est affiché, donc aucun faux positif possible.
-            val droitDeg = if (levelBadgeOn && !horizonTilt.isNaN()) {
-                Math.toDegrees(horizonTilt.toDouble()).toFloat()
-            } else Float.NaN
+            // P5.2 — l'indicateur « droit » a été rattaché au niveau (chip dédié plus bas) : il ne
+            // dépend plus du chip de détection, qui n'est plus permanent.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -1819,17 +1819,29 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     }
                     Text(text = docLabel, color = docFg, style = MaterialTheme.typography.labelSmall)
                 }
-                // P5.2 : « DROIT » (vert) seulement quand l'angle est tenu sous 1° pendant 200 ms ;
-                // sinon l'écart réel en degrés, neutre — jamais un vert de complaisance.
-                if (!droitDeg.isNaN()) {
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        text = if (droitOn) "DROIT" else String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(droitDeg)),
-                        color = if (droitOn) Color(0xFF00E676) else Color(0xFF9EA7B8),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                    )
-                }
+                // L'indicateur « droit » n'est plus ici : il vit dans son propre chip (voir plus bas).
+            }
+        }
+
+        // P5.2 — indicateur « droit » : chip dédié sous le niveau, indépendant de la détection.
+        // On réutilise l'angle DÉJÀ calculé pour le niveau (horizonTilt), sans la grande ligne.
+        // NaN = téléphone à plat (aucun horizon) ⇒ rien n'est affiché, donc aucun faux positif.
+        if (levelBadgeOn && !horizonTilt.isNaN()) {
+            val droitDeg = Math.toDegrees(horizonTilt.toDouble()).toFloat()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (niveauOn) 100.dp else 60.dp)
+                    .background(Color(0x6605070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 9.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (droitOn) "DROIT" else String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(droitDeg)),
+                    color = if (droitOn) Color(0xFF00E676) else Color(0xFF9EA7B8),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                )
             }
         }
 
@@ -1942,53 +1954,69 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .padding(horizontal = 2.dp, vertical = 4.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    IconButton(modifier = Modifier.size(48.dp), onClick = {
-                        stabAutoOn = !stabAutoOn
-                        Settings.setStabAuto(context, stabAutoOn)
-                    }) {
-                        Icon(Icons.Default.MotionPhotosOn, contentDescription = "Stabilisation auto au maintien",
-                            tint = if (stabAutoOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
+                    // ── P1/P2 (déc. 2026, décision Ric) — 4 icônes au lieu de 6.
+                    // tap = action directe · APPUI LONG = feuille de réglages de la fonction.
+                    // Les toggles niveau / droit / stabilisation ont quitté la barre (feuille Cadrage).
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .combinedClickable(
+                                onClick = {
+                                    gridOn = !gridOn
+                                    Settings.setGridEnabled(context, gridOn)
+                                },
+                                onLongClick = { camSheet = CamSheet.CADRAGE },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.GridOn,
+                            contentDescription = "Cadrage : grille ${if (gridOn) "ON" else "OFF"} — " +
+                                "appui long : niveau, droit, stabilisation",
+                            tint = if (gridOn || niveauOn || levelBadgeOn || stabAutoOn) Color(0xFF00E5FF)
+                                   else Color(0x55FFFFFF),
+                        )
                     }
-                    // Réticule de visée : RETIRÉ de l'UI (retour test S22 — gêne, redondant avec le
-                    // cadre auto). Le code (aimMode, réticule, tap-verrouillage) est conservé pour debug.
-                    IconButton(modifier = Modifier.size(48.dp), onClick = {
-                        niveauOn = !niveauOn
-                        Settings.setNiveauEnabled(context, niveauOn)
-                    }) {
-                        Icon(Icons.Default.LinearScale, contentDescription = "Niveau (ligne d'horizon et angle)",
-                            tint = if (niveauOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-                    }
-                    // P5.2 — indicateur « droit » compact : même capteur que le niveau, sans la grande
-                    // ligne. Toggle indépendant, persisté (défaut ON).
-                    IconButton(modifier = Modifier.size(48.dp), onClick = {
-                        levelBadgeOn = !levelBadgeOn
-                        if (!levelBadgeOn) droitOn = false
-                        Settings.setLevelBadgeEnabled(context, levelBadgeOn)
-                    }) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = "Indicateur « droit » (horizon gyro)",
-                            tint = if (levelBadgeOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-                    }
-                    IconButton(modifier = Modifier.size(48.dp), onClick = {
-                        gridOn = !gridOn
-                        Settings.setGridEnabled(context, gridOn)
-                    }) {
-                        Icon(Icons.Default.GridOn, contentDescription = "Grille de cadrage",
-                            tint = if (gridOn) Color(0xFF00E5FF) else Color(0x55FFFFFF))
-                    }
-                    // Icônes d'options empilées dans la MÊME colonne (48 dp) : le panneau était
-                    // large de 3 icônes (144 dp mesurés sur S25, 405 px) et masquait une partie du
-                    // viseur. Les cibles de tap restent des IconButton de 48 dp.
+            // Détection : l'état de suivi est porté par CETTE icône (couleur = état, cadenas =
+            // cible verrouillée) → plus de chip texte permanent dans le viseur.
+            val docIconFrame = docFrameState.value
+            val docIconLocked = docIconFrame?.lockState == DocLockState.LOCKED && docIconFrame?.approx == false
+            val docIconColor = when {
+                docMode == Settings.DOC_DETECT_OFF -> Color(0x55FFFFFF)
+                overlayFrozen -> Color(0xFFFFC400)
+                docIconFrame == null -> Color(0xFFFFC400)
+                docIconFrame.approx -> Color(0xFFFF9800)
+                else -> Color(0xFF00E5FF)
+            }
+            val docIconState = when {
+                docMode == Settings.DOC_DETECT_OFF -> "OFF"
+                overlayFrozen -> "cadre gelé"
+                docIconFrame == null -> "recherche"
+                docIconFrame.approx -> "forme approximée"
+                docIconLocked -> "cadre verrouillé"
+                else -> "document"
+            }
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .combinedClickable(onClick = { toggleDetection() }, onLongClick = { switchEngine() }),
+                    .combinedClickable(
+                        onClick = { toggleDetection() },
+                        onLongClick = { camSheet = CamSheet.DETECTION },
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     Icons.Default.DocumentScanner,
-                    contentDescription = "Détection : ${if (docMode != Settings.DOC_DETECT_OFF) "auto (${docModeName(docMode)}) — tap : OFF, appui long : moteur" else "OFF — tap : activer"}",
-                    tint = if (docMode != Settings.DOC_DETECT_OFF) Color(0xFF00E5FF) else Color(0x55FFFFFF)
+                    contentDescription = "Détection : $docIconState" +
+                        if (docMode != Settings.DOC_DETECT_OFF) " (${docModeName(docMode)}) — tap : OFF, appui long : réglages"
+                        else " — tap : activer, appui long : réglages",
+                    tint = docIconColor
                 )
+                if (docIconLocked) {
+                    Box(Modifier.align(Alignment.TopEnd).padding(top = 5.dp, end = 3.dp)) {
+                        LockGlyph(color = Color(0xFF00E5FF), modifier = Modifier.size(11.dp))
+                    }
+                }
             }
             IconButton(modifier = Modifier.size(48.dp), 
             onClick = {
@@ -2014,53 +2042,251 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 tint = Color(0xFFFFEB3B)
             )
             }
-                    if (focusMode == "spot") {
-                        val manualLock = manualFocusAt.longValue > 0L
-                        Box(modifier = Modifier.size(48.dp).combinedClickable(
-                            onClick = {
-                            // Simple appui : réarmement AF continu (annule verrou + trigger HAL).
-                            manualFocusAt.longValue = 0L
-                            try { camera?.cameraControl?.cancelFocusAndMetering() } catch (_: Exception) {}
-                            afState = 0
-                            lastAfAt.longValue = 0L
-                            AppToast.post("AF automatique réactivé")
-                            android.util.Log.d("ScantoutCam", "AF bouton : AF réarmé")
-                            }
-                        )) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            val afPulse by rememberInfiniteTransition(label = "af").animateFloat(
-                                initialValue = 0.35f, targetValue = 1f,
-                                animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse), label = "afPulse")
-                            val afMode = AfPolicy.mode(manualLock, afState)
-                            val afTint = when (afMode) {
-                                AfMode.LOCKED_MANUAL -> Color(0xFFFF5252)
-                                AfMode.SEARCHING -> Color(0xFFFFC107).copy(alpha = afPulse)
-                                AfMode.FAILED -> Color(0xFFFFA726)
-                                AfMode.JUST_OK -> Color(0xFF00E676)
-                                // Vert = AF continu réellement armé ; gris = tap-focus coupé.
-                                AfMode.AUTO -> Color(0xFF00E676)
-                            }
-                            val afIcon: @Composable () -> Unit = {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(Icons.Default.CenterFocusStrong,
+                    // AF : couleur = MODE (durable) — vert auto continu / rouge verrou manuel /
+                    // gris tap-focus coupé — et voyant = RÉSULTAT du dernier trigger (pulsation,
+                    // ✓ vert, orange échec). Avant, « auto » et « net » étaient tous les deux verts.
+                    val manualLock = manualFocusAt.longValue > 0L
+                    val afMode = AfPolicy.mode(manualLock, afState)
+                    val afPulse by rememberInfiniteTransition(label = "af").animateFloat(
+                        initialValue = 0.35f, targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse), label = "afPulse")
+                    val afModeColor = when {
+                        manualLock -> Color(0xFFFF5252)
+                        !tapFocusOn -> Color(0x55FFFFFF)
+                        else -> Color(0xFF00E676)
+                    }
+                    val afTint = when (afMode) {
+                        AfMode.SEARCHING -> Color(0xFFFFC107).copy(alpha = afPulse)
+                        AfMode.FAILED -> Color(0xFFFFA726)
+                        AfMode.JUST_OK -> Color(0xFF00E676)
+                        AfMode.LOCKED_MANUAL -> Color(0xFFFF5252)
+                        AfMode.AUTO -> afModeColor
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .combinedClickable(
+                                onClick = {
+                                    // Simple appui : réarmement AF continu (annule verrou + trigger HAL).
+                                    manualFocusAt.longValue = 0L
+                                    try { camera?.cameraControl?.cancelFocusAndMetering() } catch (_: Exception) {}
+                                    afState = 0
+                                    lastAfAt.longValue = 0L
+                                    AppToast.post("AF automatique réactivé")
+                                    android.util.Log.d("ScantoutCam", "AF bouton : AF réarmé")
+                                },
+                                onLongClick = { camSheet = CamSheet.FOCUS },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Default.CenterFocusStrong,
                                 modifier = Modifier.size(18.dp),
                                 contentDescription = when (afMode) {
-                                    AfMode.LOCKED_MANUAL -> "Focus manuel verrouillé — appui : AF auto"
+                                    AfMode.LOCKED_MANUAL -> "Focus manuel verrouillé — appui : AF auto, appui long : réglages"
                                     AfMode.SEARCHING -> "AF : recherche…"
                                     AfMode.JUST_OK -> "AF : net (retour AF auto)"
                                     AfMode.FAILED -> "AF : échec (nouvel essai au prochain tap)"
-                                    AfMode.AUTO -> "AF auto continu — appui : réarmer"
+                                    AfMode.AUTO -> if (tapFocusOn) "AF auto continu — appui : réarmer, appui long : réglages"
+                                                   else "Tap-focus coupé — appui long : réglages"
                                 },
-                                tint = afTint)
-                                Text("AF", fontSize = 9.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = afTint, lineHeight = 9.sp)
-                                }
-                            }
-                            afIcon()
+                                tint = afTint,
+                            )
+                            Text("AF", fontSize = 9.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                color = afTint, lineHeight = 9.sp)
+                        }
+                        if (manualLock) {
+                            Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 2.dp)) {
+                                LockGlyph(color = Color(0xFFFF5252), modifier = Modifier.size(11.dp))
                             }
                         }
                     }
             }
         }
+        }
+
+        // ── Feuilles de réglages caméra (P1/P2, déc. 2026) ────────────────────────────────
+        // Mêmes composables pour l'appui long sur une icône ET pour ⋮ → Réglages caméra.
+        // Aucune logique métier dans les feuilles : elles reçoivent l'état + des lambdas.
+        camSheet?.let { sheet ->
+            val sheetFrame = docFrameState.value
+            val sheetLocked = sheetFrame?.lockState == DocLockState.LOCKED && sheetFrame?.approx == false
+            val detStateLabel = when {
+                docMode == Settings.DOC_DETECT_OFF -> "Détection OFF — aucun calcul, aucun cadre"
+                overlayFrozen -> "Cadre gelé (${docModeName(docMode)}) — l'overlay ne suit plus la mesure"
+                sheetFrame == null -> "Recherche (${docModeName(docMode)}) — balayage en cours"
+                sheetFrame.approx -> "Forme approximée (${docModeName(docMode)}) — cible non fiable"
+                sheetLocked -> "Document verrouillé (${docModeName(docMode)}) — cadre stable"
+                else -> "Document (${docModeName(docMode)})"
+            }
+            val detStateColor = when {
+                docMode == Settings.DOC_DETECT_OFF -> Color(0xFF9EA7B8)
+                overlayFrozen || sheetFrame == null -> Color(0xFFFFC400)
+                sheetFrame.approx -> Color(0xFFFF9800)
+                else -> Color(0xFF00E5FF)
+            }
+            val afLockedNow = manualFocusAt.longValue > 0L
+            val afStateLabel = when {
+                afLockedNow -> "Focus manuel verrouillé — la distance reste figée"
+                !tapFocusOn -> "AF continu, tap sur l'écran désactivé"
+                afState == 1 -> "AF : recherche…"
+                afState == 3 -> "AF : échec du dernier trigger (retente au prochain tap)"
+                else -> "AF auto continu — aucun verrou"
+            }
+            val afStateColor = when {
+                afLockedNow -> Color(0xFFFF5252)
+                !tapFocusOn -> Color(0xFF9EA7B8)
+                afState == 1 -> Color(0xFFFFC107)
+                afState == 3 -> Color(0xFFFFA726)
+                else -> Color(0xFF00E676)
+            }
+            when (sheet) {
+                CamSheet.CADRAGE -> CadrageSheet(
+                    gridOn = gridOn,
+                    niveauOn = niveauOn,
+                    levelBadgeOn = levelBadgeOn,
+                    stabAutoOn = stabAutoOn,
+                    onGrid = { gridOn = it; Settings.setGridEnabled(context, it) },
+                    onNiveau = { niveauOn = it; Settings.setNiveauEnabled(context, it) },
+                    onLevelBadge = {
+                        levelBadgeOn = it
+                        if (!it) droitOn = false
+                        Settings.setLevelBadgeEnabled(context, it)
+                    },
+                    onStabAuto = { stabAutoOn = it; Settings.setStabAuto(context, it) },
+                    onDismiss = { camSheet = null },
+                )
+
+                CamSheet.DETECTION -> DetectionSheet(
+                    stateLabel = detStateLabel,
+                    stateColor = detStateColor,
+                    engine = if (docMode == Settings.DOC_DETECT_MLKIT) Settings.DOC_DETECT_MLKIT
+                             else Settings.DOC_DETECT_OPENCV,
+                    rigid = overlayRigid,
+                    autoCrop = autoCrop,
+                    calib = calibCapture,
+                    onEngine = { m ->
+                        detectLastEngine = m
+                        docMode = m
+                        Settings.setDocDetectMode(context, m)
+                        AppToast.post("Moteur : ${if (m == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"}")
+                    },
+                    onRigid = { overlayRigid = it; Settings.setOverlayRigidPrior(context, it) },
+                    onAutoCrop = { autoCrop = it; Settings.setAutoCrop(context, it) },
+                    onCalib = { calibCapture = it; Settings.setGyroCalibCapture(context, it) },
+                    onDismiss = { camSheet = null },
+                )
+
+                CamSheet.FOCUS -> FocusSheet(
+                    stateLabel = afStateLabel,
+                    stateColor = afStateColor,
+                    tapFocusOn = tapFocusOn,
+                    manualLocked = afLockedNow,
+                    onTapFocus = {
+                        tapFocusOn = it
+                        Settings.setTapFocus(context, it)
+                        AppToast.post(if (it) "Tap-focus activé" else "Tap-focus coupé — AF continu seul")
+                    },
+                    onLockHere = {
+                        val cx = rootSize.width / 2f
+                        val cy = rootSize.height / 2f
+                        if (cx > 0f && cy > 0f) {
+                            focusAtPoint(androidx.compose.ui.geometry.Offset(cx, cy), manual = true)
+                            AppToast.post("Focus verrouillé au centre")
+                        }
+                        camSheet = null
+                    },
+                    onRelease = {
+                        manualFocusAt.longValue = 0L
+                        try { camera?.cameraControl?.cancelFocusAndMetering() } catch (_: Exception) {}
+                        afState = 0
+                        lastAfAt.longValue = 0L
+                        AppToast.post("AF automatique réactivé")
+                        camSheet = null
+                    },
+                    onDismiss = { camSheet = null },
+                )
+
+                CamSheet.REGLAGES -> CameraSettingsSheet(
+                    onDismiss = { camSheet = null },
+                    onOpen = { camSheet = it },
+                ) {
+                    // Section Capture : ex-items du menu ⋮ (QR, compression, vibrations, éco).
+                    CamOptionRow(
+                        Icons.Default.QrCodeScanner,
+                        "QR / codes-barres",
+                        if (barcodesOn) "lecture active" else "OFF — forcé par SN ↔ code-barres",
+                        if (barcodesOn) CAM_ACCENT else null,
+                    ) { CamSwitch(barcodesOn) { barcodesOn = it; Settings.setBarcodesEnabled(context, it) } }
+                    CamOptionRow(
+                        Icons.Default.PhotoSizeSelectSmall,
+                        "Compression q$optQuality",
+                        "${optStats.optCount}/${optStats.total} dérivés · " +
+                            "${optStats.origBytes / 1_000_000} Mo → ${optStats.optBytes / 1_000_000} Mo (-${optStats.gainPct} %)",
+                        if (autoCompress) CAM_ACCENT else null,
+                    ) {
+                        CamSwitch(autoCompress) {
+                            autoCompress = it
+                            Settings.setAutoCompress(context, it)
+                            if (it) launchBackfill()
+                        }
+                    }
+                    if (autoCompress) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 55.dp, end = 22.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("q$optQuality", modifier = Modifier.widthIn(min = 34.dp),
+                                style = MaterialTheme.typography.labelLarge)
+                            Slider(
+                                value = optQuality.toFloat().coerceIn(60f, 85f),
+                                onValueChange = { optQuality = (it / 5f).roundToInt() * 5 },
+                                onValueChangeFinished = {
+                                    if (optQuality != Settings.optQuality(context)) pendingOptQuality = optQuality
+                                },
+                                valueRange = 60f..85f,
+                                steps = 4,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    CamOptionRow(
+                        Icons.Default.Vibration,
+                        "Vibrations",
+                        "retour haptique des captures et des alignements",
+                        if (hapticsOn) CAM_ACCENT else null,
+                    ) { CamSwitch(hapticsOn) { hapticsOn = it; Settings.setHapticsEnabled(context, it) } }
+                    CamOptionRow(
+                        Icons.Default.Bedtime,
+                        "Économie caméra",
+                        if (ecoOn) "veille après ${EcoIdle.label(ecoTimeout)} sans mouvement ni toucher"
+                        else "coupe la caméra après inactivité (batterie)",
+                        if (ecoOn) CAM_ACCENT else null,
+                    ) {
+                        CamSwitch(ecoOn) {
+                            ecoOn = it
+                            Settings.setEcoCameraEnabled(context, it)
+                            if (!it && camSleeping) wakeCamera() else noteActivity()
+                        }
+                    }
+                    if (ecoOn) {
+                        CamOptionRow(
+                            Icons.Default.Timer,
+                            "Veille caméra après",
+                            EcoIdle.label(ecoTimeout),
+                            null,
+                            onClick = {
+                                ecoTimeout = EcoIdle.nextPreset(ecoTimeout)
+                                Settings.setEcoCameraTimeout(context, ecoTimeout)
+                                noteActivity()
+                                AppToast.post("Veille caméra : ${EcoIdle.label(ecoTimeout)}")
+                            },
+                        )
+                    }
+                }
+            }
         }
 
         // Vignette dernière capture
@@ -2191,126 +2417,24 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             .heightIn(max = 560.dp)
                             .verticalScroll(androidx.compose.foundation.rememberScrollState())
                     ) {
+                    // P1/P2 (déc. 2026) — un seul point d'entrée caméra : tout le reste du menu
+                    // historique (QR, compression, vibrations, éco, recadrage, prior rigide, calib gyro)
+                    // est passé dans les feuilles ci-dessous, accessibles aussi par appui long sur
+                    // l'icône correspondante. Un réglage = une implémentation, deux chemins.
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
-                        text = { Text(if (barcodesOn) "QR / codes-barres : ON" else "QR / codes-barres : OFF (forcé par SN↔code-barres)") },
-                        onClick = {
-                            barcodesOn = !barcodesOn
-                            Settings.setBarcodesEnabled(context, barcodesOn)
-                        }
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.PhotoSizeSelectSmall, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
                         text = {
                             Column {
-                                Text(if (autoCompress) "Compression q$optQuality : ON" else "Compression : OFF")
+                                Text("Réglages caméra…")
                                 Text(
-                                    "${optStats.optCount}/${optStats.total} dérivés · ${optStats.origBytes / 1_000_000} Mo → ${optStats.optBytes / 1_000_000} Mo (-${optStats.gainPct} %)",
+                                    "cadrage · détection · mise au point · capture",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         },
-                        onClick = {
-                            autoCompress = !autoCompress
-                            Settings.setAutoCompress(context, autoCompress)
-                            if (autoCompress) launchBackfill()
-                        }
+                        onClick = { menuOpen = false; camSheet = CamSheet.REGLAGES }
                     )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.PhotoSizeSelectSmall, contentDescription = null) },
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "q$optQuality",
-                                    modifier = Modifier.widthIn(min = 34.dp),
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                                Slider(
-                                    value = optQuality.toFloat().coerceIn(60f, 85f),
-                                    onValueChange = { optQuality = (it / 5f).roundToInt() * 5 },
-                                    onValueChangeFinished = {
-                                        if (optQuality != Settings.optQuality(context)) pendingOptQuality = optQuality
-                                    },
-                                    valueRange = 60f..85f,
-                                    steps = 4,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        },
-                        onClick = {}
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Vibration, contentDescription = null) },
-                        text = { Text(if (hapticsOn) "Vibrations : ON" else "Vibrations : OFF") },
-                        onClick = {
-                            hapticsOn = !hapticsOn
-                            Settings.setHapticsEnabled(context, hapticsOn)
-                        }
-                    )
-                    // Économie caméra : opt-in + seuil de veille (préréglages 30 s / 1 / 2 / 5 min).
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Bedtime, contentDescription = null) },
-                        text = {
-                            Column {
-                                Text(if (ecoOn) "Économie caméra : ON" else "Économie caméra : OFF")
-                                Text(
-                                    if (ecoOn) "Veille après ${EcoIdle.label(ecoTimeout)} sans mouvement ni toucher"
-                                    else "Coupe la caméra après inactivité (batterie)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        },
-                        onClick = {
-                            ecoOn = !ecoOn
-                            Settings.setEcoCameraEnabled(context, ecoOn)
-                            if (!ecoOn && camSleeping) wakeCamera() else noteActivity()
-                        }
-                    )
-                    if (ecoOn) {
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Default.Timer, contentDescription = null) },
-                            text = { Text("Veille caméra après : ${EcoIdle.label(ecoTimeout)}") },
-                            onClick = {
-                                ecoTimeout = EcoIdle.nextPreset(ecoTimeout)
-                                Settings.setEcoCameraTimeout(context, ecoTimeout)
-                                noteActivity()
-                                AppToast.post("Veille caméra : ${EcoIdle.label(ecoTimeout)}")
-                            }
-                        )
-                    }
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Crop, contentDescription = null) },
-                        text = { Text(if (autoCrop) "Recadrage auto (quad) : ON" else "Recadrage auto (quad) : OFF") },
-                        onClick = {
-                            autoCrop = !autoCrop
-                            Settings.setAutoCrop(context, autoCrop)
-                        }
-                    )
-                    if (docMode == Settings.DOC_DETECT_OPENCV) {
-                        // P3 — flag de terrain (retiré après validation S22/S25) : prior de forme
-                        // rigide de l'overlay, OFF par défaut.
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Default.OpenWith, contentDescription = null) },
-                            text = { Text(if (overlayRigid) "Prior rigide : ON" else "Prior rigide : OFF") },
-                            onClick = {
-                                overlayRigid = !overlayRigid
-                                Settings.setOverlayRigidPrior(context, overlayRigid)
-                            }
-                        )
-                        // P4.2 — outillage de terrain : capture « shake » pour la calibration gyro
-                        // (gyro + quads haute confiance → CSV dans filesDir). Aucune constante n'est
-                        // déduite dans l'app : le fit se fait hors app. OFF par défaut.
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Default.Science, contentDescription = null) },
-                            text = { Text(if (calibCapture) "Capture calib gyro : ON" else "Capture calib gyro : OFF") },
-                            onClick = {
-                                calibCapture = !calibCapture
-                                Settings.setGyroCalibCapture(context, calibCapture)
-                            }
-                        )
-                    }
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Brightness6, contentDescription = null) },
                         text = { Text(if (Settings.darkTheme(context)) "Thème : sombre" else "Thème : clair") },
