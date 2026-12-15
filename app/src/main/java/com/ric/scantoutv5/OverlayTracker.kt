@@ -433,6 +433,8 @@ class OverlayTracker {
     @Volatile var gyroFeedForward = true
     /** Base de projection (cible gyro, sans l'avance de P6) et tampon de projection. */
     private val ffBase = FloatArray(8)
+    // Scratch réutilisé par rotatedTarget (évite 8 floats alloués à chaque frame).
+    private val rotBase = FloatArray(8)
     private val ffProj = FloatArray(8)
     private val ffRate = FloatArray(3)
 
@@ -519,6 +521,7 @@ class OverlayTracker {
     // Garde d'outlier (§1.2) : ne s'active QUE si la gyro projette (sinon le comportement
     // historique est conservé à l'identique — aucun seuil existant n'est retouché).
     private val errHist = FloatArray(10)
+    private val errWork = FloatArray(10)
     private var errN = 0
     private var errIdx = 0
     private var rejectStreak = 0
@@ -597,10 +600,12 @@ class OverlayTracker {
      *
      * Bornes : amplitude plafonnée à [T_MAX_S] (au-delà, la rotation n'est plus appliquée du tout)
      * et fondu de sortie sur les [ROT_FADE_S] dernières ms pour éviter une marche d'escalier quand
-     * la gyro cesse d'être crédible. Renvoie une **copie** (l'appelant la modifie).
+     * la gyro cesse d'être crédible. Renvoie un scratch interne (réutilisé à l'appel suivant) :
+     * l'appelant ne doit ni le conserver ni le stocker.
      */
     private fun rotatedTarget(nowNs: Long): FloatArray {
-        val base = FloatArray(8) { target[it] }
+        val base = rotBase
+        target.copyInto(base)
         val src = rotationSource ?: return base
         val proj = projector ?: return base
         if (!hasTarget || lastDetectNs == 0L) return base
@@ -634,9 +639,9 @@ class OverlayTracker {
      */
     private fun plausible(err: Float): Boolean {
         if (errN < 5) { pushErr(err); return true }
-        val s = FloatArray(errN) { errHist[it] }
-        s.sort()
-        val med = s[errN / 2]
+        errHist.copyInto(errWork, 0, 0, errN)
+        java.util.Arrays.sort(errWork, 0, errN)
+        val med = errWork[errN / 2]
         if (err <= 2.5f * med + 2f) { pushErr(err); return true }
         return false
     }
