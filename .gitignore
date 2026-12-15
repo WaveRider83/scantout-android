@@ -22,3 +22,6 @@ __pycache__/
 
 # Données de test locales (tickets réels) — jamais commitées
 qa/
+
+# Captures d'écran de test : peuvent contenir des données réelles (SN, clients)
+docs/tests/captures/
