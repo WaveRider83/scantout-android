@@ -192,7 +192,10 @@ class DocAnalyzer(
     private var seenStreak = 0
     private var framedAt = 0L
     private var lockedAt = 0L
-    private var lockFailures = 0
+    /** Quads FERMÉS stabilisés récents (critère de stabilité du verrou progressif). */
+    private val lockHist = ArrayList<List<Pt>>()
+    /** Dernière frame où une cible était valide (perte du verrou mesurée en DURÉE, pas en frames). */
+    private var lastValidStepAt = 0L
     /** Horodatage de la 1re frame valide de la série courante (mesure d'acquisition du verrou). */
     private var seenSinceAt = 0L
     /** Nombre de paliers de recherche consommés par la dernière acquisition initiale (mesure R5). */
@@ -285,6 +288,8 @@ class DocAnalyzer(
     private val manualPts = ArrayList<Pt>(4)                     // repère capteur (brut)
     private var manualPrev: Mat? = null
     private var manualLost = IntArray(4)
+    /** Horodatage de la perte de chaque coin (0 = vu) : abandon après [MANUAL_LOST_MS]. */
+    private var manualLostAt = LongArray(4)
     private var manualLockedAt = 0L
 
     // --- Trait ancré (double tap sur un long bord, HoughLinesP) : UN SEUL trait, suivi LK ---
@@ -615,7 +620,7 @@ class DocAnalyzer(
                             if (lineAnchors.size >= MAX_LINE_ANCHORS) {
                                 AppToast.post("$MAX_LINE_ANCHORS traits max — double tap sur un trait pour le détacher")
                             } else {
-                                manualPts.clear(); manualLost = IntArray(4); manualLockedAt = 0L
+                                manualPts.clear(); manualLost = IntArray(4); manualLostAt = LongArray(4); manualLockedAt = 0L
                                 manualPrev?.release(); manualPrev = null
                                 val a = lineFirst[0]; val b = lineFirst[1]
                                 val anchor = LineAnchor(
@@ -672,7 +677,7 @@ class DocAnalyzer(
                     hit = rectifyQuad(hit)
                     manualPts.clear()
                     for (q in hit) manualPts.add(Pt(q.x, q.y))
-                    manualLost = IntArray(4); manualLockedAt = 0L
+                    manualLost = IntArray(4); manualLostAt = LongArray(4); manualLockedAt = 0L
                     manualPrev?.release(); manualPrev = null
                     // Ancre quad exclusive avec les traits : on efface les traits.
                     clearLineAnchors()
@@ -772,6 +777,14 @@ class DocAnalyzer(
                 DocGeometry.snapQuadToLine(closedRaw, axisT0, axisT1, LINE_SNAP_MAX_ANGLE_DEG, LINE_SNAP_MAX_SHIFT_RATIO * diag)
             } else null
             val closedQuad = snapped ?: closedRaw
+            // Accroche progressive : seuls les quads FERMÉS alimentent l'historique de stabilité.
+            if (closedQuad != null) {
+                lockHist.add(closedQuad)
+                while (lockHist.size > LOCK_STABLE_PAIRS + 1) lockHist.removeAt(0)
+            }
+            val closedStable = closedQuad != null &&
+                LockStability.isStable(lockHist, diag, LOCK_STABLE_PAIRS, LOCK_STABLE_MAX_RATIO)
+            val closedAreaRatio = if (closedQuad != null) LockStability.areaRatio(closedQuad, srcW, srcH) else 0f
             if (tracked != null) { lastQuad = tracked; lastQuadAt = now }
             if (snapped != null) { lastQuad = snapped; lastQuadAt = now }
             // Quad approximé : uniquement quand aucun quad fermé n'est trouvé ET qu'aucune cible
@@ -801,7 +814,13 @@ class DocAnalyzer(
             val approxLockable = closedQuad == null && approx != null && approxStable
             val useApprox = (closedQuad == null && lockState != DocLockState.LOCKED && approx != null) || trackApprox
             val quad = closedQuad ?: if (useApprox) approx else null
-            stepLock(closedQuad != null || trackApprox || approxLockable, now)
+            val stableForLock = if (closedQuad != null) closedStable else approxLockable
+            stepLock(
+                closedQuad != null || trackApprox || approxLockable,
+                stableForLock,
+                if (closedQuad != null) closedAreaRatio else 1f,
+                now
+            )
             frameCount++
 
             // Signal d'accroche magnétique : uniquement des TRANSITIONS (tick doux à l'entrée dans
@@ -1604,42 +1623,45 @@ class DocAnalyzer(
 
     /**
      * Machine d'état du verrou, avancée d'un cran par frame :
-     * RECHERCHE → CADÉ (quad vu ≥ [LOCK_FRAMES] frames consécutives) → VERROUILLÉ (CADÉ tenu
-     * ≥ [LOCK_MS]) ; [LOCK_LOST_FRAMES] frames sans cible font repasser en RECHERCHE.
+     * RECHERCHE → CADÉ ([LOCK_FRAMES] frames valides consécutives **et** quad stable sur les
+     * [LOCK_STABLE_PAIRS] dernières mesures) → VERROUILLÉ (CADÉ tenu ≥ [LOCK_MS] **et** surface
+     * ≥ [LOCK_MIN_AREA_RATIO] de la trame). Un quad instable remet le chrono du CADÉ à zéro.
+     * [LOCK_LOST_MS] sans aucune cible font repasser en RECHERCHE.
      */
-    private fun stepLock(valid: Boolean, now: Long) {
+    private fun stepLock(valid: Boolean, stable: Boolean, areaRatio: Float, now: Long) {
         if (valid) {
             // Début d'une acquisition : 1re frame valide depuis RECHERCHE (les trous de détection
             // en cours de séquence ne remettent pas le chrono à zéro).
             if (lockState == DocLockState.SEARCH && seenStreak == 0) seenSinceAt = now
             seenStreak++
-            lockFailures = 0
+            lastValidStepAt = now
             when (lockState) {
-                DocLockState.SEARCH -> if (seenStreak >= LOCK_FRAMES) {
+                DocLockState.SEARCH -> if (seenStreak >= LOCK_FRAMES && stable) {
                     lockState = DocLockState.FRAMED
                     framedAt = now
                 }
-                DocLockState.FRAMED -> if (now - framedAt >= LOCK_MS) {
-                    lockState = DocLockState.LOCKED
-                    lockedAt = now
-                    // Mesure R4/R5 : délai réel d'acquisition, du 1er quad vu au verrou.
-                    Log.d(
-                        TAG,
-                        String.format(
-                            Locale.US,
-                            "lock acquisition=%d ms (frame=%d, framed=%d) paliers=%d",
-                            now - seenSinceAt, seenStreak, now - framedAt, acquireSteps
+                DocLockState.FRAMED -> {
+                    if (!stable || areaRatio < LOCK_MIN_AREA_RATIO) {
+                        framedAt = now
+                    } else if (now - framedAt >= LOCK_MS) {
+                        lockState = DocLockState.LOCKED
+                        lockedAt = now
+                        // Mesure R4/R5 : délai réel d'acquisition, du 1er quad vu au verrou.
+                        Log.d(
+                            TAG,
+                            String.format(
+                                Locale.US,
+                                "lock acquisition=%d ms (frame=%d, framed=%d) paliers=%d",
+                                now - seenSinceAt, seenStreak, now - framedAt, acquireSteps
+                            )
                         )
-                    )
+                    }
                 }
                 DocLockState.LOCKED -> Unit
             }
         } else {
             seenStreak = 0
-            if (lockState != DocLockState.SEARCH) {
-                lockFailures++
-                if (lockFailures >= LOCK_LOST_FRAMES) resetLock()
-            }
+            if (lockState != DocLockState.SEARCH && now - lastValidStepAt > LOCK_LOST_MS) resetLock()
         }
     }
 
@@ -1651,7 +1673,7 @@ class DocAnalyzer(
         resetLock()
         if (manualPts.isNotEmpty()) {
             manualPts.clear()
-            manualLost = IntArray(4)
+            manualLost = IntArray(4); manualLostAt = LongArray(4)
             manualLockedAt = 0L
             manualPrev?.release()
             manualPrev = null
@@ -1667,12 +1689,13 @@ class DocAnalyzer(
     private fun resetLock() {
         lockState = DocLockState.SEARCH
         seenStreak = 0
-        lockFailures = 0
         framedAt = 0L
         lockedAt = 0L
         seenSinceAt = 0L
+        lastValidStepAt = 0L
         lastQuad = null
         lastQuadAt = 0L
+        lockHist.clear()
         centerStep = 0
     }
 
@@ -1689,8 +1712,10 @@ class DocAnalyzer(
         lastValidAt = now
         lockState = DocLockState.LOCKED
         seenStreak = LOCK_FRAMES
-        lockFailures = 0
+        lastValidStepAt = now
         lockedAt = now
+        lockHist.clear()
+        lockHist.add(hit.first.pts)
     }
 
     /**
@@ -2083,7 +2108,7 @@ class DocAnalyzer(
     private fun handleManual(now: Long, rot: Int, srcW: Int, srcH: Int, src: Mat): Boolean {
         if (pendingManualClear) {
             pendingManualClear = false
-            manualPts.clear(); manualLost = IntArray(4); manualLockedAt = 0L
+            manualPts.clear(); manualLost = IntArray(4); manualLostAt = LongArray(4); manualLockedAt = 0L
             manualPrev?.release(); manualPrev = null
             lastEmitted = null
             post(null)
@@ -2105,7 +2130,7 @@ class DocAnalyzer(
             if (ok) {
                 manualPts.clear()
                 manualPts.addAll(raw)
-                manualLost = IntArray(4); manualLockedAt = SystemClock.elapsedRealtime()
+                manualLost = IntArray(4); manualLostAt = LongArray(4); manualLockedAt = SystemClock.elapsedRealtime()
                 manualPrev?.release(); manualPrev = null
                 clearLineAnchors()
                 lastEmitted = null
@@ -2116,8 +2141,8 @@ class DocAnalyzer(
         if (manualPts.isEmpty()) return false
 
         // Abandon automatique : un coin perdu trop longtemps → on lâche tout et on repasse en auto.
-        if (manualPts.size == 4 && manualLost.max() > 45) {
-            manualPts.clear(); manualLost = IntArray(4); manualLockedAt = 0L
+        if (manualPts.size == 4 && manualLostAt.any { it != 0L && now - it > MANUAL_LOST_MS }) {
+            manualPts.clear(); manualLost = IntArray(4); manualLostAt = LongArray(4); manualLockedAt = 0L
             manualPrev?.release(); manualPrev = null
             lastEmitted = null
             AppToast.post("Contour perdu — retour à la détection auto")
@@ -2145,7 +2170,7 @@ class DocAnalyzer(
                             manualPts[i].y + (best[i].y - manualPts[i].y) * MANUAL_REANCHOR_BLEND
                         )
                     }
-                    manualLost = IntArray(4)
+                    manualLost = IntArray(4); manualLostAt = LongArray(4)
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Re-ancrage manuel : ${t.message}")
@@ -2171,7 +2196,9 @@ class DocAnalyzer(
                         if (track.ok.size > i && track.ok[i]) {
                             manualPts[i] = Pt(track.pts[i].x.toFloat(), track.pts[i].y.toFloat())
                             manualLost[i] = 0
+                            manualLostAt[i] = 0L
                         } else {
+                            if (manualLost[i] == 0) manualLostAt[i] = now
                             manualLost[i]++
                         }
                     }
@@ -2368,15 +2395,18 @@ class DocAnalyzer(
          * rectangularité et le support de contour, pas par la taille).
          */
         private const val MIN_AREA_RATIO = 0.008
-        // Verrou de cible : CADÉ dès la 1re frame, VERROUILLÉ après 80 ms de CADÉ, HOLD 1500 ms
-        // verrouillé, rayon d'acceptation 0.35 × diagonale, perte après 3 frames sans cible.
-        // R4 : 2 frames + 150 ms coûtaient ~200-280 ms mesurés (cf. logs `lock acquisition=`) ;
-        // un faux verrou est rattrapé par LOCK_LOST_FRAMES et le HOLD court en RECHERCHE.
-        private const val LOCK_FRAMES = 1
-        private const val LOCK_MS = 80L
+        // Accroche progressive (lot P0.1) : CADÉ après LOCK_FRAMES frames valides ET quad stable,
+        // VERROUILLÉ après LOCK_MS de CADÉ tenu avec surface ≥ LOCK_MIN_AREA_RATIO. Un faux verrou
+        // est rattrapé par LOCK_LOST_MS ; HOLD court en RECHERCHE.
+        private const val LOCK_FRAMES = 6
+        private const val LOCK_MS = 300L
+        private const val LOCK_STABLE_PAIRS = 3
+        private const val LOCK_STABLE_MAX_RATIO = 0.012f
+        private const val LOCK_MIN_AREA_RATIO = 0.15f
+        private const val LOCK_LOST_MS = 1_500L
+        private const val MANUAL_LOST_MS = 3_000L
         private const val LOCK_HOLD_MS = 1500L
         private const val LOCK_RADIUS_RATIO = 0.5f
-        private const val LOCK_LOST_FRAMES = 30
         private const val CANNY_LOW = 40.0
         private const val CANNY_HIGH = 130.0
         // Bas contraste : CLAHE (2.0, 8x8), bilateral 7/50/50 et seuillage adaptatif à grande fenêtre.
