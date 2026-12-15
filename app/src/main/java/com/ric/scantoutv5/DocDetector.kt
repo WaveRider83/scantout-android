@@ -961,6 +961,22 @@ class DocAnalyzer(
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
         if (rowStride < w * pixelStride) return null
+        // Chemin natif : plan Y contigu (pixelStride 1, rowStride == width) → vue directe sur le
+        // buffer + une seule copie native (copyTo), au lieu de la boucle Kotlin ligne par ligne.
+        if (pixelStride == 1 && rowStride == w && buffer.remaining() >= w * h) {
+            val view = Mat(h, w, CvType.CV_8UC1, buffer)
+            view.copyTo(dst)
+            view.release()  // ne libère PAS le ByteBuffer sous-jacent (mémoire externe)
+            val hd = if (wantHalf && w / 2 > 0 && h / 2 > 0) {
+                var sh = grayHalf
+                if (sh == null || sh.cols() != w / 2 || sh.rows() != h / 2) {
+                    sh?.release(); sh = Mat(h / 2, w / 2, CvType.CV_8UC1); grayHalf = sh
+                }
+                sh
+            } else null
+            if (hd != null) Imgproc.resize(dst, hd, Size((w / 2).toDouble(), (h / 2).toDouble()), 0.0, 0.0, Imgproc.INTER_NEAREST)
+            return dst
+        }
         val rowBytes = rowBuf?.takeIf { it.size >= rowStride } ?: ByteArray(rowStride).also { rowBuf = it }
         val hw = w / 2
         val hh = h / 2
@@ -1190,7 +1206,7 @@ class DocAnalyzer(
         if (bestDist < 4f) {
             lastQuadAt = now
             // Géométrie inchangée ⇒ la confiance est celle de la mesure précédente.
-            return QuadCand(prev, bestCand?.score ?: 0.0, lastConf ?: bestCand?.conf?.copyOf())
+            return QuadCand(prev, bestCand?.score ?: 0.0, lastConf ?: bestCand?.conf)
         }
         val smoothed = prev.zip(best) { a, b ->
             Pt(a.x * 0.5f + b.x * 0.5f, a.y * 0.5f + b.y * 0.5f)
@@ -1199,14 +1215,14 @@ class DocAnalyzer(
         // observations, la confiance doit en faire autant).
         val conf = blendConf(lastConf, bestCand?.conf)
         lastQuad = smoothed; lastQuadAt = now
-        lastConf = conf?.copyOf()
+        lastConf = conf
         return QuadCand(smoothed, bestCand?.score ?: 0.0, conf)
     }
 
     /** Moyenne de deux confiances par coin ; null si les deux sont inconnues. */
     private fun blendConf(a: FloatArray?, b: FloatArray?): FloatArray? {
-        if (a == null) return b?.copyOf()
-        if (b == null) return a.copyOf()
+        if (a == null) return b
+        if (b == null) return a
         return FloatArray(4) { i -> 0.5f * (a[i] + b[i]) }
     }
 
