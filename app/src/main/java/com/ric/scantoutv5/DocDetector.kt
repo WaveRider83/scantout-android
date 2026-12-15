@@ -1043,13 +1043,16 @@ class DocAnalyzer(
         val contours = ArrayList<MatOfPoint>()
         Imgproc.findContours(bin, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
         val minArea = src.cols().toDouble() * src.rows() * minAreaRatio
+        val curve = MatOfPoint2f()
+        val approx = MatOfPoint2f()
+        try {
         for (contour in contours) {
             try {
                 val area = Imgproc.contourArea(contour)
                 seenContours++
                 if (area < minArea) { rejArea++; continue }
                 val contourArr = contour.toArray()
-                val curve = MatOfPoint2f(*contourArr)
+                curve.fromArray(*contourArr)
                 try {
                     val rotRect = Imgproc.minAreaRect(curve)
                     val rectArea = rotRect.size.width * rotRect.size.height
@@ -1060,7 +1063,6 @@ class DocAnalyzer(
                 val diag = kotlin.math.hypot(src.cols().toDouble(), src.rows().toDouble()).toFloat()
                 val maxSupportDist = SUPPORT_DIST_RATIO * diag
                 for (eps in doubleArrayOf(0.02, 0.035, 0.05)) {
-                        val approx = MatOfPoint2f()
                         try {
                             Imgproc.approxPolyDP(curve, approx, eps * perimeter, true)
                             if (approx.total() != 4L) continue
@@ -1073,7 +1075,7 @@ class DocAnalyzer(
                             kept = QuadCand(pts, area * rectangularity, DocGeometry.cornerSupport(contourPts, pts, maxSupportDist))
                             break
                         } finally {
-                            approx.release()
+                            /* approx réutilisée, relâchée en fin de fonction */
                         }
                     }
                     // Tolérance large (écrans, tableaux, objets à coins arrondis) : un contour à
@@ -1082,7 +1084,6 @@ class DocAnalyzer(
                     // Score légèrement pénalisé : un quad strict de taille voisine gagne toujours.
                     if (kept == null) {
                         for (eps in doubleArrayOf(0.02, 0.03, 0.045, 0.06)) {
-                            val approx = MatOfPoint2f()
                             try {
                                 Imgproc.approxPolyDP(curve, approx, eps * perimeter, true)
                                 val n = approx.total()
@@ -1109,7 +1110,7 @@ class DocAnalyzer(
                                 kept = QuadCand(quadPts, area * rectangularity * TOLERANT_SCORE_PENALTY, DocGeometry.cornerSupport(contourPts, quadPts, maxSupportDist))
                                 break
                             } finally {
-                                approx.release()
+                                /* approx réutilisée */
                             }
                         }
                     }
@@ -1119,11 +1120,15 @@ class DocAnalyzer(
                         rejShape++
                     }
                 } finally {
-                    curve.release()
+                    /* curve réutilisée */
                 }
             } finally {
                 contour.release()
             }
+        }
+        } finally {
+            curve.release()
+            approx.release()
         }
         return out
     }
@@ -1405,8 +1410,7 @@ class DocAnalyzer(
             }
             anchor.lost = if (lost) anchor.lost + 1 else 0
         }
-        anchor.prev?.release()
-        anchor.prev = src.clone()
+        anchor.prev = refreshSnapshot(anchor.prev, src)
     }
 
     /**
@@ -1683,6 +1687,26 @@ class DocAnalyzer(
      * page ; à défaut son centroïde le plus proche (≤ [ROI_CENTROID_RADIUS_RATIO] × côté du crop).
      * Retourne les 4 coins en repère CAPTEUR.
      */
+    /** Recopie [src] dans [prev] en réutilisant le Mat (pas de réallocation) ; crée au 1er appel. */
+    private fun refreshSnapshot(prev: Mat?, src: Mat): Mat {
+        val dst = prev ?: return try { src.clone() } catch (t: Throwable) { Log.w(TAG, "snapshot : ${t.message}"); Mat() }
+        return try {
+            src.copyTo(dst); dst
+        } catch (t: Throwable) {
+            Log.w(TAG, "snapshot : ${t.message}")
+            dst.release()
+            try { src.clone() } catch (t2: Throwable) { Mat() }
+        }
+    }
+
+    /** Tampons réutilisés par les détections au tap (ROI / blob) : fini les allocs JNI par tap. */
+    private class TapScratch {
+        val enh = Mat(); val blur = Mat(); val bin = Mat(); val hier = Mat(); val bw = Mat()
+        fun release() { listOf(enh, blur, bin, hier, bw).forEach { it.release() } }
+    }
+    private var tapScratch: TapScratch? = null
+    private fun tapScratch(): TapScratch = tapScratch ?: TapScratch().also { tapScratch = it }
+
     private fun detectQuadNear(src: Mat, p: Pt): List<Pt>? {
         if (src.empty()) return null
         val w = src.cols()
@@ -1692,10 +1716,8 @@ class DocAnalyzer(
         val x0 = (p.x - side / 2f).toInt().coerceIn(0, w - side)
         val y0 = (p.y - side / 2f).toInt().coerceIn(0, h - side)
         val roi = Mat(src, Rect(x0, y0, side, side))
-        val enhR = Mat()
-        val blurR = Mat()
-        val binR = Mat()
-        val hierR = Mat()
+        val sp = tapScratch()
+        val enhR = sp.enh; val blurR = sp.blur; val binR = sp.bin; val hierR = sp.hier
         try {
             val c = clahe
             if (c != null) c.apply(roi, enhR) else roi.copyTo(enhR)
@@ -1709,7 +1731,7 @@ class DocAnalyzer(
             )
             // Voie seuillage adaptatif : même repli que la détection plein cadre (papier sombre/ombre).
             if (local.isEmpty()) {
-                val bwR = Mat()
+                val bwR = sp.bw
                 try {
                     for (type in intArrayOf(Imgproc.THRESH_BINARY, Imgproc.THRESH_BINARY_INV)) {
                         Imgproc.adaptiveThreshold(
@@ -1724,7 +1746,7 @@ class DocAnalyzer(
                         if (local.isNotEmpty()) break
                     }
                 } finally {
-                    bwR.release()
+                    /* bwR réutilisé (pool) */
                 }
             }
             if (local.isEmpty()) return null
@@ -1736,7 +1758,7 @@ class DocAnalyzer(
             ) { it.pts } ?: return null
             return chosen.pts.map { Pt(it.x + x0, it.y + y0) }
         } finally {
-            roi.release(); enhR.release(); blurR.release(); binR.release(); hierR.release()
+            roi.release()  // tampons du pool conservés pour le prochain tap
         }
     }
 
@@ -1787,7 +1809,8 @@ class DocAnalyzer(
         val x0 = (p.x - side / 2f).toInt().coerceIn(0, w - side)
         val y0 = (p.y - side / 2f).toInt().coerceIn(0, h - side)
         val roi = Mat(src, Rect(x0, y0, side, side))
-        val enhR = Mat(); val blurR = Mat(); val bin = Mat(); val hierR = Mat()
+        val sp2 = tapScratch()
+        val enhR = sp2.enh; val blurR = sp2.blur; val bin = sp2.bin; val hierR = sp2.hier
         try {
             val c = clahe
             if (c != null) c.apply(roi, enhR) else roi.copyTo(enhR)
@@ -1837,7 +1860,7 @@ class DocAnalyzer(
             }
             return bestQuad
         } finally {
-            roi.release(); enhR.release(); blurR.release(); bin.release(); hierR.release()
+            roi.release()  // tampons du pool conservés pour le prochain tap
         }
     }
 
@@ -2142,8 +2165,7 @@ class DocAnalyzer(
                 Log.w(TAG, "LK coins manuels : ${t.message}")
             }
         }
-        manualPrev?.release()
-        manualPrev = src.clone()
+        manualPrev = refreshSnapshot(manualPrev, src)
         if (manualLockedAt == 0L) manualLockedAt = now
         val anyLost = manualLost.any { it > 5 }
         val (upright, dims) = DocGeometry.rotateToUpright(ArrayList(manualPts), rot, srcW, srcH)
@@ -2167,8 +2189,7 @@ class DocAnalyzer(
 
     /** Clone la trame grise courante comme référence du suivi LK de la frame suivante. */
     private fun snapshotLk(src: Mat) {
-        lkPrev?.release()
-        lkPrev = try { src.clone() } catch (t: Throwable) { Log.w(TAG, "snapshot LK : ${t.message}"); null }
+        lkPrev = refreshSnapshot(lkPrev, src)
     }
 
     /**
@@ -2295,6 +2316,7 @@ class DocAnalyzer(
         guideColMat?.release(); guideColMat = null
         guideRowMat?.release(); guideRowMat = null
         manualPrev?.release(); manualPrev = null
+        tapScratch?.release(); tapScratch = null
         for (a in lineAnchors) a.prev?.release()
         lineAnchors.clear()
         lkPrev?.release(); lkPrev = null
