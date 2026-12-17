@@ -2,6 +2,7 @@ package com.ric.scantoutv5
 
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.text.Normalizer
 import java.util.Locale
 
 /**
@@ -20,7 +21,20 @@ import java.util.Locale
  * Le rendu Compose (PublishFolderScreen.kt) et l'`Intent` (PublishToCloud.kt) ne font que brancher
  * ces décisions.
  */
-data class PublishItem(val file: File, val name: String, val mime: String) {
+/**
+ * Un fichier du lot. [groupId]/[groupName]/[groupFolder] sont l'appartenance au groupe et le
+ * dossier OneDrive visé pour ce fichier (`null` = fichier hors groupe qui part à plat, ex. base).
+ * Les porter PAR FICHIER (et non par lot) rend le découpage par groupe vérifiable en JVM : aucun
+ * fichier ne peut changer de groupe entre l'aperçu et l'envoi.
+ */
+data class PublishItem(
+    val file: File,
+    val name: String,
+    val mime: String,
+    val groupId: String? = null,
+    val groupName: String? = null,
+    val groupFolder: List<String>? = null,
+) {
     /** Poids réel, relu à chaque appel : un fichier remplacé entre l'aperçu et l'envoi ne ment pas. */
     val size: Long get() = file.length()
 }
@@ -82,10 +96,15 @@ object PublishShare {
      * Un fichier annoncé mais absent (fiche non générée, base jamais créée) est écarté sans
      * inventer d'entrée : l'aperçu « ce qui part » doit être vrai.
      */
-    fun plan(candidates: List<File>): List<PublishItem> =
+    fun plan(
+        candidates: List<File>,
+        groupId: String? = null,
+        groupName: String? = null,
+        groupFolder: List<String>? = null,
+    ): List<PublishItem> =
         candidates
             .filter { it.isFile && it.canRead() }
-            .map { PublishItem(it, it.name, mimeOf(it.name)) }
+            .map { PublishItem(it, it.name, mimeOf(it.name), groupId, groupName, groupFolder) }
 
     /**
      * `ACTION_SEND` quand il n'y a qu'un fichier (extra `EXTRA_STREAM` scalaire), `ACTION_SEND_MULTIPLE`
@@ -162,5 +181,149 @@ object PublishShare {
         return out.toString()
     }
 
+    /**
+     * Longueur maximale d'un segment de nom. Bornée parce que la cible E5 est la MÊME arborescence
+     * que l'Explorateur Windows : 56 + « [gid8] » (11) + le reste du chemin doit rester bien sous
+     * les ~260 caractères qu'un PC sait écrire.
+     */
+    const val SEGMENT_MAX: Int = 56
+
+    /** Profondeur maximale suivie dans l'arbre des groupes (garde-fou anti-cycle, décision Ric). */
+    const val MAX_DEPTH: Int = 64
+
+    /** Racine OneDrive : inconnue de l'app — c'est Ric qui la choisit dans l'app OneDrive. */
+    const val ROOT_PLACEHOLDER: String = "…"
+
+    /** Replié ASCII : accents retirés (NFD + marques combinantes). Casse conservée. */
+    fun asciiFold(raw: String): String =
+        Normalizer.normalize(raw, Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
+
+    /**
+     * Segment utilisable comme nom de dossier ou de fichier sur Windows ET sur Android :
+     * ASCII replié, caractères interdits remplacés par « _ », espaces compactés, borné.
+     * Ne dépend d'aucun état : deux appels sur le même nom donnent le même résultat.
+     */
+    fun segment(raw: String, max: Int = SEGMENT_MAX): String {
+        val cleaned = asciiFold(raw)
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trim('.', ' ')
+        val bounded = cleaned.take(max).trim('.', ' ')
+        return bounded.ifBlank { "_" }
+    }
+
+    /**
+     * Segments de dossier d'un groupe : ses ANCÊTRES puis lui-même, chacun replié ASCII avec la
+     * règle de [segment] (décision Ric : l'arborescence OneDrive reproduit celle de l'app,
+     * `<parent>/<enfant>/<petit-enfant>`). Aucun identifiant ajouté : le dossier porte le nom du
+     * groupe, sinon il ne « reproduit » plus l'arbre de l'app — les collisions de noms repliés sont
+     * donc réelles et refusées ([siblingCollisions]), jamais fusionnées en silence.
+     */
+    fun segments(breadcrumb: List<String>): List<String> =
+        breadcrumb.filter { it.isNotBlank() }.map { segment(it) }
+
+    /**
+     * Nom du fichier fiche déposé dans le dossier du groupe : fil d'Ariane replié, à plat.
+     * Le préfixe de groupe RESTE dans le nom (décision Ric) et le dossier ne le remplace jamais :
+     * il s'y ajoute. Identique quel que soit le périmètre choisi, donc jamais de doublon créé en
+     * passant de « ce groupe » à « tous les groupes ».
+     */
+    fun fileName(breadcrumb: List<String>): String =
+        segment(breadcrumb.filter { it.isNotBlank() }.joinToString(" - ")) + ".pdf"
+
+    /** Chemin visé tel qu'affiché ; `null`/vide = envoi à plat (sauvegarde complète). */
+    fun targetPath(segments: List<String>?): String =
+        if (segments.isNullOrEmpty()) "$ROOT_PLACEHOLDER (à plat)"
+        else "$ROOT_PLACEHOLDER/" + segments.joinToString("/")
+
+    /** Fil d'Ariane d'un groupe, parents d'abord ; liste vide si l'identifiant est inconnu. */
+    fun breadcrumb(groups: List<GroupRef>, id: String?): List<String> {
+        if (id == null) return emptyList()
+        val byId = groups.associateBy { it.id }
+        val out = ArrayDeque<String>()
+        var cur = byId[id]
+        var guard = 0
+        while (cur != null && guard++ < MAX_DEPTH) {
+            out.addFirst(cur.name)
+            cur = cur.parentId?.let { byId[it] }
+        }
+        return out.toList()
+    }
+
+    /**
+     * Collisions de dossiers entre FRÈRES (même parent) : deux noms qui se replient identiquement
+     * désigneraient le même dossier OneDrive. Rend la collision pour CHAQUE groupe concerné.
+     */
+    fun siblingCollisions(groups: List<GroupRef>): Map<String, FolderCollision> {
+        val out = mutableMapOf<String, FolderCollision>()
+        for ((_, siblings) in groups.groupBy { it.parentId ?: "" }) {
+            for ((seg, same) in siblings.groupBy { segment(it.name) }) {
+                if (same.size < 2) continue
+                for (g in same) {
+                    val other = same.first { it.id != g.id }
+                    out[g.id] = FolderCollision(seg, other.id, other.name)
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Découpe un lot par groupe, dans l'ordre d'apparition. Par construction un fichier appartient
+     * à UN seul lot : aucun mélange de groupes dans un envoi (c'est ce qui permet de viser un
+     * dossier unique par lot).
+     */
+    fun splitByGroup(items: List<PublishItem>): List<GroupBatch> {
+        val ordered = LinkedHashMap<String, MutableList<PublishItem>>()
+        for (item in items) ordered.getOrPut(item.groupId ?: "") { mutableListOf() } += item
+        return ordered.map { (key, list) ->
+            GroupBatch(
+                groupId = key.ifBlank { null },
+                groupName = list.first().groupName,
+                folder = list.first().groupFolder,
+                items = list,
+            )
+        }
+    }
+
+    /** Récapitulatif APRÈS envoi : par groupe, le dossier visé puis les fichiers réellement partis. */
+    fun recapByGroup(batches: List<GroupBatch>): List<String> = batches.map { b ->
+        val head = (b.groupName ?: "Fichiers de base") + " → " + targetPath(b.folder)
+        val files = b.items.joinToString(", ") { it.name }
+        "$head\n  ${b.items.size} fichier(s) — ${formatSize(totalBytes(b.items))} : $files"
+    }
+
     private val HEX = "0123456789ABCDEF".toCharArray()
 }
+
+// ---------- Périmètre de publication : un lot = un groupe ----------
+
+/**
+ * Périmètre d'un lot. Un lot ne mélange JAMAIS deux groupes : c'est ce qui permet à l'écran de
+ * désigner UN dossier OneDrive à sélectionner ou à créer. « Tous les groupes » reste un lot à
+ * plat (sauvegarde complète), fichiers préfixés du nom de leur groupe.
+ */
+enum class PublishScopeKind { GROUPE_COURANT, TOUS_LES_GROUPES }
+
+/** Référence minimale d'un groupe — modèle pur, hors Android et hors `GroupsStore`. */
+data class GroupRef(val id: String, val name: String, val parentId: String?)
+
+/**
+ * Un lot prêt à partir : un groupe et le chemin de dossiers visé ([folder], segments depuis la
+ * racine choisie chez OneDrive) ; les fichiers hors groupe (base locale) partent à plat et n'ont
+ * donc pas de dossier ([folder] `null`).
+ */
+data class GroupBatch(
+    val groupId: String?,
+    val groupName: String?,
+    val folder: List<String>?,
+    val items: List<PublishItem>,
+)
+
+/**
+ * Collision de noms de dossiers entre deux FRÈRES (même parent) : `Secteur Nîmes` et
+ * `Secteur Nimes` se replient tous deux en `Secteur Nimes`. Refus explicite, jamais de fusion
+ * silencieuse (décision Ric).
+ */
+data class FolderCollision(val segment: String, val otherId: String, val otherName: String)

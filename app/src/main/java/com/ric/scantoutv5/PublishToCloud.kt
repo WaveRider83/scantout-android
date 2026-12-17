@@ -7,20 +7,41 @@ import android.net.Uri
 import java.io.File
 
 /**
- * C14 — publication vers OneDrive par partage système.
+ * C14/C15 — publication vers OneDrive par partage système.
  *
  * Ce fichier ne contient que le câblage Android ; toutes les décisions (liste, MIME, action,
- * URI, poids) sont dans [PublishShare] et vérifiées en JVM.
+ * URI, poids, chemin de dossiers, découpage par groupe) sont dans [PublishShare] et vérifiées en
+ * JVM.
  *
  * Principe : l'app ne vise JAMAIS une app en particulier. Elle prépare des copies dans
  * `filesDir/publish/` et ouvre le sélecteur système « Envoyer vers… » — si OneDrive est installé
- * il y figure (et c'est lui qui choisit le dossier, en retenant le dernier utilisé) ; sinon les
- * autres cibles sont proposées sans que l'app ne plante ni ne promette OneDrive.
+ * il y figure, et c'est LUI qui choisit le dossier de destination (il retient le dernier utilisé).
+ * Aucune API Android ne permet de créer un dossier OneDrive (mesuré, C13) : les niveaux du chemin
+ * `<racine>/<parent>/<groupe>` se créent dans l'écran de destination de OneDrive (« Nouveau
+ * dossier »), avec les noms que la fiche de groupe affiche.
+ *
+ * C15 — un lot ne mélange jamais deux groupes : chaque fichier porte son groupe et son chemin de
+ * dossiers, ce qui permet d'afficher « ce qui part » puis « ce qui est parti » PAR GROUPE.
  *
  * Rien n'est supprimé, renommé ni déplacé : les captures, groupes et fichiers de base restent
- * strictement en place, la publication n'ajoute que des copies.
+ * strictement en place, la publication n'ajoute que des copies. Aucun chemin n'est enregistré en
+ * préférence : il est calculé et affiché (règle R2 — c'est Ric qui choisit chez OneDrive).
  */
 object PublishToCloud {
+
+    /**
+     * Lot préparé : le périmètre choisi, les segments de dossiers visés (`null` = envoi à plat) et
+     * les fichiers RÉELLEMENT présents, chacun portant son groupe.
+     */
+    data class Plan(
+        val scope: PublishScopeKind,
+        val folder: List<String>?,
+        val groupName: String?,
+        val items: List<PublishItem>,
+    ) {
+        /** Découpage par groupe, dans l'ordre de préparation (jamais un mélange). */
+        val batches: List<GroupBatch> get() = PublishShare.splitByGroup(items)
+    }
 
     /** Fichiers de base locaux : JSON de base (toujours) et classeur .xlsx s'il en existe une copie. */
     private fun baseFiles(filesDir: File): List<File> =
@@ -29,27 +50,57 @@ object PublishToCloud {
                 f.name.endsWith(".xlsx", ignoreCase = true))
         }?.sortedBy { it.name }.orEmpty()
 
+    /** Références pures de l'arbre des groupes — même modèle que `PublishShare.breadcrumb`. */
+    internal fun refs(groups: List<CaptureGroup>): List<GroupRef> =
+        groups.map { GroupRef(it.id, it.name, it.parentId) }
+
     /**
-     * Prépare ce qui part : fiche(s) PDF (mêmes règles que l'export) + fichiers de base présents,
-     * déposés sous `filesDir/publish/` avec un nom stable et aplati (pas de doublons côté OneDrive).
+     * Prépare le lot.
      *
-     * @return les fichiers RÉELLEMENT présents après préparation ; vide = rien à publier.
+     *  - [PublishScopeKind.GROUPE_COURANT] : la fiche PDF du SEUL groupe visé, déposée sous le nom
+     *    stable de son groupe ; les fichiers de base n'y sont pas — un dossier de groupe ne contient
+     *    pas la base locale.
+     *  - [PublishScopeKind.TOUS_LES_GROUPES] : toutes les fiches (une par groupe, préfixées du nom
+     *    du groupe) + les fichiers de base, à plat.
+     *
+     * @return le lot ; `items` vide = rien à publier (aucune capture validée).
      */
-    fun prepare(context: Context): List<PublishItem> = runCatching {
+    fun prepare(context: Context, scope: PublishScopeKind, activeGroupId: String?): Plan = runCatching {
         val dir = File(context.filesDir, PublishShare.DIR).apply { mkdirs() }
-        val staged = mutableListOf<File>()
-        for ((name, bytes) in ExportOneDrive.fichePdfs(context)) {
-            val out = File(dir, PublishShare.flatName(name))
-            out.writeBytes(bytes)
-            staged += out
+        val staged = mutableListOf<PublishItem>()
+
+        if (scope == PublishScopeKind.GROUPE_COURANT) {
+            val breadcrumb = PublishShare.breadcrumb(refs(GroupsStore.list(context)), activeGroupId)
+            val folder = PublishShare.segments(breadcrumb)
+            val groupName = breadcrumb.lastOrNull()
+            val fiche = ExportOneDrive.fichePdfFor(context, activeGroupId)
+            if (fiche != null) {
+                val name = PublishShare.fileName(fiche.path.split('/'))
+                val out = File(dir, PublishShare.flatName(name))
+                out.writeBytes(fiche.bytes)
+                // groupId non nul seulement si le groupe existe : `plan` écarte un fichier illisible.
+                staged += PublishShare.plan(listOf(out), activeGroupId, groupName, folder)
+            }
+            Plan(scope, folder, groupName, staged)
+        } else {
+            for (fiche in ExportOneDrive.fichePdfs(context)) {
+                val segments = fiche.path.split('/')
+                val folder = PublishShare.segments(segments)
+                val name = PublishShare.fileName(segments)
+                val out = File(dir, PublishShare.flatName(name))
+                out.writeBytes(fiche.bytes)
+                staged += PublishShare.plan(listOf(out), fiche.groupId, segments.lastOrNull(), folder)
+            }
+            for (src in baseFiles(context.filesDir)) {
+                val out = File(dir, PublishShare.flatName(src.name))
+                src.copyTo(out, overwrite = true)
+                staged += PublishShare.plan(listOf(out))
+            }
+            // Lot à plat : pas de dossier unique (sauvegarde complète), mais chaque fiche porte
+            // déjà le nom de son groupe — donc pas de mélange ambigu côté OneDrive.
+            Plan(scope, folder = null, groupName = null, items = staged)
         }
-        for (src in baseFiles(context.filesDir)) {
-            val out = File(dir, PublishShare.flatName(src.name))
-            src.copyTo(out, overwrite = true)
-            staged += out
-        }
-        PublishShare.plan(staged)
-    }.getOrDefault(emptyList())
+    }.getOrElse { Plan(scope, null, null, emptyList()) }
 
     /**
      * Intent de partage : `ACTION_SEND` pour un seul fichier, `ACTION_SEND_MULTIPLE` au-delà,

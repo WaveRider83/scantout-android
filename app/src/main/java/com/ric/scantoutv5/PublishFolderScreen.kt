@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -35,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,25 +102,28 @@ fun PublishFolderSection() {
     var progress by remember { mutableStateOf(-1f) }
     var progressLabel by remember { mutableStateOf("") }
 
-    // --- C14 : publication vers OneDrive par partage système (envoi MANUEL, jamais automatique) ---
+    // --- C14/C15 : publication vers OneDrive par partage système (envoi MANUEL, jamais automatique) ---
     var preparingShare by remember { mutableStateOf(false) }
-    var pendingShare by remember { mutableStateOf<List<PublishItem>?>(null) }
-    var sentShare by remember { mutableStateOf<List<PublishItem>?>(null) }
+    var pendingShare by remember { mutableStateOf<PublishToCloud.Plan?>(null) }
+    var sentShare by remember { mutableStateOf<PublishToCloud.Plan?>(null) }
     var sentAt by remember { mutableStateOf<Long?>(null) }
 
+    // Décision Ric (C15) : la publication d'un groupe se pilote depuis la FICHE DU GROUPE
+    // ([GroupPublishSection]) — c'est là que vit la décision « ce groupe, dans son dossier ».
+    // Cet écran reste la sauvegarde complète : un lot à plat, tous les groupes + la base locale.
     fun prepareShare() {
         if (preparingShare) return
         preparingShare = true
         message = null
         scope.launch(Dispatchers.IO) {
-            // Préparation hors du fil UI : la fiche PDF est dessinée et les fichiers sont copiés.
-            val items = PublishToCloud.prepare(context)
+            // Préparation hors du fil UI : les fiches PDF sont dessinées et les fichiers copiés.
+            val plan = PublishToCloud.prepare(context, PublishScopeKind.TOUS_LES_GROUPES, null)
             withContext(Dispatchers.Main) {
                 preparingShare = false
-                if (items.isEmpty()) {
+                if (plan.items.isEmpty()) {
                     message = "Rien à publier : aucune fiche (capture validée) ni fichier de base à envoyer."
                 } else {
-                    pendingShare = items
+                    pendingShare = plan
                 }
             }
         }
@@ -365,11 +370,19 @@ fun PublishFolderSection() {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "L'app prépare les fichiers (fiches PDF des captures validées et base locale). C'est l'app " +
-                    "OneDrive qui les reçoit et qui choisit le dossier — elle retient le dernier utilisé. " +
-                    "L'écriture directe dans OneDrive par le sélecteur de dossiers Android est impossible " +
-                    "(mesuré) : le provider n'expose pas la création de documents et le droit accordé sur " +
-                    "un fichier ne remonte pas à son dossier.",
+                "L'app prépare des copies (fiche PDF d'un groupe, ou toutes les fiches + la base locale) " +
+                    "puis ouvre le sélecteur système ; c'est l'app OneDrive qui reçoit et qui range, dans le " +
+                    "dossier choisi dans SON écran. L'écriture directe dans OneDrive par le sélecteur de " +
+                    "dossiers Android est impossible (mesuré) : le provider n'expose pas la création de " +
+                    "documents et le droit accordé sur un fichier ne remonte pas à son dossier.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(22.dp))
+            Text(
+                "Sauvegarde complète : un fichier par groupe (préfixé du nom du groupe) plus les " +
+                    "fichiers de base, déposés à plat dans le dossier choisi chez OneDrive. La " +
+                    "publication d'un groupe dans SON dossier se fait depuis la fiche du groupe.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -390,7 +403,7 @@ fun PublishFolderSection() {
                 Spacer(Modifier.height(6.dp))
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
-            sentShare?.let { items ->
+            sentShare?.let { plan ->
                 Spacer(Modifier.height(10.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 Spacer(Modifier.height(8.dp))
@@ -400,17 +413,28 @@ fun PublishFolderSection() {
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(4.dp))
-                items.forEach { item ->
+                // Par groupe : le dossier visé puis les fichiers. Un lot = un groupe, donc chaque
+                // bloc dit où il devait atterrir — l'envoi du lot « tous les groupes » reste à plat.
+                plan.batches.forEach { batch ->
                     Text(
-                        PublishShare.describe(item),
+                        (batch.groupName ?: "Fichiers de base") + " → " +
+                            PublishShare.targetPath(batch.folder),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    batch.items.forEach { item ->
+                        Text(
+                            "  " + PublishShare.describe(item),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
                 }
-                Spacer(Modifier.height(4.dp))
                 Text(
-                    "Total : ${items.size} fichier(s) — ${formatBytes(PublishShare.totalBytes(items))}. " +
+                    "Total : ${plan.items.size} fichier(s) — ${formatBytes(PublishShare.totalBytes(plan.items))}. " +
                         "Les fichiers locaux sont toujours là (rien n'est supprimé, renommé ni déplacé).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -428,19 +452,34 @@ fun PublishFolderSection() {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 
-    // Aperçu AVANT envoi : ce qui part, avec le poids total — puis envoi par le sélecteur système.
-    pendingShare?.let { items ->
+    // Aperçu AVANT envoi : périmètre, dossier visé, fichiers et poids — puis sélecteur système.
+    pendingShare?.let { plan ->
         AlertDialog(
             onDismissRequest = { pendingShare = null },
             title = { Text("Publier vers OneDrive…") },
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     Text(
-                        "Ce qui part — ${items.size} fichier(s), ${formatBytes(PublishShare.totalBytes(items))} :",
+                        if (plan.scope == PublishScopeKind.GROUPE_COURANT)
+                            "Lot : groupe « ${plan.groupName ?: "?"} »"
+                        else "Lot : tous les groupes (à plat)",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (plan.folder != null) {
+                        Text(
+                            "Dossier visé : " + PublishShare.targetPath(plan.folder),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Ce qui part — ${plan.items.size} fichier(s), ${formatBytes(PublishShare.totalBytes(plan.items))} :",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(6.dp))
-                    items.forEach { item ->
+                    plan.items.forEach { item ->
                         Text(
                             PublishShare.describe(item),
                             style = MaterialTheme.typography.bodySmall,
@@ -449,8 +488,16 @@ fun PublishFolderSection() {
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "L'app OneDrive reçoit ces fichiers et c'est elle qui choisit le dossier (elle retient " +
-                            "le dernier utilisé). Aucun fichier n'est supprimé, renommé ni déplacé sur le téléphone.",
+                        if (plan.folder != null) {
+                            "Dans l'écran OneDrive, choisissez le dossier « ${plan.folder.lastOrNull() ?: ""} » " +
+                                "(chemin ${PublishShare.targetPath(plan.folder)} ; créez les niveaux manquants " +
+                                "avec « Nouveau dossier »), puis validez le chargement. Aucun fichier n'est " +
+                                "supprimé, renommé ni déplacé sur le téléphone."
+                        } else {
+                            "L'app OneDrive reçoit ces fichiers et c'est elle qui choisit le dossier (elle " +
+                                "retient le dernier utilisé). Aucun fichier n'est supprimé, renommé ni déplacé " +
+                                "sur le téléphone."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -458,13 +505,14 @@ fun PublishFolderSection() {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val toSend = items
+                    val toSend = plan
                     pendingShare = null
                     // Aucune app n'est visée : si OneDrive est absent, les autres cibles sont proposées.
-                    if (PublishToCloud.send(context, toSend)) {
+                    if (PublishToCloud.send(context, toSend.items)) {
                         sentShare = toSend
                         sentAt = System.currentTimeMillis()
-                        message = "Sélecteur « Envoyer vers… » ouvert : ${PublishShare.summary(toSend)}"
+                        message = "Sélecteur « Envoyer vers… » ouvert : ${PublishShare.summary(toSend.items)}" +
+                            (toSend.folder?.let { " → dossier « ${it.lastOrNull() ?: ""} »" } ?: "")
                     } else {
                         message = "Aucune application n'a pu recevoir ces fichiers (aucun sélecteur disponible)."
                     }

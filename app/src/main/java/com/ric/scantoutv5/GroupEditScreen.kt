@@ -222,6 +222,9 @@ fun GroupEditScreen(
                     placeholder = { Text("Ex. machine, client, consignes…") },
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Notes" }, minLines = 5, maxLines = 12,
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), notes) })
+                // C15 — publication de CE groupe dans son dossier OneDrive (chemin calculé et
+                // affiché, jamais enregistré : c'est Ric qui choisit chez OneDrive).
+                GroupPublishSection(groupId = group.id)
                 if (calcLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else SuggestionChips(allSuggestions, modifier = Modifier.fillMaxWidth(), rememberKey = "notes", onPick = { tok ->
                     notes = if (notes.isBlank()) tok else if (notes.contains(tok)) notes else notes.trimEnd() + "\n" + tok
                 })

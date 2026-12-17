@@ -196,28 +196,40 @@ object ExportOneDrive {
     }
 
     /** Arbre des groupes (DFS depuis la racine) avec captures validées par groupe. */
-    private data class GroupExport(val path: String, val captures: List<File>, val notes: String? = null)
+    private data class GroupExport(
+        val path: String,
+        val captures: List<File>,
+        val notes: String? = null,
+        val id: String? = null,
+    )
+
+    /** Fiche PDF en mémoire + le groupe dont elle vient (identifiant et fil d'Ariane). */
+    internal data class FichePdf(val groupId: String?, val path: String, val bytes: ByteArray)
 
     /**
-     * C14 — fiches PDF telles que l'export les écrit, avec les MÊMES règles de nom
-     * (`Fiche_captures.pdf` pour une seule fiche, `<groupe aplati>.pdf` au-delà d'un groupe).
+     * C14/C15 — fiches PDF telles que l'export les écrit : UNE fiche par groupe validé, nommée
+     * comme le dossier de son groupe (même repli ASCII, même borne), donc préfixée du groupe.
      *
-     * Sert à la publication par partage : les fichiers sont générés en mémoire puis déposés dans
-     * `filesDir/publish/`. Aucune écriture SAF, aucun fichier local renommé ni déplacé.
+     * Servait C14 au partage (dépôt dans `filesDir/publish/`) ; sert C15 à découper le lot par
+     * groupe. Le nom ne dépend plus du NOMBRE de groupes (avant : `Fiche_captures.pdf` quand il
+     * n'y en avait qu'un) : c'est cette dépendance qui faisait changer le nom d'un envoi à l'autre
+     * et empilait les doublons côté OneDrive.
+     *
      * Une liste vide signifie « aucune capture validée » : on n'invente pas de fiche.
      */
-    internal fun fichePdfs(context: Context): List<Pair<String, ByteArray>> {
-        val groups = validatedGroups(context)
-        if (groups.isEmpty()) return emptyList()
-        return if (groups.size > 1) {
-            groups.mapNotNull { g ->
-                buildFichePdf(context, listOf(g))?.let { bytes ->
-                    sanitizeSegment(g.path.replace('/', '_')) + ".pdf" to bytes
-                }
+    internal fun fichePdfs(context: Context): List<FichePdf> =
+        validatedGroups(context).mapNotNull { g ->
+            buildFichePdf(context, listOf(g))?.let { bytes ->
+                FichePdf(g.id, g.path, bytes)
             }
-        } else {
-            listOfNotNull(buildFichePdf(context, groups)?.let { PDF_NAME to it })
         }
+
+    /** Fiche PDF d'UN groupe (et de lui seul) — support du lot « groupe courant ». */
+    internal fun fichePdfFor(context: Context, groupId: String?): FichePdf? {
+        if (groupId == null) return null
+        val g = validatedGroups(context).firstOrNull { it.id == groupId } ?: return null
+        val bytes = buildFichePdf(context, listOf(g)) ?: return null
+        return FichePdf(g.id, g.path, bytes)
     }
 
     private fun validatedGroups(context: Context): List<GroupExport> {
@@ -233,7 +245,7 @@ object ExportOneDrive {
                     .map { File(scans, it) }
                     .filter { it.isFile }
                 val notes = g.notes.trim().takeIf { it.isNotBlank() }
-                if (caps.isNotEmpty()) out += GroupExport(path, caps, notes)
+                if (caps.isNotEmpty()) out += GroupExport(path, caps, notes, g.id)
                 walk(g.id, path)
             }
         }
