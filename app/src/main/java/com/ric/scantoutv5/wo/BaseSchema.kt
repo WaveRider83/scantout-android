@@ -56,6 +56,12 @@ data class TableDef(
     val source: TableSource? = null,
     /** Lecture seule : aucune saisie utilisateur (l'import/rechargement reste permis). */
     val readOnly: Boolean = false,
+    /**
+     * Réglages de synchro si la table est liée à un classeur (C2). Null = pas de synchro.
+     * Ne recopie jamais la provenance ([source]) : le journal de synchro vit dans
+     * `base_sync_<id>.json` (cf. [SyncStore]).
+     */
+    val sync: SyncSettings? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("label", label).put("createdAt", createdAt).put("auto", auto).put("manualRows", manualRows)
@@ -63,6 +69,7 @@ data class TableDef(
             // N'écrire que ce qui existe : un schéma hérité garde exactement le même JSON à l'ouverture.
             source?.let { put("source", it.toJson()) }
             if (readOnly) put("readOnly", true)
+            sync?.let { put("sync", it.toJson()) }
         }
         .put("fields", JSONArray().also { a -> fields.forEach { a.put(it.toJson()) } })
     companion object {
@@ -74,6 +81,7 @@ data class TableDef(
                 o.optBoolean("auto", false), o.optBoolean("manualRows", false),
                 o.optJSONObject("source")?.let { TableSource.fromJson(it) },
                 o.optBoolean("readOnly", false),
+                o.optJSONObject("sync")?.let { SyncSettings.fromJson(it) },
             )
         }
         fun newId() = "t_" + UUID.randomUUID().toString().take(8)
@@ -173,7 +181,7 @@ object BaseSchema {
     }
 
     /** Écriture atomique (temp + rename) avec .bak de l'ancienne version. @return false si rien n'a pu être écrit. */
-    private fun atomicWrite(target: File, content: String): Boolean {
+    internal fun atomicWrite(target: File, content: String): Boolean {
         runCatching { if (target.exists()) target.copyTo(File(target.parentFile, target.name + ".bak"), overwrite = true) }
         val tmp = File(target.parentFile, target.name + ".tmp")
         val wroteTmp = runCatching { tmp.writeText(content) }.isSuccess
@@ -244,6 +252,9 @@ object BaseSchema {
         TableGuards.deleteRefusal(t)?.let { return SchemaOp.Refused(it) }
         if (!saveAll(ctx, cur.filter { it.id != id })) return SchemaOp.Refused(TableGuards.WRITE_FAILED)
         File(ctx.filesDir, "base_data_$id.json").delete()
+        // Le journal/empreintes/verrou de la table liée meurt avec elle (C2) : aucune trace orpheline.
+        runCatching { SyncStore.delete(ctx.filesDir, id) }
+            .onFailure { android.util.Log.e("BaseSchema", "base_sync_$id.json non purgé") }
         // Nettoie les références restantes : table par défaut de l'import + profils d'import de la table
         val prefs = ctx.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE)
         if (prefs.getString("import_default_table_id", null) == id) prefs.edit().remove("import_default_table_id").apply()
@@ -324,6 +335,15 @@ object BaseSchema {
         val target = cur.firstOrNull { it.id == tableId } ?: return
         if (target.readOnly == readOnly) return
         saveAll(ctx, cur.map { if (it.id == tableId) it.copy(readOnly = readOnly) else it })
+    }
+
+    /** Mémorise (ou efface si null) les réglages de synchro d'une table. N'écrit rien si la valeur est identique. */
+    @Synchronized
+    fun setSync(ctx: Context, tableId: String, sync: SyncSettings?) {
+        val cur = all(ctx)
+        val target = cur.firstOrNull { it.id == tableId } ?: return
+        if (target.sync == sync) return
+        saveAll(ctx, cur.map { if (it.id == tableId) it.copy(sync = sync) else it })
     }
 }
 
