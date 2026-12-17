@@ -1622,8 +1622,11 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            ExportOneDrive.persistTreePermission(context, uri)
-            runOneDriveExport()
+            if (ExportOneDrive.persistTreePermission(context, uri)) {
+                runOneDriveExport()
+            } else {
+                toast(context, "Dossier choisi, mais l'accès en écriture n'a pas été conservé — ancien dossier gardé")
+            }
         }
     }
     fun refreshGroups() {
@@ -2384,7 +2387,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     if (exportInFlight) {
                         OneDriveBackupState.cancelRequested.value = true
                         toast(context, "Annulation de la sauvegarde…")
-                    } else if (Settings.oneDriveTreeUri(context) != null) runOneDriveExport() else oneDrivePicker.launch(null)
+                    } else if (Settings.publishTargetUri(context) != null) runOneDriveExport() else oneDrivePicker.launch(null)
                 }) {
                     Icon(Icons.Default.CloudUpload, modifier = Modifier.size(20.dp),
                         contentDescription = if (exportInFlight) "Arrêter la sauvegarde OneDrive" else "Lancer la sauvegarde OneDrive",

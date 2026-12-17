@@ -70,7 +70,9 @@ import androidx.compose.ui.unit.dp
 fun PublishFolderScreen(onClose: () -> Unit) {
     val context = LocalContext.current
 
-    var current by remember { mutableStateOf(Settings.publishFolderUri(context)) }
+    // Le dossier affiché est le dossier EFFECTIF (publish_folder_uri, repli oneDriveTreeUri) :
+    // c'est la même résolution que celle lue par l'export, sinon l'écran ne pilote rien (revue C9).
+    var current by remember { mutableStateOf(Settings.publishTargetUri(context)) }
     var writeGranted by remember { mutableStateOf(hasPersistedWrite(context, current)) }
     var message by remember { mutableStateOf<String?>(null) }
     var confirmForget by remember { mutableStateOf(false) }
@@ -86,14 +88,20 @@ fun PublishFolderScreen(onClose: () -> Unit) {
                     picked,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                 )
-            }.isSuccess
-            Settings.setPublishFolderUri(context, picked.toString())
-            current = picked.toString()
-            writeGranted = granted && hasPersistedWrite(context, current)
-            message = if (writeGranted) {
-                "Dossier de publication défini"
+            }.isSuccess && hasPersistedWrite(context, picked.toString())
+            if (granted) {
+                // Droit réellement persisté : on enregistre la cible (clé neuve + miroir legacy).
+                Settings.setPublishTarget(context, picked.toString())
+                current = picked.toString()
+                writeGranted = true
+                message = "Dossier de publication défini"
             } else {
-                "Dossier choisi, mais l'accès en écriture n'a pas été conservé — à revalider"
+                // Droit MORT : on n'enregistre RIEN — l'ancien dossier reste la cible, et son état
+                // réel est réaffiché (donc « Accès perdu — à revalider » reste visible, pas seulement
+                // dans le message transitoire).
+                writeGranted = hasPersistedWrite(context, current)
+                message = "Dossier choisi, mais l'accès en écriture n'a pas été conservé — " +
+                    if (current != null) "l'ancien dossier est conservé." else "aucun dossier enregistré."
             }
         }
     }
@@ -272,7 +280,9 @@ fun PublishFolderScreen(onClose: () -> Unit) {
                     onClick = {
                         confirmForget = false
                         val forgotten = current
-                        Settings.setPublishFolderUri(context, null)
+                        // Efface les DEUX clés : sinon l'export retomberait sur l'ancienne valeur
+                        // que l'écran ne montre plus.
+                        Settings.setPublishTarget(context, null)
                         if (forgotten != null) {
                             // On rend aussi le droit persisté : « oublié » doit être un vrai oubli.
                             runCatching {

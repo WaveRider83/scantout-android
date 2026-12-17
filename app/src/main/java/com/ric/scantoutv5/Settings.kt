@@ -215,6 +215,33 @@ object Settings {
         }.apply()
     }
 
+    /**
+     * Dossier de publication EFFECTIF : une seule source de vérité pour l'écran C9 ET l'export.
+     *
+     * `publish_folder_uri` gagne ; `onedrive_tree_uri` sert de repli pour les installations
+     * existantes (mise à jour sans perte de réglage). Personne ne doit relire les deux clés
+     * séparément : c'est ce qui avait produit « l'écran qui ne pilote rien » (revue C9).
+     */
+    fun publishTargetUri(context: Context): String? =
+        PublishFolder.resolveUri(publishFolderUri(context), oneDriveTreeUri(context))
+
+    /**
+     * Écrit le dossier de publication : clé neuve + miroir de compatibilité `onedrive_tree_uri`
+     * (conservée jusqu'à l'unification `t_58fd9e4b`). `null` efface les deux : « Oublier » doit
+     * être un vrai oubli, sinon l'export retomberait sur l'ancienne valeur que l'écran ne montre plus.
+     */
+    fun setPublishTarget(context: Context, value: String?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+            if (value == null) {
+                remove(KEY_PUBLISH_FOLDER)
+                remove(KEY_ONEDRIVE_URI)
+            } else {
+                putString(KEY_PUBLISH_FOLDER, value)
+                putString(KEY_ONEDRIVE_URI, value)
+            }
+        }.apply()
+    }
+
     fun setOneDriveTreeUri(context: Context, value: String?) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
             if (value == null) remove(KEY_ONEDRIVE_URI) else putString(KEY_ONEDRIVE_URI, value)

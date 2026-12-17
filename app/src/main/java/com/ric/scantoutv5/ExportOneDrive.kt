@@ -39,17 +39,32 @@ object ExportOneDrive {
 
     // ---------- Dossier ----------
 
+    /**
+     * Dossier cible de l'export : la MÊME résolution que l'écran « Dossier de publication »
+     * (`Settings.publishTargetUri`), qui fait gagner `publish_folder_uri` et ne retombe sur
+     * l'ancienne clé `onedrive_tree_uri` que pour les installations existantes.
+     * Relire `oneDriveTreeUri` ici rendait l'écran C9 inerte (revue C9).
+     */
     fun configuredTree(context: Context): Uri? =
-        Settings.oneDriveTreeUri(context)?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        Settings.publishTargetUri(context)?.let { runCatching { Uri.parse(it) }.getOrNull() }
 
-    fun persistTreePermission(context: Context, uri: Uri) {
-        try {
+    /**
+     * Prend le droit persistant puis enregistre le dossier comme cible d'export
+     * (clé neuve + miroir legacy via [Settings.setPublishTarget]).
+     *
+     * @return true si le droit est réellement persisté. Un droit MORT n'est jamais enregistré :
+     * en cas d'échec l'ancien dossier reste la cible et l'appelant doit le signaler.
+     */
+    fun persistTreePermission(context: Context, uri: Uri): Boolean {
+        runCatching {
             context.contentResolver.takePersistableUriPermission(
                 uri,
                 android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
-        } catch (_: SecurityException) { /* l'URI sera redemandée au prochain run */ }
-        Settings.setOneDriveTreeUri(context, uri.toString())
+        }
+        if (!hasPersistedWrite(context, uri.toString())) return false
+        Settings.setPublishTarget(context, uri.toString())
+        return true
     }
 
     // ---------- Export ----------

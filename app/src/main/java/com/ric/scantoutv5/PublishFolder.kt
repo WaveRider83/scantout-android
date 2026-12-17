@@ -36,8 +36,7 @@ object PublishFolder {
     const val FALLBACK_INITIAL_DOCUMENT_URI: String =
         "content://com.android.externalstorage.documents/document/primary%3ADocuments"
 
-    /**
-     * État du dossier. [writeGranted] = la permission d'écriture persistée est réellement détenue
+    /** État du dossier. [writeGranted] = la permission d'écriture persistée est réellement détenue
      * (vérifié côté Android par le ContentResolver, jamais supposé).
      *
      * Une URI présente sans droit d'écriture persisté n'est PAS « défini » : le dossier existe,
@@ -47,6 +46,22 @@ object PublishFolder {
         uri.isNullOrBlank() -> PublishFolderState.NON_DEFINI
         writeGranted -> PublishFolderState.DEFINI
         else -> PublishFolderState.ACCES_PERDU
+    }
+
+    /**
+     * Résolution du dossier de publication EFFECTIF — une seule source de vérité.
+     *
+     * [publishFolderUri] (`publish_folder_uri`, clé neuve) gagne dès qu'elle est renseignée ;
+     * [legacyTreeUri] (`onedrive_tree_uri`) ne sert que de repli, pour ne pas perdre le réglage
+     * d'une installation existante au premier lancement après mise à jour.
+     * Les deux absentes (ou vides) ⇒ non configuré.
+     *
+     * PURE : aucune lecture/écriture de préférence ici (règle R2 — seul Ric choisit).
+     */
+    fun resolveUri(publishFolderUri: String?, legacyTreeUri: String?): String? = when {
+        !publishFolderUri.isNullOrBlank() -> publishFolderUri
+        !legacyTreeUri.isNullOrBlank() -> legacyTreeUri
+        else -> null
     }
 
     /** Libellé d'état, tel qu'affiché (source unique pour l'écran et les tests). */

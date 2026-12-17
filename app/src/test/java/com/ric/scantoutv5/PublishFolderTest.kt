@@ -42,6 +42,44 @@ class PublishFolderTest {
         assertEquals("Accès perdu — à revalider", PublishFolder.stateLabel(PublishFolderState.ACCES_PERDU))
     }
 
+    // ---- résolution de la cible (source unique : écran + export) ----
+
+    private val legacyTree = "content://com.microsoft.skydrive.content.external/tree/F4A1B2C3!123/root:/Backup"
+
+    @Test
+    fun cle_neuve_gagne_quand_les_deux_sont_presentes() {
+        assertEquals(docs, PublishFolder.resolveUri(docs, legacyTree))
+    }
+
+    @Test
+    fun ancienne_cle_sert_de_repli_si_la_neuve_est_absente() {
+        // Installation existante : mise à jour sans perte du réglage (onedrive_tree_uri seul).
+        assertEquals(legacyTree, PublishFolder.resolveUri(null, legacyTree))
+    }
+
+    @Test
+    fun les_deux_absentes_donnent_non_configure() {
+        assertNull(PublishFolder.resolveUri(null, null))
+    }
+
+    @Test
+    fun une_cle_vide_ne_masque_pas_lautre() {
+        assertEquals(legacyTree, PublishFolder.resolveUri("", legacyTree))
+        assertEquals(legacyTree, PublishFolder.resolveUri("   ", legacyTree))
+        assertEquals(docs, PublishFolder.resolveUri(docs, ""))
+        assertNull(PublishFolder.resolveUri("", "  "))
+    }
+
+    @Test
+    fun la_resolution_est_un_pur_calcul() {
+        // R2 : la résolution ne lit ni n'écrit aucune préférence — elle rend l'URI telle quelle.
+        val out = PublishFolder.resolveUri(docs, legacyTree)
+        assertEquals(docs, out)
+        assertEquals(PublishFolderState.DEFINI, PublishFolder.stateOf(out, true))
+        // Clé neuve présente mais droit perdu ⇒ « accès perdu », pas « non défini ».
+        assertEquals(PublishFolderState.ACCES_PERDU, PublishFolder.stateOf(out, false))
+    }
+
     // ---- nom + chemin replié ----
 
     @Test
