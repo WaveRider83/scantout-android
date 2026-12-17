@@ -122,11 +122,18 @@ fun GroupPublishSection(groupId: String) {
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                "L'app ne crée pas de dossier chez OneDrive (impossible, mesuré). Dans l'écran de " +
-                    "destination, créez les niveaux manquants avec « Nouveau dossier » puis sélectionnez " +
-                    "le dossier du groupe. Le nom du dossier se déduit du nom du groupe : s'il ne change " +
-                    "pas, un dossier existant ne sera jamais dupliqué ; si le groupe a été renommé, le " +
-                    "dossier existant garde son ancien nom et n'est pas renommé par l'app.",
+                "Ce qui part : les images de CE groupe — chaque capture en original (pleine qualité) " +
+                    "et en version compressée (suffixe « _c »), dans un seul envoi. Les PDF et la base " +
+                    "locale ne partent pas.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Chez OneDrive, l'app ne crée rien : dans l'écran de destination, créez les niveaux " +
+                    "manquants avec « Nouveau dossier », puis sélectionnez le dossier du groupe. Un " +
+                    "dossier existant n'est jamais dupliqué ; si le groupe a été renommé, son ancien " +
+                    "dossier garde son nom et n'est pas renommé par l'app.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -204,8 +211,11 @@ fun GroupPublishSection(groupId: String) {
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(Modifier.height(8.dp))
+                    val t = PublishShare.tally(plan.items)
                     Text(
-                        "Ce qui part — ${plan.items.size} fichier(s), ${formatBytes(PublishShare.totalBytes(plan.items))} :",
+                        "Ce qui part — ${t.originals} original(aux)" +
+                            (if (t.compressed < t.originals) " + ${t.compressed} compressé(s) (certains manquent)" else " + ${t.compressed} compressé(s)") +
+                            ", ${formatBytes(t.bytes)} :",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(6.dp))

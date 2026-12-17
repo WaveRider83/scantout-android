@@ -249,6 +249,81 @@ class PublishScopeTest {
         assertEquals(emptyList<GroupBatch>(), PublishShare.splitByGroup(emptyList()))
     }
 
+    // ---- images : original + compressé, jamais de PDF ni de JSON ----
+
+    @Test
+    fun le_nom_compresse_insere_le_suffixe_avant_l_extension() {
+        assertEquals("scan_1_c.jpg", PublishShare.compressedName("scan_1.jpg"))
+        assertEquals("scan_1_c.JPG", PublishShare.compressedName("scan_1.JPG"))
+        assertEquals("scan_1_c", PublishShare.compressedName("scan_1"))
+        // idempotence du résultat : deux appels donnent le même nom, jamais `_c_c`.
+        assertEquals(
+            PublishShare.compressedName("a.jpg"),
+            PublishShare.compressedName("a.jpg"),
+        )
+    }
+
+    @Test
+    fun chaque_capture_donne_un_original_et_un_compresse() {
+        val orig = tempDir()
+        val opt = tempDir()
+        val stage = tempDir()
+        file(orig, "scan_1.jpg", 100)
+        file(orig, "scan_2.jpg", 200)
+        file(opt, "scan_1.jpg", 30)
+        file(opt, "scan_2.jpg", 60)
+
+        val out = PublishShare.stageCaptures(listOf("scan_1.jpg", "scan_2.jpg"), orig, opt, stage)
+        assertEquals(listOf("scan_1.jpg", "scan_1_c.jpg", "scan_2.jpg", "scan_2_c.jpg"), out.map { it.name })
+        assertEquals(390L, out.sumOf { it.length() })
+        assertTrue(out.none { it.name.endsWith(".pdf") || it.name.endsWith(".json") })
+    }
+
+    @Test
+    fun un_original_sans_compresse_part_quand_meme() {
+        val orig = tempDir()
+        val opt = tempDir()
+        val stage = tempDir()
+        file(orig, "scan_1.jpg", 10)
+        file(orig, "scan_2.jpg", 10)
+        file(opt, "scan_1.jpg", 3)
+
+        val items = PublishShare.plan(PublishShare.stageCaptures(listOf("scan_1.jpg", "scan_2.jpg"), orig, opt, stage), "g", "G", listOf("G"))
+        val tally = PublishShare.tally(items)
+        assertEquals(2, tally.originals)
+        assertEquals(1, tally.compressed)
+        assertEquals(3, tally.total)
+    }
+
+    @Test
+    fun une_capture_absente_n_invente_aucun_fichier() {
+        val orig = tempDir()
+        val opt = tempDir()
+        val stage = tempDir()
+        file(orig, "scan_1.jpg", 10)
+        val out = PublishShare.stageCaptures(listOf("scan_1.jpg", "disparu.jpg"), orig, opt, stage)
+        assertEquals(listOf("scan_1.jpg"), out.map { it.name })
+    }
+
+    @Test
+    fun le_lot_image_ne_contient_que_les_pages_du_groupe() {
+        val orig = tempDir()
+        val opt = tempDir()
+        val stage = tempDir()
+        file(orig, "scan_1.jpg", 10)
+        file(orig, "scan_autre_groupe.jpg", 10)
+        file(opt, "scan_1.jpg", 4)
+        file(opt, "scan_autre_groupe.jpg", 4)
+
+        val items = PublishShare.plan(
+            PublishShare.stageCaptures(listOf("scan_1.jpg"), orig, opt, stage),
+            "g1", "Groupe 1", listOf("Parent", "Groupe 1"),
+        )
+        assertEquals(listOf("scan_1.jpg", "scan_1_c.jpg"), items.map { it.name })
+        assertTrue(items.all { it.groupId == "g1" && it.groupFolder == listOf("Parent", "Groupe 1") })
+        assertEquals(1, PublishShare.splitByGroup(items).size)
+    }
+
     // ---- récapitulatif ----
 
     @Test

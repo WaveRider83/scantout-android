@@ -232,6 +232,47 @@ object PublishShare {
     fun fileName(breadcrumb: List<String>): String =
         segment(breadcrumb.filter { it.isNotBlank() }.joinToString(" - ")) + ".pdf"
 
+    /**
+     * Suffixe de la version compressée d'une capture, dans le MÊME dossier que l'original :
+     * `scan_1701.jpg` → `scan_1701_c.jpg` (décision Ric : un seul envoi par groupe, donc un seul
+     * geste de sélection dans OneDrive ; deux sous-dossiers imposeraient deux sélections).
+     */
+    const val COMPRESSED_SUFFIX: String = "_c"
+
+    /** Nom de la copie compressée d'une capture : suffixe inséré avant l'extension. */
+    fun compressedName(page: String): String {
+        val ext = page.substringAfterLast('.', "")
+        val base = if (ext.isEmpty()) page else page.dropLast(ext.length + 1)
+        return if (ext.isEmpty()) base + COMPRESSED_SUFFIX else base + COMPRESSED_SUFFIX + "." + ext
+    }
+
+    /**
+     * Copie dans [staging] les images d'un lot : pour chaque capture, l'ORIGINAL (`scans/`, qualité
+     * complète) puis sa version COMPRESSÉE (`scans_opt/`, suffixe `_c`) — d'où deux fichiers par
+     * capture, distingués par un suffixe stable, donc jamais de doublon d'un envoi à l'autre.
+     *
+     * Une capture absente de `scans/` est ignorée (aucune entrée inventée) ; un compressé manquant
+     * ne prive pas l'original. Aucun fichier source n'est modifié ni déplacé.
+     */
+    fun stageCaptures(pages: List<String>, originals: File, compressed: File, staging: File): List<File> {
+        staging.mkdirs()
+        val out = mutableListOf<File>()
+        for (page in pages) {
+            val original = File(originals, page)
+            if (!original.isFile || !original.canRead()) continue
+            val dst = File(staging, flatName(page))
+            original.copyTo(dst, overwrite = true)
+            out += dst
+            val opt = File(compressed, page)
+            if (opt.isFile && opt.canRead()) {
+                val cDst = File(staging, flatName(compressedName(page)))
+                opt.copyTo(cDst, overwrite = true)
+                out += cDst
+            }
+        }
+        return out
+    }
+
     /** Chemin visé tel qu'affiché ; `null`/vide = envoi à plat (sauvegarde complète). */
     fun targetPath(segments: List<String>?): String =
         if (segments.isNullOrEmpty()) "$ROOT_PLACEHOLDER (à plat)"
@@ -285,6 +326,19 @@ object PublishShare {
                 items = list,
             )
         }
+    }
+
+    /** Vrai si le nom désigne la copie compressée d'une capture (`..._c.jpg`). */
+    fun isCompressed(name: String): Boolean = name.contains(COMPRESSED_SUFFIX + ".")
+
+    /** Compte d'un lot image : originaux, compressés, volume total — ce que l'écran annonce. */
+    data class Tally(val originals: Int, val compressed: Int, val bytes: Long) {
+        val total: Int get() = originals + compressed
+    }
+
+    fun tally(items: List<PublishItem>): Tally {
+        val compressed = items.count { isCompressed(it.name) }
+        return Tally(items.size - compressed, compressed, totalBytes(items))
     }
 
     /** Récapitulatif APRÈS envoi : par groupe, le dossier visé puis les fichiers réellement partis. */

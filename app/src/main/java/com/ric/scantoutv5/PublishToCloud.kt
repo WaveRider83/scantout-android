@@ -57,11 +57,12 @@ object PublishToCloud {
     /**
      * Prépare le lot.
      *
-     *  - [PublishScopeKind.GROUPE_COURANT] : la fiche PDF du SEUL groupe visé, déposée sous le nom
-     *    stable de son groupe ; les fichiers de base n'y sont pas — un dossier de groupe ne contient
-     *    pas la base locale.
-     *  - [PublishScopeKind.TOUS_LES_GROUPES] : toutes les fiches (une par groupe, préfixées du nom
-     *    du groupe) + les fichiers de base, à plat.
+     *  - [PublishScopeKind.GROUPE_COURANT] : les IMAGES du seul groupe visé — chaque capture en
+     *    original (`scans/`) et en compressé (`scans_opt/`, suffixe `_c`), copiées à plat dans le
+     *    staging pour UN seul geste de sélection dans OneDrive. Pas de PDF (commodité locale), pas
+     *    de fichier de base : un dossier de groupe ne contient pas la base locale.
+     *  - [PublishScopeKind.TOUS_LES_GROUPES] : sauvegarde complète — toutes les fiches PDF (une par
+     *    groupe, préfixées du nom du groupe) + les fichiers de base, à plat.
      *
      * @return le lot ; `items` vide = rien à publier (aucune capture validée).
      */
@@ -70,17 +71,20 @@ object PublishToCloud {
         val staged = mutableListOf<PublishItem>()
 
         if (scope == PublishScopeKind.GROUPE_COURANT) {
-            val breadcrumb = PublishShare.breadcrumb(refs(GroupsStore.list(context)), activeGroupId)
+            val groups = GroupsStore.list(context)
+            val breadcrumb = PublishShare.breadcrumb(refs(groups), activeGroupId)
             val folder = PublishShare.segments(breadcrumb)
             val groupName = breadcrumb.lastOrNull()
-            val fiche = ExportOneDrive.fichePdfFor(context, activeGroupId)
-            if (fiche != null) {
-                val name = PublishShare.fileName(fiche.path.split('/'))
-                val out = File(dir, PublishShare.flatName(name))
-                out.writeBytes(fiche.bytes)
-                // groupId non nul seulement si le groupe existe : `plan` écarte un fichier illisible.
-                staged += PublishShare.plan(listOf(out), activeGroupId, groupName, folder)
-            }
+            val pages = groups.firstOrNull { it.id == activeGroupId }?.pages.orEmpty()
+            // Un lot = les pages de CE groupe, jamais celles d'un autre : le découpage est fait
+            // par le groupe lui-même, pas après coup sur une liste globale.
+            val copies = PublishShare.stageCaptures(
+                pages,
+                CapturesStore.scansDir(context),
+                CapturesStore.optDir(context),
+                dir,
+            )
+            staged += PublishShare.plan(copies, activeGroupId, groupName, folder)
             Plan(scope, folder, groupName, staged)
         } else {
             for (fiche in ExportOneDrive.fichePdfs(context)) {
