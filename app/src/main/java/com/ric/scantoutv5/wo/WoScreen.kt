@@ -263,39 +263,12 @@ private fun fieldSuggestions(
 
 private fun baseRowCount(context: android.content.Context): Int = BaseSchema.all(context).sumOf { BaseTable.all(context, it.id).size }
 
-/** Synchronise la ligne système « Scantout » (identité technicien) depuis un profil. */
-private fun syncScantoutRow(ctx: android.content.Context, p: WoProfile) {
-    runCatching {
-        val rows = BaseTable.all(ctx, BaseSchema.SCINTOUT_ID).toMutableList()
-        val time = System.currentTimeMillis()
-        if (rows.isEmpty()) {
-            rows += BaseRow(BaseRow.newId(), mapOf("technicien" to p.name, "matricule" to p.matricule, "email" to p.email), time, time)
-            BaseTable.saveAll(ctx, BaseSchema.SCINTOUT_ID, rows)
-            return
-        }
-        val cur = rows[0]
-        val merged = cur.values + mapOf(
-            "technicien" to p.name,
-            "matricule" to p.matricule,
-            "email" to p.email,
-        )
-        if (cur.values == merged) return
-        rows[0] = cur.copy(values = merged, updatedAt = time)
-        // Conserve les autres lignes (table multi-lignes) : on ne réécrit que la première.
-        BaseTable.saveAll(ctx, BaseSchema.SCINTOUT_ID, rows)
-    }
-}
-
 @Composable
 fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String? = null, sourceGroupId: String? = null, initialDraftId: String? = null) {
     val context = LocalContext.current
     var baseClients by remember { mutableStateOf<List<WoClient>>(emptyList()) }
     LaunchedEffect(Unit) {
         baseClients = withContext(Dispatchers.IO) { WoClients.all(context) }
-        withContext(Dispatchers.IO) {
-            val pid = context.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE).getString("wo_profile", null)
-            WoProfiles.all(context).firstOrNull { it.id == pid }?.let { syncScantoutRow(context, it) }
-        }
     }
     val prefs = remember { context.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -746,17 +719,6 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
     }
 
     var baseBump by remember { mutableStateOf(0) }
-
-    /**
-     * « Recâble » la table système « Scantout » sur le profil technicien actif :
-     * technicien / matricule / email sont synchronisés depuis le profil (la TVA intracom et le téléphone restent manuels).
-     * Appelée à la sélection d'un profil, à l'enregistrement d'un profil et avant chaque génération.
-     */
-    fun syncScantoutFromProfile(p: WoProfile?) {
-        p ?: return
-        syncScantoutRow(context, p)
-        baseBump++
-    }
 
     /**
      * Recherche en ligne (annuaire des entreprises, sans clé) des champs TVA dont l'option
@@ -1215,7 +1177,6 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 BaseSchema.all(context).any { t2 -> t2.fields.any { it.type == FieldType.VAT && it.lookup != null } }
             }
             if (needsLookup) toast = "Recherche TVA en ligne…"
-            withContext(Dispatchers.IO) { syncScantoutFromProfile(selectedProfile) }
             val (overrides, logs) = withContext(Dispatchers.IO) { resolveVatLookups() }
             if (overrides.isNotEmpty()) baseBump++
             val out = "${t.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)}_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.FRANCE).format(Date())}.docx"
@@ -1439,9 +1400,9 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 }
                 Text("Import", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 SectionCard("Table cible par défaut") {
-                    Text("Table présélectionnée à l'ouverture de l'import. Les tables système et automatiques n'en sont jamais.", style = MaterialTheme.typography.bodySmall)
+                    Text("Table présélectionnée à l'ouverture de l'import. Une table automatique n'en est jamais une.", style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(6.dp))
-                    // Même règle qu'à l'import : une table système/automatique n'est jamais une cible.
+                    // Même règle qu'à l'import : une table automatique n'est jamais une cible.
                     val importTargets = ImportTargets.of(baseTables)
                     if (importTargets.isEmpty()) {
                         Text("Aucune table libre : crée une table dans « Modèle de données » pour pouvoir importer.",
@@ -1487,7 +1448,6 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
             profiles = WoProfiles.all(context)
             editingProfile = null
             selectedProfileId = selectedProfileId ?: saved.id
-            if (selectedProfileId == saved.id) syncScantoutFromProfile(saved)
         }
 
         // ---- Éditeur de profil ----
@@ -1586,7 +1546,6 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                                 selectedProfileId = p.id
                                 prefs.edit().putString("wo_profile", p.id).apply()
                                 technician = p.name; matricule = p.matricule
-                                syncScantoutFromProfile(p)
                             }) { Text("Utiliser") }
                         }
                         IconButton(modifier = Modifier.size(48.dp), onClick = { editingProfile = p }) { Icon(androidx.compose.material.icons.Icons.Default.Edit, contentDescription = "Modifier") }

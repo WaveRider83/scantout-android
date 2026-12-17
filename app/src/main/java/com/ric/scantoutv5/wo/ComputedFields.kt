@@ -12,8 +12,9 @@ import org.json.JSONObject
  *   {"kind":"address_full","addr":"<idAdresse>","cp":"<idCp>","ville":"<idVille>"}
  *   {"kind":"formula","pattern":"{<idAdresse>}, {<idCp>} {<idVille>}"}
  *
- * Formules : {champ} = même ligne · {systeme.champ} = ligne par défaut (1re) de la table Système ·
- *            {ref.champ} = champ d'une ligne liée via le champ Référence « ref ».
+ * Formules : {champ} = même ligne · {ref.champ} = champ d'une ligne liée via le champ Référence « ref » ·
+ *            {systeme.champ} = ligne par défaut de la table héritée « Système » — supprimée du produit
+ *            (C11) : la syntaxe reste reconnue, mais la valeur vaut vide et aucune exception n'est levée.
  *
  * La TVA en ligne reste un mécanisme à part (FieldType.VAT + lookup + resolveVatLookups) :
  * elle écrit dans la base (mémorisée) car elle dépend du réseau.
@@ -31,7 +32,7 @@ object ComputedFields {
     /** kind -> libellé affiché dans le sélecteur de type. */
     val KIND_LABELS: Map<String, String> = mapOf(
         ADDRESS_FULL to "Adresse complète (adresse + CP + ville)",
-        FORMULA to "Formule libre ({champ}, {systeme.champ}, {ref.champ})",
+        FORMULA to "Formule libre ({champ}, {ref.champ})",
     )
 
     /** Libellé d'un champ calculé (pour l'UI). */
@@ -52,7 +53,15 @@ object ComputedFields {
         REF_ANY.findAll(pattern).map { m -> m.groupValues[1] + (m.groupValues[2].takeIf { it.isNotBlank() }?.let { ".$it" } ?: "") }.toList()
 
     /** Erreurs de référence d'une formule (vide = OK). */
-    fun formulaIssues(ctx: Context, table: TableDef, pattern: String): List<String> {
+    fun formulaIssues(ctx: Context, table: TableDef, pattern: String): List<String> =
+        formulaIssues(table, pattern) { BaseSchema.table(ctx, it) }
+
+    /**
+     * Variante pure (testable en JVM) : [tableById] résout une table du schéma par son id
+     * (null = table absente). Une formule `{systeme.champ}` sur un schéma sans table système
+     * est signalée clairement (valeur vide), jamais une exception.
+     */
+    internal fun formulaIssues(table: TableDef, pattern: String, tableById: (String) -> TableDef?): List<String> {
         if (pattern.isBlank()) return listOf("Formule vide")
         val issues = mutableListOf<String>()
         REF_ANY.findAll(pattern).forEach { m ->
@@ -63,8 +72,8 @@ object ComputedFields {
                 return@forEach
             }
             if (head == "systeme") {
-                val sys = BaseSchema.table(ctx, BaseSchema.SCINTOUT_ID)
-                if (sys == null) issues += "Table Système introuvable"
+                val sys = tableById(BaseSchema.LEGACY_SYSTEM_TABLE_ID)
+                if (sys == null) issues += "« {systeme.$second} » : la table Système n'existe plus — la valeur restera vide"
                 else if (sys.fields.none { it.id == second }) issues += "« systeme.$second » : champ inexistant dans Système"
                 return@forEach
             }
@@ -73,7 +82,7 @@ object ComputedFields {
                 ref == null -> issues += "Champ inconnu : {$head.$second}"
                 ref.type != FieldType.REFERENCE -> issues += "« $head » n'est pas un champ Référence"
                 else -> {
-                    val tgt = ref.refTable?.let { BaseSchema.table(ctx, it) }
+                    val tgt = ref.refTable?.let { tableById(it) }
                     if (tgt == null) issues += "Table cible de « $head » introuvable"
                     else if (tgt.fields.none { it.id == second }) issues += "« $head.$second » : champ inexistant dans « ${tgt.label} »"
                 }
@@ -97,9 +106,24 @@ object ComputedFields {
     }
 
     private fun systemeDefaultRow(ctx: Context): Pair<TableDef, BaseRow>? {
-        val t = BaseSchema.table(ctx, BaseSchema.SCINTOUT_ID) ?: return null
+        val t = BaseSchema.table(ctx, BaseSchema.LEGACY_SYSTEM_TABLE_ID) ?: return null
         val row = BaseTable.all(ctx, t.id).firstOrNull() ?: return null
         return t to row
+    }
+
+    /**
+     * Applique une formule à des références déjà résolues : [resolve] reçoit chaque clé
+     * (« champ », « ref.champ », « systeme.champ ») et rend sa valeur. Une clé non résolue
+     * (table héritée absente, ligne supprimée…) rend "" : le champ calculé reste vide, sans
+     * exception. Pure, testable en JVM.
+     */
+    internal fun applyFormula(pattern: String, resolve: (String) -> String): String {
+        if (pattern.isBlank()) return ""
+        val replaced = REF_ANY.replace(pattern) { m ->
+            val key = m.groupValues[1] + (m.groupValues[2].takeIf { it.isNotBlank() }?.let { ".$it" } ?: "")
+            resolve(key).trim()
+        }
+        return tidyFormulaResult(replaced)
     }
 
     /** Libellé d'affichage d'une ligne référencée (clé, sinon premier champ renseigné). */
@@ -153,15 +177,7 @@ object ComputedFields {
                 val line2 = listOf(cp, ville).filter { it.isNotBlank() }.joinToString(" ")
                 listOf(a, line2).filter { it.isNotBlank() }.joinToString(", ")
             }
-            FORMULA -> {
-                val pattern = spec.optString("pattern")
-                if (pattern.isBlank()) return ""
-                val replaced = REF_ANY.replace(pattern) { m ->
-                    val key = m.groupValues[1] + (m.groupValues[2].takeIf { it.isNotBlank() }?.let { ".$it" } ?: "")
-                    resolveRef(key, values, ctx, table, depth).trim()
-                }
-                tidyFormulaResult(replaced)
-            }
+            FORMULA -> applyFormula(spec.optString("pattern")) { key -> resolveRef(key, values, ctx, table, depth) }
             else -> ""
         }
     }

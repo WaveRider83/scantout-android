@@ -8,20 +8,17 @@ import org.junit.Test
 
 /**
  * Refus explicites : aucune opération de schéma ne se contente de « ne rien faire ».
- * La suppression d'une table système renvoie un motif affichable au lieu de sortir en silence.
+ * Depuis C11 il n'existe plus de table « système » : seule une table automatique reste protégée.
  */
 class TableGuardsTest {
 
-    private val system = TableDef("t_scantout", "Système", emptyList(), 0L, manualRows = true, system = true)
     private val auto = TableDef("t_ocr_captures", "Captures OCR", emptyList(), 0L, auto = true)
     private val free = TableDef("t_free", "IB", listOf(FieldDef("sn", "SN", key = true), FieldDef("modality", "Modality")))
 
     @Test
-    fun `suppression d'une table systeme refusee avec motif`() {
-        val reason = TableGuards.deleteRefusal(system)
-        assertNotNull(reason)
-        assertTrue(reason!!.contains("non supprimable"))
-        assertTrue(reason.contains("Système"))
+    fun `une table heritee t_scantout n est plus verrouillee`() {
+        val legacy = TableDef(BaseSchema.LEGACY_SYSTEM_TABLE_ID, "Système", emptyList(), 0L, manualRows = true)
+        assertNull(TableGuards.deleteRefusal(legacy))
     }
 
     @Test
@@ -64,7 +61,7 @@ class TableGuardsTest {
         assertTrue(ok.succeeded)
         assertNull(ok.refusal)
 
-        val refused: SchemaOp<Unit> = SchemaOp.Refused("Table système — non supprimable")
+        val refused: SchemaOp<Unit> = SchemaOp.Refused("Table automatique — non supprimable")
         assertFalse(refused.succeeded)
         assertTrue(refused.refusal!!.contains("non supprimable"))
         assertNull(refused.valueOrNull)

@@ -66,7 +66,7 @@ class TableSourceTest {
     @Test
     fun `TableDef liée en lecture seule survit à l'aller-retour`() {
         val t = TableDef(
-            "t_2", "Planning", emptyList(), 0L, auto = false, manualRows = false, system = false,
+            "t_2", "Planning", emptyList(), 0L, auto = false, manualRows = false,
             source = TableSource(TableSource.TYPE_SAF, uri = "content://p/1", displayName = "p.xlsx", lastSyncAt = 5L),
             readOnly = true,
         )

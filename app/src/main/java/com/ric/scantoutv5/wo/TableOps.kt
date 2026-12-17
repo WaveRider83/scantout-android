@@ -21,10 +21,12 @@ sealed class SchemaOp<out T> {
  */
 object TableGuards {
 
-    /** Table système (« Système ») : structure modifiable mais non supprimable. */
+    /**
+     * Table supprimable : seule une table automatique (gérée par l'app) reste protégée.
+     * Depuis C11 il n'existe plus de table « système » : aucune table libre n'est verrouillée.
+     */
     fun deleteRefusal(t: TableDef?): String? = when {
         t == null -> "Table introuvable — rien n'a été supprimé."
-        t.system -> "Table système « ${t.label} » — non supprimable : elle porte l'identité société/technicien des modèles."
         t.auto -> "Table automatique « ${t.label} » — gérée par l'app, non supprimable."
         else -> null
     }

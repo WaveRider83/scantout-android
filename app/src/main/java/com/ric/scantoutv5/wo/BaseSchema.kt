@@ -52,15 +52,13 @@ data class TableDef(
     val auto: Boolean = false,
     /** Si true : lignes modifiables (rétro-compat). */
     val manualRows: Boolean = false,
-    /** Table système (« Système ») : structure modifiable, non supprimable. */
-    val system: Boolean = false,
     /** Provenance si la table a été importée depuis un fichier (SAF ou lien de partage). Null = table libre. */
     val source: TableSource? = null,
     /** Lecture seule : aucune saisie utilisateur (l'import/rechargement reste permis). */
     val readOnly: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
-        .put("id", id).put("label", label).put("createdAt", createdAt).put("auto", auto).put("manualRows", manualRows).put("system", system)
+        .put("id", id).put("label", label).put("createdAt", createdAt).put("auto", auto).put("manualRows", manualRows)
         .apply {
             // N'écrire que ce qui existe : un schéma hérité garde exactement le même JSON à l'ouverture.
             source?.let { put("source", it.toJson()) }
@@ -73,7 +71,7 @@ data class TableDef(
             val fields = if (fs == null) emptyList() else (0 until fs.length()).map { FieldDef.fromJson(fs.getJSONObject(it)) }
             return TableDef(
                 o.getString("id"), o.getString("label"), fields, o.optLong("createdAt", 0L),
-                o.optBoolean("auto", false), o.optBoolean("manualRows", false), o.optBoolean("system", false),
+                o.optBoolean("auto", false), o.optBoolean("manualRows", false),
                 o.optJSONObject("source")?.let { TableSource.fromJson(it) },
                 o.optBoolean("readOnly", false),
             )
@@ -90,10 +88,7 @@ object BaseSchema {
     @Synchronized
     fun all(ctx: Context): List<TableDef> {
         val f = file(ctx)
-        if (!f.exists()) {
-            val seeded = seed(ctx)
-            return ensureScantout(ctx, seeded)
-        }
+        if (!f.exists()) return seed(ctx)
         val list = runCatching {
             val arr = JSONArray(f.readText())
             (0 until arr.length()).map { TableDef.fromJson(arr.getJSONObject(it)) }
@@ -103,48 +98,78 @@ object BaseSchema {
             android.util.Log.e("BaseSchema", "base_schema.json illisible — base laissée vide, fichier conservé", e)
             return emptyList()
         }
-        return ensureScantout(ctx, list)
+        return migrateLegacySystemTable(ctx, list)
     }
 
-    const val SCINTOUT_ID = "t_scantout"
+    /** Identifiant de la table héritée « Système » (« Scantout ») : supprimée du produit (C11), jamais recréée. */
+    const val LEGACY_SYSTEM_TABLE_ID = "t_scantout"
 
-    /** Table système « Système » : TVA + identité société/technicien. Structure modifiable, non supprimable, multi-lignes. La 1re ligne sert de ligne par défaut. */
-    private fun scantoutFields(): List<FieldDef> = listOf(
-        FieldDef("tva", "TVA intracom", FieldType.VAT),
-        FieldDef("technicien", "Technicien", FieldType.TEXT),
-        FieldDef("matricule", "Matricule", FieldType.TEXT),
-        FieldDef("telephone", "Téléphone", FieldType.PHONE),
-        FieldDef("email", "Email", FieldType.EMAIL),
-    )
+    /**
+     * C11 — la table « Système » n'est plus créée : plus aucune recréation à aucun chargement.
+     * Fonction pure (testable en JVM) : retire la table héritée d'un schéma, dans l'ordre, et
+     * laisse tout le reste intact. Idempotente : un schéma déjà nettoyé est rendu tel quel.
+     */
+    internal fun dropLegacySystemTable(tables: List<TableDef>): List<TableDef> =
+        if (tables.none { it.id == LEGACY_SYSTEM_TABLE_ID }) tables
+        else tables.filterNot { it.id == LEGACY_SYSTEM_TABLE_ID }
 
-    private fun ensureScantout(ctx: Context, list: List<TableDef>): List<TableDef> {
-        val existing = list.firstOrNull { it.id == SCINTOUT_ID }
-        if (existing != null) {
-            var changed = existing
-            if (!existing.system || existing.auto || !existing.manualRows) changed = changed.copy(system = true, auto = false, manualRows = true)
-            if (changed.label == "Scantout") changed = changed.copy(label = "Système")
-            val fOld = changed.fields.firstOrNull { it.id == "tva" }
-            if (fOld != null && fOld.label == "TVA") {
-                changed = changed.copy(fields = changed.fields.map { if (it.id == "tva") it.copy(label = "TVA intracom") else it })
-            }
-            if (changed.fields.any { it.id == "signature" }) {
-                changed = changed.copy(fields = changed.fields.filterNot { it.id == "signature" })
-            }
-            if (changed !== existing) {
-                val upgraded = list.map { if (it.id == SCINTOUT_ID) changed else it }
-                saveAll(ctx, upgraded)
-                return upgraded
-            }
-            return list
+    /**
+     * Migration idempotente jouée à chaque lecture du schéma : si une installation héritée porte
+     * encore « Système », elle est retirée du schéma, ses données sont **archivées** dans
+     * `files/_removed/` (jamais effacées sans trace) et les références qui la visaient sont
+     * nettoyées. Si elle est absente, rien n'est lu ni écrit.
+     */
+    private fun migrateLegacySystemTable(ctx: Context, tables: List<TableDef>): List<TableDef> {
+        val kept = dropLegacySystemTable(tables)
+        if (kept.size == tables.size) return tables
+        if (!saveAll(ctx, kept)) {
+            android.util.Log.e("BaseSchema", "migration « Système » : schéma non écrit — table laissée en place")
+            return tables
         }
-        val t = TableDef(SCINTOUT_ID, "Système", scantoutFields(), 0L, auto = false, manualRows = true, system = true)
-        val merged = list + t
-        saveAll(ctx, merged)
-        if (BaseTable.all(ctx, SCINTOUT_ID).isEmpty()) {
-            BaseTable.saveAll(ctx, SCINTOUT_ID,
-                listOf(BaseRow(BaseRow.newId(), emptyMap(), System.currentTimeMillis(), System.currentTimeMillis())))
+        archiveLegacySystemData(ctx)
+        val prefs = ctx.getSharedPreferences("wo_prefs", Context.MODE_PRIVATE)
+        if (prefs.getString("import_default_table_id", null) == LEGACY_SYSTEM_TABLE_ID) {
+            prefs.edit().remove("import_default_table_id").apply()
         }
-        return merged
+        runCatching { ImportProfiles2.removeForTable(ctx, LEGACY_SYSTEM_TABLE_ID) }
+        android.util.Log.i("BaseSchema", "migration C11 : table « Système » retirée du schéma, données archivées")
+        return kept
+    }
+
+    /** Nom d'archive d'un fichier de données hérité : `base_data_t_scantout.json` → `base_data_t_scantout_<horodatage>.json`. */
+    internal fun removedDataArchiveName(fileName: String, stamp: String): String {
+        val bak = if (fileName.endsWith(".bak")) ".bak" else ""
+        val main = fileName.removeSuffix(".bak")
+        val base = main.substringBeforeLast('.')
+        return base + "_" + stamp + main.removePrefix(base) + bak
+    }
+
+    /** Déplace (sans le supprimer) le fichier de données de la table héritée dans `files/_removed/`. */
+    private fun archiveLegacySystemData(ctx: Context) {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        archiveLegacyData(ctx.filesDir, stamp)
+    }
+
+    /**
+     * Cœur de l'archivage, sur un répertoire de fichiers (testable en JVM) : chaque fichier de
+     * données de la table héritée encore présent est **renommé** dans `_removed/` avec un
+     * horodatage. Aucun fichier n'est supprimé ; ré-appelé, il ne fait rien.
+     */
+    internal fun archiveLegacyData(filesDir: File, stamp: String) {
+        val dir = File(filesDir, "_removed")
+        for (name in listOf("base_data_$LEGACY_SYSTEM_TABLE_ID.json", "base_data_$LEGACY_SYSTEM_TABLE_ID.json.bak")) {
+            val src = File(filesDir, name)
+            if (!src.exists()) continue
+            val archived = runCatching {
+                if (!dir.exists() && !dir.mkdirs()) return@runCatching false
+                val dst = File(dir, removedDataArchiveName(name, stamp))
+                src.renameTo(dst) || run { src.copyTo(dst, overwrite = true); src.delete() }
+            }.getOrElse { e ->
+                android.util.Log.e("BaseSchema", "archivage de $name impossible", e)
+                false
+            }
+            if (!archived) android.util.Log.e("BaseSchema", "archivage de $name impossible — fichier laissé en place")
+        }
     }
 
     /** Écriture atomique (temp + rename) avec .bak de l'ancienne version. @return false si rien n'a pu être écrit. */
@@ -209,7 +234,7 @@ object BaseSchema {
 
     /**
      * Suppression d'une table + sa table de données JSON.
-     * Ne sort jamais en silence : le refus (table système/automatique/introuvable, écriture
+     * Ne sort jamais en silence : le refus (table automatique/introuvable, écriture
      * impossible) est renvoyé avec son motif pour que l'UI l'affiche.
      */
     @Synchronized

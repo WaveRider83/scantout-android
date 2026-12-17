@@ -1,24 +1,24 @@
 package com.ric.scantoutv5.wo
 
 /**
- * Cibles d'import autorisées : une table **système** (« Système ») ou **automatique**
- * (« Captures OCR », régénérée par l'app) n'est jamais une cible d'import.
+ * Cibles d'import autorisées : une table **automatique** (« Captures OCR », régénérée par
+ * l'app) n'est jamais une cible d'import.
  *
  * Isolé de Compose pour être testable en JVM : un import ne doit jamais pouvoir écrire
- * dans la table système, et une préférence `import_default_table_id` pointant sur une
- * table système ou disparue doit être traitée comme absente (l'utilisateur choisit).
+ * dans une table gérée par l'app, et une préférence `import_default_table_id` pointant sur
+ * une table disparue doit être traitée comme absente (l'utilisateur choisit).
  */
 object ImportTargets {
 
-    /** Vrai si la table peut recevoir des lignes importées. */
-    fun isTarget(t: TableDef): Boolean = !t.system && !t.auto
+    /** Table automatique (« Captures OCR », régénérée par l'app) : jamais une cible d'import. */
+    fun isTarget(t: TableDef): Boolean = !t.auto
 
     /** Tables libres d'un schéma, dans l'ordre du schéma (seules cibles d'import proposées). */
     fun of(tables: List<TableDef>): List<TableDef> = tables.filter { isTarget(it) }
 
     /**
-     * Table cible désignée par l'identifiant mémorisé, ou null si elle est absente,
-     * système, automatique — auquel cas aucun défaut n'est appliqué : l'utilisateur choisit.
+     * Table cible désignée par l'identifiant mémorisé, ou null si elle est absente ou
+     * automatique — auquel cas aucun défaut n'est appliqué : l'utilisateur choisit.
      */
     fun resolve(tables: List<TableDef>, savedId: String?): TableDef? =
         savedId?.let { id -> of(tables).firstOrNull { it.id == id } }
@@ -28,6 +28,6 @@ object ImportTargets {
 
     /** Explication affichée quand aucune table cible n'est sélectionnée. */
     const val NO_TARGET_HINT =
-        "Aucune table cible choisie : les tables système et automatiques ne reçoivent jamais d'import. " +
+        "Aucune table cible choisie : une table automatique ne reçoit jamais d'import. " +
             "Choisis une table libre, ou crées-en une (＋ Table)."
 }

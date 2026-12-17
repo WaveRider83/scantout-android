@@ -7,42 +7,42 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Cibles d'import : une table système (« Système ») ou automatique (Captures OCR) n'en est
- * jamais une, et une préférence `import_default_table_id` qui pointe dessus vaut « absente ».
- * Régression : un import écrit par erreur dans « Système » a pollué le schéma de 31 champs
- * et la suppression de la table ne produisait aucun effet visible.
+ * Cibles d'import : une table automatique (« Captures OCR ») n'en est jamais une, et une
+ * préférence `import_default_table_id` qui pointe sur une table absente vaut « absente ».
+ *
+ * Depuis C11 la table « Système » n'existe plus du tout : elle n'est plus dans le schéma,
+ * donc `resolve("t_scantout")` rend null par absence, sans drapeau dédié.
  */
 class ImportTargetsTest {
 
-    private val system = TableDef("t_scantout", "Système", emptyList(), 0L, auto = false, manualRows = true, system = true)
     private val auto = TableDef("t_ocr_captures", "Captures OCR", emptyList(), 0L, auto = true)
     private val free = TableDef("t_free", "IB", emptyList(), 0L).copy(fields = listOf(FieldDef("sn", "SN", key = true)))
     private val otherFree = TableDef("t_free2", "Machines", emptyList(), 0L)
-    private val schema = listOf(system, auto, free, otherFree)
+    private val schema = listOf(auto, free, otherFree)
 
     @Test
-    fun `les tables systeme et automatique ne sont pas des cibles`() {
-        assertFalse(ImportTargets.isTarget(system))
+    fun `une table automatique n est pas une cible, une table libre oui`() {
         assertFalse(ImportTargets.isTarget(auto))
         assertTrue(ImportTargets.isTarget(free))
+        assertTrue(ImportTargets.isTarget(otherFree))
     }
 
     @Test
     fun `la liste des cibles ne contient que les tables libres`() {
         val targets = ImportTargets.of(schema)
         assertEquals(listOf("t_free", "t_free2"), targets.map { it.id })
-        assertTrue(targets.none { it.system || it.auto })
+        assertTrue(targets.none { it.auto })
     }
 
     @Test
     fun `un schema sans table libre ne propose aucune cible`() {
-        assertTrue(ImportTargets.of(listOf(system, auto)).isEmpty())
+        assertTrue(ImportTargets.of(listOf(auto)).isEmpty())
     }
 
     @Test
-    fun `resolution de la table par defaut - table systeme vaut absente`() {
-        assertNull(ImportTargets.resolve(schema, "t_scantout"))
-        assertNull(ImportTargets.resolveId(schema, "t_scantout"))
+    fun `la table heritee Systeme est absente du schema et jamais resolue`() {
+        assertNull(ImportTargets.resolve(schema, BaseSchema.LEGACY_SYSTEM_TABLE_ID))
+        assertNull(ImportTargets.resolveId(schema, BaseSchema.LEGACY_SYSTEM_TABLE_ID))
     }
 
     @Test
@@ -66,7 +66,7 @@ class ImportTargetsTest {
 
     @Test
     fun `l absence de cible est expliquee`() {
-        assertTrue(ImportTargets.NO_TARGET_HINT.contains("système"))
+        assertTrue(ImportTargets.NO_TARGET_HINT.contains("automatique"))
         assertTrue(ImportTargets.NO_TARGET_HINT.contains("Choisis une table libre"))
     }
 }

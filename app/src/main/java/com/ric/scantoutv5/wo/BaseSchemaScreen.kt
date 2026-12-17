@@ -57,12 +57,11 @@ fun BaseSchemaScreen(onClose: () -> Unit) {
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(if (t.auto) "⚙ ${t.label}" else t.label, fontWeight = FontWeight.SemiBold)
-                                    if (t.system) Text("SYSTÈME", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
                                 Text(t.fields.joinToString(" · ") { it.label }.ifBlank { "Aucun champ" },
                                     style = MaterialTheme.typography.bodySmall, maxLines = 2,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(if (t.auto) "Table automatique — alimentée par les captures OCR" else "${BaseTable.all(context, t.id).size} ligne(s)${if (t.system) " · modifiable, non supprimable" else ""}${if (t.source != null) " · liée à un classeur" else ""}${if (t.readOnly) " · 🔒 lecture seule" else ""}",
+                                Text(if (t.auto) "Table automatique — alimentée par les captures OCR" else "${BaseTable.all(context, t.id).size} ligne(s)${if (t.source != null) " · liée à un classeur" else ""}${if (t.readOnly) " · 🔒 lecture seule" else ""}",
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             }
                             Icon(if (t.auto) Icons.Default.Lock else Icons.Default.ChevronRight, contentDescription = null)
@@ -125,16 +124,8 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                 value = name, onValueChange = { name = it; if (!locked) { BaseSchema.renameTable(context, table.id, it); onChanged() } },
                 modifier = Modifier.weight(1f), singleLine = true, label = { Text("Nom de la table") }, readOnly = locked,
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
-            // Jamais d'action masquée sans explication : une table système dit pourquoi elle reste.
-            if (table.system) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
-                    Icon(Icons.Default.Lock, contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Table système — non supprimable", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } else if (!locked) {
+            // Seule une table automatique (gérée par l'app) échappe à la suppression.
+            if (!locked) {
                 IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
             }
         }
@@ -268,7 +259,7 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                                 label = { Text("Table cible") }, modifier = Modifier.fillMaxWidth().menuAnchor().padding(top = 4.dp))
                             ExposedDropdownMenu(expanded = refOpen, onDismissRequest = { refOpen = false }) {
                                 otherTables.forEach { t2 ->
-                                    DropdownMenuItem(text = { Text(t2.label + if (t2.system) " (système)" else "") }, onClick = { refTarget = t2.id; refOpen = false })
+                                    DropdownMenuItem(text = { Text(t2.label) }, onClick = { refTarget = t2.id; refOpen = false })
                                 }
                             }
                         }
@@ -306,15 +297,6 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 textFields.forEach { f ->
                                     AssistChip(onClick = { formula += "{" + f.id + "}" }, label = { Text(f.label, style = MaterialTheme.typography.labelSmall) })
-                                }
-                            }
-                            val sysTable = BaseSchema.table(context, BaseSchema.SCINTOUT_ID)
-                            if (sysTable != null) {
-                                Text("Table Système :", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
-                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    sysTable.fields.forEach { f ->
-                                        AssistChip(onClick = { formula += "{systeme." + f.id + "}" }, label = { Text("Système · " + f.label, style = MaterialTheme.typography.labelSmall) })
-                                    }
                                 }
                             }
                             textFields.filter { it.type == FieldType.REFERENCE }.forEach { rf ->
@@ -409,7 +391,7 @@ private fun FieldRow(table: TableDef, field: FieldDef, onChanged: () -> Unit) {
                 }
                 DropdownMenu(expanded = refEditOpen, onDismissRequest = { refEditOpen = false }) {
                     allTables.forEach { t2 ->
-                        DropdownMenuItem(text = { Text(t2.label + if (t2.system) " (système)" else "") }, onClick = {
+                        DropdownMenuItem(text = { Text(t2.label) }, onClick = {
                             BaseSchema.updateField(context, table.id, field.id, refTable = t2.id, setRefTable = true); refEditOpen = false; onChanged()
                         })
                     }
