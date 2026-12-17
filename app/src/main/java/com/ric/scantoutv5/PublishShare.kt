@@ -332,13 +332,18 @@ object PublishShare {
     fun isCompressed(name: String): Boolean = name.contains(COMPRESSED_SUFFIX + ".")
 
     /** Compte d'un lot image : originaux, compressés, volume total — ce que l'écran annonce. */
-    data class Tally(val originals: Int, val compressed: Int, val bytes: Long) {
-        val total: Int get() = originals + compressed
+    data class Tally(val originals: Int, val compressed: Int, val documents: Int, val bytes: Long) {
+        val total: Int get() = originals + compressed + documents
     }
+
+    /** Extensions comptées comme images : les seules à avoir un dérivé compressé. */
+    fun isImage(name: String): Boolean =
+        name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic")
 
     fun tally(items: List<PublishItem>): Tally {
         val compressed = items.count { isCompressed(it.name) }
-        return Tally(items.size - compressed, compressed, totalBytes(items))
+        val images = items.count { isImage(it.name) }
+        return Tally(images - compressed, compressed, items.size - images, totalBytes(items))
     }
 
     /** Récapitulatif APRÈS envoi : par groupe, le dossier visé puis les fichiers réellement partis. */

@@ -215,6 +215,7 @@ fun GroupPublishSection(groupId: String) {
                     Text(
                         "Ce qui part — ${t.originals} original(aux)" +
                             (if (t.compressed < t.originals) " + ${t.compressed} compressé(s) (certains manquent)" else " + ${t.compressed} compressé(s)") +
+                            (if (t.documents > 0) " + ${t.documents} fichier(s) texte/HTML" else "") +
                             ", ${formatBytes(t.bytes)} :",
                         style = MaterialTheme.typography.bodyMedium,
                     )

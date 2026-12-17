@@ -521,7 +521,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
  * fiche NDF ([TicketsStore]), notes dynamiques ([CaptureNotes]), texte OCR et image rendue
  * (rotation + recadrage effectif, comme le PDF).
  */
-private fun buildShareHtml(
+internal fun buildShareHtml(
     context: android.content.Context,
     files: List<File>,
     baseName: String,

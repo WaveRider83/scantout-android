@@ -68,6 +68,10 @@ object PublishToCloud {
      */
     fun prepare(context: Context, scope: PublishScopeKind, activeGroupId: String?): Plan = runCatching {
         val dir = File(context.filesDir, PublishShare.DIR).apply { mkdirs() }
+        // Le staging ne contient QUE le lot courant : on efface les copies du lot précédent.
+        // Ce sont des copies générées par l'app dans son propre dossier (jamais les captures) ;
+        // sans ça, un ancien lot (PDF compris) s'accumule et fausse les comptes affichés.
+        runCatching { dir.listFiles()?.forEach { it.delete() } }
         val staged = mutableListOf<PublishItem>()
 
         if (scope == PublishScopeKind.GROUPE_COURANT) {
@@ -85,6 +89,27 @@ object PublishToCloud {
                 dir,
             )
             staged += PublishShare.plan(copies, activeGroupId, groupName, folder)
+
+            // Un .txt par capture : le texte OCR, même nom que l'image. Une capture sans OCR
+            // n'écrit rien — pas de fichier vide qui laisserait croire à un texte absent côté drive.
+            for (page in pages) {
+                val txt = runCatching { OcrSelectionStore.textOf(context, page) }.getOrNull()?.trim()
+                if (txt.isNullOrEmpty()) continue
+                val stem = page.substringBeforeLast('.', page)
+                val out = File(dir, PublishShare.flatName("$stem.txt"))
+                runCatching { out.writeText(txt, Charsets.UTF_8) }
+                staged += PublishShare.plan(listOf(out), activeGroupId, groupName, folder)
+            }
+
+            // Le HTML de synthèse du groupe : celui du partage de groupe, réutilisé tel quel.
+            val originals = pages.map { File(CapturesStore.scansDir(context), it) }
+            val html = buildShareHtml(context, originals, groupName ?: "groupe")
+            if (html != null) {
+                val out = File(dir, PublishShare.flatName(html.name))
+                if (runCatching { html.copyTo(out, overwrite = true) }.isSuccess) {
+                    staged += PublishShare.plan(listOf(out), activeGroupId, groupName, folder)
+                }
+            }
             Plan(scope, folder, groupName, staged)
         } else {
             for (fiche in ExportOneDrive.fichePdfs(context)) {
