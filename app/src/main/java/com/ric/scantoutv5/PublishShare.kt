@@ -94,7 +94,7 @@ object PublishShare {
      */
     fun actionFor(count: Int): String = if (count == 1) ACTION_SEND else ACTION_SEND_MULTIPLE
 
-    /** Type du lot : le type commun s'il est unique, sinon `*\/*` (jamais un type mensonger). */
+    /** Type du lot : le type commun s'il est unique, sinon le générique tous-types (jamais un type mensonger). */
     fun typeFor(items: List<PublishItem>): String {
         if (items.isEmpty()) return MIME_MIXED
         val types = items.map { it.mime }.distinct()

@@ -53,7 +53,7 @@ object PublishToCloud {
 
     /**
      * Intent de partage : `ACTION_SEND` pour un seul fichier, `ACTION_SEND_MULTIPLE` au-delà,
-     * type réel du lot (commun, sinon `*\/*`), URI `FileProvider` en lecture seule.
+     * type réel du lot (commun, sinon le générique tous-types), URI `FileProvider` en lecture seule.
      *
      * `ClipData` porte les mêmes URI : sans lui, les cibles qui lisent le presse-papiers de
      * partage (dont l'app OneDrive selon la version) ne reçoivent pas le droit de lecture.
