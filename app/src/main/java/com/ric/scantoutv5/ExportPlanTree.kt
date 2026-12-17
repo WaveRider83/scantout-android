@@ -1,0 +1,54 @@
+package com.ric.scantoutv5
+
+/**
+ * Plan d'export local : l'arborescence des groupes aplatie en profondeur (DFS), parents d'abord.
+ *
+ * Décision Ric (18/12/2026) : **un groupe = un dossier, même vide**. Un groupe sans capture doit
+ * produire SON dossier (et celui de ses ancêtres) dans l'export, sans qu'on y invente de fichier.
+ * Le plan liste donc TOUS les groupes, avec ou sans `pages` ; c'est l'écriture (`ExportOneDrive`
+ * → `writeGroup`) qui décide de ne déposer aucun fichier dans un groupe vide.
+ *
+ * Fonction pure (aucun Android) : testable en JVM, `ExportPlanTreeTest`.
+ */
+internal data class ExportGroupPlan(
+    val id: String,
+    /** Nom brut du groupe (le repli/nettoyage des segments se fait à l'écriture). */
+    val name: String,
+    /** Fil d'Ariane, parents d'abord : la suite de dossiers à créer sous la racine choisie. */
+    val crumbs: List<String>,
+    val pages: List<String>,
+    val notes: String?,
+) {
+    /** Groupe sans capture : son dossier existe, il reste vide (aucun PDF/HTML inventé). */
+    val isEmpty: Boolean get() = pages.isEmpty()
+}
+
+/** Coût de progression d'un groupe : 1 cran pour un dossier vide, le reste au prorata des captures. */
+internal fun exportPlanWeight(plan: ExportGroupPlan): Int =
+    if (plan.isEmpty) 1 else plan.pages.size * 3 + 2
+
+/**
+ * Tous les groupes, en profondeur, parents avant enfants, frères dans l'ordre de création.
+ *
+ * Les groupes non vides comme les vides sont retenus : c'est la seule façon d'obtenir une
+ * arborescence exportée = miroir de l'arbre des groupes (y compris les feuilles vides).
+ */
+internal fun planExportTree(groups: List<CaptureGroup>): List<ExportGroupPlan> {
+    val byParent = groups.groupBy { it.parentId }
+    val out = mutableListOf<ExportGroupPlan>()
+    fun walk(parentId: String?, prefix: List<String>) {
+        (byParent[parentId] ?: emptyList()).sortedBy { it.createdAt }.forEach { g ->
+            val crumbs = prefix + g.name
+            out += ExportGroupPlan(
+                id = g.id,
+                name = g.name,
+                crumbs = crumbs,
+                pages = g.pages,
+                notes = g.notes.trim().takeIf { it.isNotBlank() },
+            )
+            walk(g.id, crumbs)
+        }
+    }
+    walk(null, emptyList())
+    return out
+}
