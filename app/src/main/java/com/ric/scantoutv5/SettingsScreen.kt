@@ -159,8 +159,10 @@ fun SettingsScreen(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "L'envoi vers le cloud se lance depuis l'historique (bouton nuage) ou par « Actualiser maintenant » " +
-                            "ci-dessus. La restauration et l'arborescence par groupe viendront ensuite : rien n'est " +
-                            "supprimé sur le Drive par l'application.",
+                            "ci-dessus. La restauration et l'arborescence par groupe viendront ensuite. " +
+                            "Attention : la synchro est aujourd'hui un miroir — un fichier déjà présent sur le Drive " +
+                            "et absent de l'application y est supprimé, et le résultat de la synchro l'indique " +
+                            "(« N supprimé(s) »).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -75,6 +75,29 @@ object PublishFolder {
     fun resolveEffective(vararg candidates: String?): String? =
         candidates.firstOrNull { !it.isNullOrBlank() }
 
+    /** Clé courante de la cible de publication (écrite par la sélection de Ric). */
+    const val KEY_PUBLISH_FOLDER: String = "publish_folder_uri"
+
+    /** Ancienne clé de l'export OneDrive — repli en lecture uniquement. */
+    const val KEY_ONEDRIVE_URI: String = "onedrive_tree_uri"
+
+    /** Ancienne cible des bons de travail (fiche WO) — repli en lecture uniquement. */
+    const val KEY_OUT_DIR: String = "out_dir_uri"
+
+    /**
+     * TOUTES les clés qui portent la cible, dans l'ordre de résolution.
+     *
+     * La lecture ([resolveFromPrefs]) et l'oubli (`Settings.setPublishTarget(context, null)`)
+     * passent par cette seule liste : un niveau ne peut donc pas être lu sans être effacé au
+     * moment de l'oubli (défaut trouvé en revue round 1 : `out_dir_uri` survivait à « Oublier »
+     * et redevenait la cible effective dans la fiche WO et dans l'export).
+     */
+    val TARGET_KEYS: List<String> = listOf(KEY_PUBLISH_FOLDER, KEY_ONEDRIVE_URI, KEY_OUT_DIR)
+
+    /** Résout la cible effective depuis un lecteur de préférences, dans l'ordre de [TARGET_KEYS]. */
+    fun resolveFromPrefs(read: (String) -> String?): String? =
+        resolveEffective(*TARGET_KEYS.map(read).toTypedArray())
+
     /** Libellé d'état, tel qu'affiché (source unique pour l'écran et les tests). */
     fun stateLabel(state: PublishFolderState): String = when (state) {
         PublishFolderState.NON_DEFINI -> "Non défini"

@@ -21,10 +21,10 @@ object Settings {
     private const val KEY_ORDER_ASC_MIGRATED = "order_asc_migrated_v1"
     private const val KEY_MANUAL_ORDER = "manual_order"
     private const val KEY_HAPTICS = "haptics_enabled"
-    private const val KEY_ONEDRIVE_URI = "onedrive_tree_uri"
-    private const val KEY_PUBLISH_FOLDER = "publish_folder_uri"
+    private const val KEY_ONEDRIVE_URI = PublishFolder.KEY_ONEDRIVE_URI
+    private const val KEY_PUBLISH_FOLDER = PublishFolder.KEY_PUBLISH_FOLDER
     /** Ancienne cible des bons de travail (fiche WO) — PLUS JAMAIS écrite, lue pour migration. */
-    private const val KEY_OUT_DIR = "out_dir_uri"
+    private const val KEY_OUT_DIR = PublishFolder.KEY_OUT_DIR
     private const val KEY_PUBLISH_AUTO_ON_OPEN = "publish_auto_on_open"
     private const val KEY_ONEDRIVE_LAST_TS = "onedrive_last_sync_ts"
     private const val KEY_ONEDRIVE_LAST_MSG = "onedrive_last_sync_msg"
@@ -229,8 +229,10 @@ object Settings {
      * pour ne perdre aucun réglage existant, puis seront retirées. Personne ne doit relire ces
      * clés séparément : c'est ce qui avait produit « l'écran qui ne pilote rien » (revue C9).
      */
-    fun publishTargetUri(context: Context): String? =
-        PublishFolder.resolveEffective(publishFolderUri(context), oneDriveTreeUri(context), legacyOutDirUri(context))
+    fun publishTargetUri(context: Context): String? {
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return PublishFolder.resolveFromPrefs { p.getString(it, null) }
+    }
 
     /** Ancienne cible des bons de travail (`out_dir_uri`) — lecture seule, migration en cours. */
     fun legacyOutDirUri(context: Context): String? =
@@ -247,16 +249,18 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_PUBLISH_AUTO_ON_OPEN, value).apply()
 
     /**
-     * Écrit le dossier de publication : clé neuve + miroir de compatibilité `onedrive_tree_uri`
-     * (conservée jusqu'à l'unification `t_58fd9e4b`). `null` efface les deux : « Oublier » doit
-     * être un vrai oubli, sinon l'export retomberait sur l'ancienne valeur que l'écran ne montre plus.
+     * Écrit le dossier de publication : clé courante + miroir de compatibilité `onedrive_tree_uri`.
+     *
+     * `null` = « Oublier » : efface **tous** les niveaux de [PublishFolder.TARGET_KEYS], y compris
+     * l'ancienne `out_dir_uri`. Ne vider que les deux premières laissait le 3e niveau gagner à la
+     * relecture : l'ancien dossier revenait dans la fiche WO et l'export continuait d'écrire dedans
+     * alors que l'écran affichait « Non défini » (revue round 1). Une sélection neuve efface aussi
+     * les niveaux hérités, sinon un oubli ultérieur les ferait réapparaître.
      */
     fun setPublishTarget(context: Context, value: String?) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
-            if (value == null) {
-                remove(KEY_PUBLISH_FOLDER)
-                remove(KEY_ONEDRIVE_URI)
-            } else {
+            PublishFolder.TARGET_KEYS.forEach { remove(it) }
+            if (value != null) {
                 putString(KEY_PUBLISH_FOLDER, value)
                 putString(KEY_ONEDRIVE_URI, value)
             }

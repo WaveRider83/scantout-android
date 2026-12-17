@@ -201,4 +201,32 @@ class PublishFolderTest {
         assertNull(PublishFolder.resolveEffective(null, "", "  "))
         assertNull(PublishFolder.resolveEffective())
     }
+
+    // ---- « Oublier le répertoire » (revue round 1) ----
+
+    @Test
+    fun les_cibles_lues_et_oubliees_sont_les_memes_trois_niveaux() {
+        // Garantit que la résolution et l'oubli partagent la même liste, dans le même ordre.
+        assertEquals(
+            listOf("publish_folder_uri", "onedrive_tree_uri", "out_dir_uri"),
+            PublishFolder.TARGET_KEYS,
+        )
+    }
+
+    @Test
+    fun oublier_efface_les_trois_niveaux_et_ne_laisse_aucune_cible() {
+        // État d'une installation migrée : les trois clés coexistent.
+        val prefs = mutableMapOf(
+            PublishFolder.KEY_PUBLISH_FOLDER to docs,
+            PublishFolder.KEY_ONEDRIVE_URI to legacyTree,
+            PublishFolder.KEY_OUT_DIR to legacyOutDir,
+        )
+        assertEquals(docs, PublishFolder.resolveFromPrefs { prefs[it] })
+
+        // « Oublier » = Settings.setPublishTarget(context, null) : il efface TARGET_KEYS entièrement.
+        PublishFolder.TARGET_KEYS.forEach { prefs.remove(it) }
+
+        // Avant correctif, out_dir_uri survivait et redevenait la cible effective.
+        assertNull(PublishFolder.resolveFromPrefs { prefs[it] })
+    }
 }

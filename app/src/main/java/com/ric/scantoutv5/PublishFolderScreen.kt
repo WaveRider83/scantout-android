@@ -323,7 +323,7 @@ fun PublishFolderSection() {
             text = {
                 Text(
                     "Le répertoire de publication enregistré sera effacé et l'état repassera à « Non défini ». " +
-                        "Aucune capture, aucun groupe et aucun fichier n'est supprimé — ni du téléphone, ni du cloud."
+                        "Cette action ne supprime aucune capture, aucun groupe et aucun fichier — ni du téléphone, ni du cloud."
                 )
             },
             confirmButton = {
