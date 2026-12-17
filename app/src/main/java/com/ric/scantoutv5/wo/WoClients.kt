@@ -138,7 +138,7 @@ object WoClients {
 
     private fun ensureNoteField(ctx: Context, table: TableDef): TableDef =
         if (noteField(table) != null) table
-        else BaseSchema.addField(ctx, table.id, NOTE_LABEL, FieldType.TEXT)?.let { BaseSchema.table(ctx, table.id) } ?: table
+        else BaseSchema.addField(ctx, table.id, NOTE_LABEL, FieldType.TEXT).valueOrNull?.let { BaseSchema.table(ctx, table.id) } ?: table
 
     /** Lit l'ancien fichier, qu'il soit encore actif ou déjà renommé en .migrated. */
     private fun readLegacy(ctx: Context): Pair<List<WoClient>, Boolean> {

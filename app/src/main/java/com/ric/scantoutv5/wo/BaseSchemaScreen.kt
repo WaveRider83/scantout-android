@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ric.scantoutv5.CopyIconButton
+import com.ric.scantoutv5.AppToast
 
 /** Éditeur du modèle de base : tables, champs, clés. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,7 +96,13 @@ fun BaseSchemaScreen(onClose: () -> Unit) {
             onDismissRequest = { deleteTarget = null },
             title = { Text("Supprimer la table ?") },
             text = { Text("« ${t.label} » et ses ${BaseTable.all(context, t.id).size} ligne(s) seront supprimées définitivement. Les jetons liés à cette table dans les modèles seront marqués « orphelins » dans le mapping (rien n'est perdu côté modèle).") },
-            confirmButton = { TextButton(onClick = { BaseSchema.deleteTable(context, t.id); deleteTarget = null; editingTableId = null; revision++ }) { Text("Supprimer") } },
+            confirmButton = { TextButton(onClick = {
+                val res = BaseSchema.deleteTable(context, t.id)
+                res.refusal?.let { AppToast.post(it) }
+                deleteTarget = null
+                if (res.succeeded) editingTableId = null
+                revision++
+            }) { Text("Supprimer") } },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Annuler") } },
         )
     }
@@ -118,7 +125,18 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                 value = name, onValueChange = { name = it; if (!locked) { BaseSchema.renameTable(context, table.id, it); onChanged() } },
                 modifier = Modifier.weight(1f), singleLine = true, label = { Text("Nom de la table") }, readOnly = locked,
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
-            if (!locked && !table.system) IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
+            // Jamais d'action masquée sans explication : une table système dit pourquoi elle reste.
+            if (table.system) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+                    Icon(Icons.Default.Lock, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Table système — non supprimable", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else if (!locked) {
+                IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
+            }
         }
         // Liaison à un fichier : provenance + lecture seule
         Row(
@@ -349,6 +367,7 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                     else -> ComputedFields.specAddressFull(addrField!!, cpField!!, villeField!!)
                 }
                 BaseSchema.addField(context, table.id, label, type, key && type != FieldType.COMPUTED, if (type == FieldType.VAT && lookup) lookupSrc else null, computed, if (type == FieldType.REFERENCE) refTarget else null)
+                    .refusal?.let { AppToast.post(it) }
                 showAddField = false; onChanged()
             }, enabled = label.isNotBlank() && (type != FieldType.VAT || !lookup || lookupSrc != null) &&
                 (type != FieldType.REFERENCE || refTarget != null) &&
@@ -403,7 +422,10 @@ private fun FieldRow(table: TableDef, field: FieldDef, onChanged: () -> Unit) {
                     tint = if (field.key) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
             }
         }
-        IconButton(modifier = Modifier.size(48.dp), onClick = { BaseSchema.deleteField(context, table.id, field.id); onChanged() }) {
+        IconButton(modifier = Modifier.size(48.dp), onClick = {
+            BaseSchema.deleteField(context, table.id, field.id).refusal?.let { AppToast.post(it) }
+            onChanged()
+        }) {
             Icon(Icons.Default.Delete, contentDescription = "Supprimer le champ", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
         }
     }

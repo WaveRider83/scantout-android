@@ -1439,11 +1439,17 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                 }
                 Text("Import", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 SectionCard("Table cible par défaut") {
-                    Text("Table présélectionnée à l'ouverture de l'import.", style = MaterialTheme.typography.bodySmall)
+                    Text("Table présélectionnée à l'ouverture de l'import. Les tables système et automatiques n'en sont jamais.", style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(6.dp))
-                    baseTables.forEach { t ->
+                    // Même règle qu'à l'import : une table système/automatique n'est jamais une cible.
+                    val importTargets = ImportTargets.of(baseTables)
+                    if (importTargets.isEmpty()) {
+                        Text("Aucune table libre : crée une table dans « Modèle de données » pour pouvoir importer.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    importTargets.forEach { t ->
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            RadioButton(selected = importTarget == t.id || (importTarget == null && t.id == baseTables.firstOrNull()?.id),
+                            RadioButton(selected = importTarget == t.id,
                                 onClick = { prefs.edit().putString("import_default_table_id", t.id).apply(); ocrSyncTick++ })
                             Text(t.label, style = MaterialTheme.typography.bodyMedium)
                         }

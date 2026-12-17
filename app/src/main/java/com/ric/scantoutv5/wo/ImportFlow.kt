@@ -97,10 +97,23 @@ fun ImportFlow(
     var rows by remember { mutableStateOf<List<List<String>>?>(null) }
     var sheetName by remember { mutableStateOf("") }
 
-    var tableId by remember { mutableStateOf(context.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE).getString("import_default_table_id", null)) }
     var tableNonce by remember { mutableStateOf(0) }
-    val tables = remember(tableNonce) { BaseSchema.all(context) }
-    val currentTable = tables.find { it.id == tableId } ?: tables.firstOrNull()
+    val allTables = remember(tableNonce) { BaseSchema.all(context) }
+    // Cibles d'import = tables LIBRES uniquement : une table système (« Système ») ou automatique
+    // (« Captures OCR ») n'est jamais une cible. Un import ne peut donc plus polluer le schéma système.
+    val tables = remember(tableNonce) { ImportTargets.of(allTables) }
+    // Préférence mémorisée ignorée si elle désigne une table système, automatique ou supprimée :
+    // elle vaut alors « absente » et l'utilisateur doit choisir une table libre.
+    var tableId by remember {
+        mutableStateOf(
+            ImportTargets.resolveId(
+                allTables,
+                context.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE)
+                    .getString("import_default_table_id", null)
+            )
+        )
+    }
+    val currentTable = ImportTargets.resolve(allTables, tableId)
 
     var mapping by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var tableWidth by remember { mutableStateOf(0) }
@@ -201,8 +214,8 @@ fun ImportFlow(
             current = item
             currentName = result.first
             sheets = result.second
-            val t = tables.firstOrNull { it.id == tableId } ?: tables.firstOrNull()
-            if (t != null && tableId == null) tableId = t.id
+            val t = ImportTargets.resolve(allTables, tableId)
+            if (t != null) tableId = t.id
             readOnlyChoice = if (reloadTableId != null) (t?.readOnly ?: true) else ImportPolicy.defaultReadOnly(item.kind, t)
             importWarnAck = false
             val chosen = preferredSheet?.let { s -> result.second.firstOrNull { it.first == s }?.first }
@@ -449,8 +462,8 @@ fun ImportFlow(
                 LazyColumn {
                     items(sheets ?: emptyList()) { (name, data) ->
                         Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable {
-                            val t = currentTable ?: tables.firstOrNull()
-                            if (t != null && tableId == null) tableId = t.id
+                            val t = currentTable
+                            if (t != null) tableId = t.id
                             resetMappingFor(t, sheets!!, name)
                         }) {
                             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -482,7 +495,9 @@ fun ImportFlow(
                         val label = headerLabels.getOrElse(col) { "" }.ifBlank { "Colonne ${colLetter(col)}" }
                         val existing = BaseSchema.all(context).find { it.id == t.id }?.fields
                             ?.firstOrNull { normHeaderEq(it.label, label) }
-                        val field = existing ?: BaseSchema.addField(context, t.id, label, FieldType.TEXT)
+                        val created = if (existing != null) null else BaseSchema.addField(context, t.id, label, FieldType.TEXT)
+                        created?.refusal?.let { AppToast.post("Colonne « $label » : $it") }
+                        val field = existing ?: created?.valueOrNull
                         if (field != null) finalMapping[col] = field.id
                     }
                 }
@@ -570,7 +585,7 @@ fun ImportFlow(
             }
         }
 
-        // --- Choix de la table cible ---
+        // --- Choix de la table cible (tables libres uniquement) ---
         Text("Table cible", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             tables.forEach { t ->
@@ -584,6 +599,12 @@ fun ImportFlow(
                 }, label = { Text(t.label) })
             }
             FilterChip(selected = false, onClick = { showNewTable = true }, label = { Text("＋ Table") })
+        }
+        if (table == null) {
+            Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Text(ImportTargets.NO_TARGET_HINT, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+            }
         }
 
         Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium,
@@ -706,8 +727,9 @@ fun ImportFlow(
                     val t = table
                     val label = newFieldName.trim()
                     if (t != null && label.isNotEmpty()) {
-                        val f = BaseSchema.addField(context, t.id, label, newFieldType)
-                        if (f != null) mapping = mapping.toMutableMap().apply { this[col] = f.id }
+                        val res = BaseSchema.addField(context, t.id, label, newFieldType)
+                        res.refusal?.let { AppToast.post(it) }
+                        res.valueOrNull?.let { f -> mapping = mapping.toMutableMap().apply { this[col] = f.id } }
                         tableNonce++
                     }
                     newFieldForCol = null

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import com.ric.scantoutv5.AppToast
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -606,8 +607,9 @@ private fun NewBaseFieldDialog(onDismiss: () -> Unit, onCreated: (tableId: Strin
         confirmButton = {
             TextButton(onClick = {
                 val t = tableId ?: return@TextButton
-                val f = BaseSchema.addField(context, t, label.trim(), type)
-                if (f != null) onCreated(t, f.id)
+                val res = BaseSchema.addField(context, t, label.trim(), type)
+                res.refusal?.let { AppToast.post(it) }
+                res.valueOrNull?.let { f -> onCreated(t, f.id) }
             }, enabled = tableId != null && label.isNotBlank()) { Text("Créer et lier") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },

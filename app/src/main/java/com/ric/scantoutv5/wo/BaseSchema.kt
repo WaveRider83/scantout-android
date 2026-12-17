@@ -147,23 +147,30 @@ object BaseSchema {
         return merged
     }
 
-    /** Écriture atomique (temp + rename) avec .bak de l'ancienne version. */
-    private fun atomicWrite(target: File, content: String) {
+    /** Écriture atomique (temp + rename) avec .bak de l'ancienne version. @return false si rien n'a pu être écrit. */
+    private fun atomicWrite(target: File, content: String): Boolean {
         runCatching { if (target.exists()) target.copyTo(File(target.parentFile, target.name + ".bak"), overwrite = true) }
         val tmp = File(target.parentFile, target.name + ".tmp")
-        tmp.writeText(content)
-        val renamed = runCatching { tmp.renameTo(target) }.getOrDefault(false)
-        if (!renamed) {
-            // renameTo peut échouer silencieusement selon le stockage : copie + suppression en secours
-            runCatching { tmp.copyTo(target, overwrite = true) }.onFailure { android.util.Log.e("BaseSchema", "atomicWrite: échec écriture $target", it) }
-            runCatching { tmp.delete() }
+        val wroteTmp = runCatching { tmp.writeText(content) }.isSuccess
+        if (!wroteTmp) {
+            android.util.Log.e("BaseSchema", "atomicWrite: échec écriture temporaire $target")
+            return false
         }
+        val renamed = runCatching { tmp.renameTo(target) }.getOrDefault(false)
+        if (renamed) return true
+        // renameTo peut échouer silencieusement selon le stockage : copie + suppression en secours
+        val copied = runCatching { tmp.copyTo(target, overwrite = true) }
+            .onFailure { android.util.Log.e("BaseSchema", "atomicWrite: échec écriture $target", it) }
+            .isSuccess
+        runCatching { tmp.delete() }
+        return copied
     }
 
+    /** @return false si le schéma n'a pas pu être écrit (disque plein, stockage retiré…). */
     @Synchronized
-    private fun saveAll(ctx: Context, tables: List<TableDef>) {
+    private fun saveAll(ctx: Context, tables: List<TableDef>): Boolean {
         val arr = JSONArray(); tables.forEach { arr.put(it.toJson()) }
-        atomicWrite(file(ctx), arr.toString())
+        return atomicWrite(file(ctx), arr.toString())
     }
 
     /** Premier lancement : une table « Clients » amorcée à partir des anciennes colonnes. */
@@ -200,30 +207,47 @@ object BaseSchema {
         saveAll(ctx, all(ctx).map { if (it.id == id) it.copy(label = label.trim()) else it })
     }
 
-    /** Suppression d'une table + sa table de données JSON (supprimée par l'appelant si souhaité). */
-    fun deleteTable(ctx: Context, id: String) {
-        val t = all(ctx).firstOrNull { it.id == id } ?: return
-        if (t.system) return
-        saveAll(ctx, all(ctx).filter { it.id != id })
+    /**
+     * Suppression d'une table + sa table de données JSON.
+     * Ne sort jamais en silence : le refus (table système/automatique/introuvable, écriture
+     * impossible) est renvoyé avec son motif pour que l'UI l'affiche.
+     */
+    @Synchronized
+    fun deleteTable(ctx: Context, id: String): SchemaOp<Unit> {
+        val cur = all(ctx)
+        val t = cur.firstOrNull { it.id == id }
+        TableGuards.deleteRefusal(t)?.let { return SchemaOp.Refused(it) }
+        if (!saveAll(ctx, cur.filter { it.id != id })) return SchemaOp.Refused(TableGuards.WRITE_FAILED)
         File(ctx.filesDir, "base_data_$id.json").delete()
         // Nettoie les références restantes : table par défaut de l'import + profils d'import de la table
         val prefs = ctx.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE)
         if (prefs.getString("import_default_table_id", null) == id) prefs.edit().remove("import_default_table_id").apply()
         runCatching { ImportProfiles2.removeForTable(ctx, id) }
+        return SchemaOp.Ok(Unit)
     }
 
-    fun addField(ctx: Context, tableId: String, label: String, type: FieldType, key: Boolean = false, lookup: String? = null, computed: String? = null, refTable: String? = null): FieldDef? {
-        val clean = label.trim(); if (clean.isEmpty()) return null
+    /** Ajout d'un champ. Refus motivé si la table est introuvable, le libellé vide ou l'écriture impossible. */
+    @Synchronized
+    fun addField(ctx: Context, tableId: String, label: String, type: FieldType, key: Boolean = false, lookup: String? = null, computed: String? = null, refTable: String? = null): SchemaOp<FieldDef> {
+        val cur = all(ctx)
+        TableGuards.addFieldRefusal(cur.firstOrNull { it.id == tableId }, label)?.let { return SchemaOp.Refused(it) }
+        val clean = label.trim()
         val f = FieldDef(FieldDef.newId(), clean, type, key, lookup, computed, if (type == FieldType.REFERENCE) refTable else null)
-        saveAll(ctx, all(ctx).map { t ->
+        val written = saveAll(ctx, cur.map { t ->
             if (t.id != tableId) t
             else t.copy(fields = (if (f.key) t.fields.map { it.copy(key = false) } else t.fields) + f)
         })
-        return f
+        if (!written) return SchemaOp.Refused(TableGuards.WRITE_FAILED)
+        return SchemaOp.Ok(f)
     }
 
-    fun updateField(ctx: Context, tableId: String, fieldId: String, label: String? = null, type: FieldType? = null, key: Boolean? = null, lookup: String? = null, setLookup: Boolean = false, refTable: String? = null, setRefTable: Boolean = false) {
-        saveAll(ctx, all(ctx).map { t ->
+    /** Mise à jour d'un champ. Refus motivé si la table ou le champ ont disparu, ou si l'écriture échoue. */
+    @Synchronized
+    fun updateField(ctx: Context, tableId: String, fieldId: String, label: String? = null, type: FieldType? = null, key: Boolean? = null, lookup: String? = null, setLookup: Boolean = false, refTable: String? = null, setRefTable: Boolean = false): SchemaOp<Unit> {
+        val cur = all(ctx)
+        val t0 = cur.firstOrNull { it.id == tableId }
+        TableGuards.fieldRefusal(t0, fieldId)?.let { return SchemaOp.Refused(it) }
+        val written = saveAll(ctx, cur.map { t ->
             if (t.id != tableId) return@map t
             val target = t.fields.find { it.id == fieldId } ?: return@map t
             val makeKey = key == true && !target.key
@@ -242,13 +266,21 @@ object BaseSchema {
                 }
             })
         })
+        if (!written) return SchemaOp.Refused(TableGuards.WRITE_FAILED)
+        return SchemaOp.Ok(Unit)
     }
 
-    fun deleteField(ctx: Context, tableId: String, fieldId: String) {
-        saveAll(ctx, all(ctx).map { t ->
+    /** Suppression d'un champ. Refus motivé si la table ou le champ sont introuvables, ou si l'écriture échoue. */
+    @Synchronized
+    fun deleteField(ctx: Context, tableId: String, fieldId: String): SchemaOp<Unit> {
+        val cur = all(ctx)
+        TableGuards.fieldRefusal(cur.firstOrNull { it.id == tableId }, fieldId)?.let { return SchemaOp.Refused(it) }
+        val written = saveAll(ctx, cur.map { t ->
             if (t.id == tableId) t.copy(fields = t.fields.filter { it.id != fieldId }) else t
         })
+        if (!written) return SchemaOp.Refused(TableGuards.WRITE_FAILED)
         // les données conservent la clé orpheline dans row.values : ignorée à la lecture
+        return SchemaOp.Ok(Unit)
     }
 
     /** Mémorise (ou efface si null) la provenance d'une table. N'écrit rien si la valeur est identique. */
