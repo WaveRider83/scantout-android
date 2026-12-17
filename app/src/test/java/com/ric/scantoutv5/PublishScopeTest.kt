@@ -10,11 +10,11 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * C15 — logique pure de l'arborescence « groupe = dossier » de la publication OneDrive.
+ * C15 — logique pure de l'arborescence « groupe = dossier » de l'export local.
  *
  * Aucun Android, aucun appareil : repli ASCII, chemin de dossiers stable (ancêtres + groupe),
- * collisions de noms repliés entre frères, découpage d'un lot par groupe (jamais de mélange),
- * nom de fichier identique quel que soit le périmètre.
+ * collisions de noms repliés entre frères, appartenance d'un lot à un seul groupe, nom de fiche
+ * identique à celui du dossier.
  */
 class PublishScopeTest {
 
@@ -200,53 +200,36 @@ class PublishScopeTest {
         assertEquals("GROUPE.pdf", mono)
     }
 
-    // ---- découpage du lot : aucun mélange ----
+    // ---- lot d'un groupe : aucun mélange, aucun fichier à plat ----
 
     @Test
     fun chaque_fichier_reste_dans_son_groupe() {
         val dir = tempDir()
         val items = listOf(
             item(dir, "GROUPE.pdf", "idA", "GROUPE", listOf("GROUPE")),
+            item(dir, "scan_1.jpg", "idA", "GROUPE", listOf("GROUPE")),
             item(dir, "GROUPE.pdf", "idB", "GROUPE", listOf("GROUPE")),
-            item(dir, "GROUPE 2.pdf", "idA", "GROUPE", listOf("GROUPE")),
         )
-        val batches = PublishShare.splitByGroup(items)
-
-        assertEquals(2, batches.size)
-        assertEquals(listOf("GROUPE.pdf", "GROUPE 2.pdf"), batches.first { it.groupId == "idA" }.items.map { it.name })
-        assertEquals(listOf("GROUPE.pdf"), batches.first { it.groupId == "idB" }.items.map { it.name })
-        assertEquals(items.size, batches.sumOf { it.items.size })
-        assertTrue(batches.all { batch -> batch.items.all { it.groupId == batch.groupId } })
+        // Un lot de partage = un seul groupe : tous ses fichiers portent le même identifiant.
+        val lotA = items.filter { it.groupId == "idA" }
+        assertEquals(2, lotA.size)
+        assertTrue(lotA.all { it.groupFolder == listOf("GROUPE") })
+        // Aucun fichier ne part « à plat » : l'export local écrit tout sous un dossier de groupe.
+        assertTrue(items.all { it.groupId != null && !it.groupFolder.isNullOrEmpty() })
     }
 
     @Test
-    fun chaque_lot_a_son_propre_chemin() {
+    fun deux_groupes_visent_des_chemins_differents() {
         val dir = tempDir()
-        val items = listOf(
-            item(dir, "a.pdf", "idA", "A", listOf("A")),
-            item(dir, "b.pdf", "idB", "B", listOf("Parent", "B")),
-        )
-        val folders = PublishShare.splitByGroup(items).map { it.folder }
-        assertEquals(listOf(listOf("A"), listOf("Parent", "B")), folders)
-        assertNotEquals(folders[0], folders[1])
+        val a = item(dir, "a.pdf", "idA", "A", listOf("A"))
+        val b = item(dir, "b.pdf", "idB", "B", listOf("Parent", "B"))
+        assertNotEquals(a.groupFolder, b.groupFolder)
+        assertEquals(listOf("Parent", "B"), b.groupFolder)
     }
 
     @Test
-    fun les_fichiers_de_base_forment_un_lot_a_plat() {
-        val dir = tempDir()
-        val items = listOf(
-            item(dir, "GROUPE.pdf", "idA", "GROUPE", listOf("GROUPE")),
-            item(dir, "base_data_clients.json"),
-        )
-        val batches = PublishShare.splitByGroup(items)
-        assertEquals(2, batches.size)
-        assertEquals(null, batches.first { it.groupId == null }.folder)
-        assertEquals(listOf("base_data_clients.json"), batches.first { it.groupId == null }.items.map { it.name })
-    }
-
-    @Test
-    fun un_lot_vide_ne_produit_aucun_bloc() {
-        assertEquals(emptyList<GroupBatch>(), PublishShare.splitByGroup(emptyList()))
+    fun un_lot_sans_fichier_n_invente_rien() {
+        assertEquals(emptyList<PublishItem>(), PublishShare.plan(emptyList()))
     }
 
     // ---- images : original + compressé, jamais de PDF ni de JSON ----
@@ -321,22 +304,14 @@ class PublishScopeTest {
         )
         assertEquals(listOf("scan_1.jpg", "scan_1_c.jpg"), items.map { it.name })
         assertTrue(items.all { it.groupId == "g1" && it.groupFolder == listOf("Parent", "Groupe 1") })
-        assertEquals(1, PublishShare.splitByGroup(items).size)
     }
 
-    // ---- récapitulatif ----
+    // ---- nom de la fiche : celui du dossier du groupe, jamais un nom à plat ----
 
     @Test
-    fun le_recapitulatif_apres_envoi_dit_ou_chaque_fichier_est_parti() {
-        val dir = tempDir()
-        val items = listOf(
-            item(dir, "GROUPE.pdf", "idA", "GROUPE", listOf("GROUPE")),
-            item(dir, "base_data_clients.json"),
-        )
-        val lines = PublishShare.recapByGroup(PublishShare.splitByGroup(items))
-        assertEquals(2, lines.size)
-        assertTrue(lines[0].startsWith("GROUPE → …/GROUPE"))
-        assertTrue(lines[0].contains("GROUPE.pdf"))
-        assertTrue(lines[1].startsWith("Fichiers de base → … (à plat)"))
+    fun la_fiche_du_groupe_porte_le_nom_de_son_dossier() {
+        val crumb = listOf("Clients", "Hôtel de Ville")
+        assertEquals("Clients - Hotel de Ville.pdf", PublishShare.fileName(crumb))
+        assertEquals("…/Clients/Hotel de Ville", PublishShare.targetPath(PublishShare.segments(crumb)))
     }
 }

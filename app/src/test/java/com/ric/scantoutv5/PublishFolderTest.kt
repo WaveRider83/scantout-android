@@ -109,10 +109,10 @@ class PublishFolderTest {
     }
 
     @Test
-    fun chemin_replie_ne_revele_pas_un_identifiant_onedrive_opaque() {
-        val onedrive = "content://com.microsoft.skydrive.content.external/tree/F4A1B2C3!123/root:/Backup"
-        assertEquals("OneDrive / Backup", PublishFolder.foldedPath(onedrive))
-        assertEquals("Backup", PublishFolder.displayName(onedrive))
+    fun chemin_replie_ne_revele_pas_un_identifiant_opaque() {
+        val externe = "content://com.microsoft.skydrive.content.external/tree/F4A1B2C3!123/root:/Backup"
+        assertEquals("Espace Microsoft / Backup", PublishFolder.foldedPath(externe))
+        assertEquals("Backup", PublishFolder.displayName(externe))
     }
 
     @Test
