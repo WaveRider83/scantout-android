@@ -158,10 +158,11 @@ fun SettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "L'envoi vers le cloud se lance depuis l'historique (bouton nuage) ou par « Actualiser maintenant » " +
-                            "ci-dessus. La restauration et l'arborescence par groupe viendront ensuite. " +
-                            "Attention : la synchro est aujourd'hui un miroir — un fichier déjà présent sur le Drive " +
-                            "et absent de l'application y est supprimé, et le résultat de la synchro l'indique " +
+                        "L'envoi automatique ne concerne que le dossier local : bouton nuage de l'historique, " +
+                            "« Actualiser maintenant » ci-dessus, ou réglage « Synchroniser à l'ouverture ». " +
+                            "La publication vers OneDrive est un envoi manuel (« Publier vers OneDrive… »). " +
+                            "Attention : la synchro locale est un miroir — un fichier déjà présent dans le dossier " +
+                            "et absent de l'application y est supprimé, et le résultat l'indique " +
                             "(« N supprimé(s) »).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

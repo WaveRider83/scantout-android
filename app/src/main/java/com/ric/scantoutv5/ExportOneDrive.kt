@@ -198,6 +198,28 @@ object ExportOneDrive {
     /** Arbre des groupes (DFS depuis la racine) avec captures validées par groupe. */
     private data class GroupExport(val path: String, val captures: List<File>, val notes: String? = null)
 
+    /**
+     * C14 — fiches PDF telles que l'export les écrit, avec les MÊMES règles de nom
+     * (`Fiche_captures.pdf` pour une seule fiche, `<groupe aplati>.pdf` au-delà d'un groupe).
+     *
+     * Sert à la publication par partage : les fichiers sont générés en mémoire puis déposés dans
+     * `filesDir/publish/`. Aucune écriture SAF, aucun fichier local renommé ni déplacé.
+     * Une liste vide signifie « aucune capture validée » : on n'invente pas de fiche.
+     */
+    internal fun fichePdfs(context: Context): List<Pair<String, ByteArray>> {
+        val groups = validatedGroups(context)
+        if (groups.isEmpty()) return emptyList()
+        return if (groups.size > 1) {
+            groups.mapNotNull { g ->
+                buildFichePdf(context, listOf(g))?.let { bytes ->
+                    sanitizeSegment(g.path.replace('/', '_')) + ".pdf" to bytes
+                }
+            }
+        } else {
+            listOfNotNull(buildFichePdf(context, groups)?.let { PDF_NAME to it })
+        }
+    }
+
     private fun validatedGroups(context: Context): List<GroupExport> {
         val groups = GroupsStore.list(context)
         val byParent = groups.groupBy { it.parentId }

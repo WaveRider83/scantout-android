@@ -14,11 +14,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -71,6 +75,13 @@ import java.util.Locale
  * Non remplacé volontairement : un navigateur de fichiers maison. Sous scoped storage
  * (targetSdk 35), écrire dans un dossier arbitraire de /storage/emulated/0 avec l'API File est
  * impossible sans MANAGE_EXTERNAL_STORAGE — le SAF reste la seule source du droit d'écriture.
+ *
+ * C14 — OneDrive n'est PAS un dossier SAF : mesuré sur le S22, le droit accordé sur un fichier
+ * OneDrive ne remonte pas à son dossier (`query` / `createDocument` du parent → SecurityException)
+ * et le sélecteur n'expose aucune racine cloud. La section propose donc une PUBLICATION MANUELLE
+ * ([PublishToCloud]) : l'app prépare les fichiers, le sélecteur système « Envoyer vers… » les passe
+ * à l'app OneDrive, qui choisit elle-même le dossier. Le dossier local garde son sens : c'est lui
+ * qui reçoit une copie automatique.
  */
 @Composable
 fun PublishFolderSection() {
@@ -88,6 +99,30 @@ fun PublishFolderSection() {
     var exporting by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(-1f) }
     var progressLabel by remember { mutableStateOf("") }
+
+    // --- C14 : publication vers OneDrive par partage système (envoi MANUEL, jamais automatique) ---
+    var preparingShare by remember { mutableStateOf(false) }
+    var pendingShare by remember { mutableStateOf<List<PublishItem>?>(null) }
+    var sentShare by remember { mutableStateOf<List<PublishItem>?>(null) }
+    var sentAt by remember { mutableStateOf<Long?>(null) }
+
+    fun prepareShare() {
+        if (preparingShare) return
+        preparingShare = true
+        message = null
+        scope.launch(Dispatchers.IO) {
+            // Préparation hors du fil UI : la fiche PDF est dessinée et les fichiers sont copiés.
+            val items = PublishToCloud.prepare(context)
+            withContext(Dispatchers.Main) {
+                preparingShare = false
+                if (items.isEmpty()) {
+                    message = "Rien à publier : aucune fiche (capture validée) ni fichier de base à envoyer."
+                } else {
+                    pendingShare = items
+                }
+            }
+        }
+    }
 
     fun refreshLastSync() {
         lastSync = Settings.oneDriveLastSync(context)
@@ -163,6 +198,8 @@ fun PublishFolderSection() {
     val name = PublishFolder.displayName(current)
     val path = PublishFolder.foldedPath(current)
 
+    SubHeading("Dossier local — copie automatique")
+    Spacer(Modifier.height(6.dp))
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -307,14 +344,137 @@ fun PublishFolderSection() {
         Text(msg, style = MaterialTheme.typography.bodyMedium)
     }
 
+    Spacer(Modifier.height(18.dp))
+    SubHeading("OneDrive — envoi manuel")
+    Spacer(Modifier.height(6.dp))
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.CloudUpload,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.size(10.dp))
+                Text(
+                    "Publier vers OneDrive…",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "L'app prépare les fichiers (fiches PDF des captures validées et base locale). C'est l'app " +
+                    "OneDrive qui les reçoit et qui choisit le dossier — elle retient le dernier utilisé. " +
+                    "L'écriture directe dans OneDrive par le sélecteur de dossiers Android est impossible " +
+                    "(mesuré) : le provider n'expose pas la création de documents et le droit accordé sur " +
+                    "un fichier ne remonte pas à son dossier.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = { prepareShare() },
+                enabled = !preparingShare,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .semantics { contentDescription = "Publier les fichiers vers OneDrive" },
+            ) {
+                Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.size(8.dp))
+                Text(if (preparingShare) "Préparation…" else "Publier vers OneDrive…")
+            }
+            if (preparingShare) {
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            sentShare?.let { items ->
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Parti le " + SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE)
+                        .format(Date(sentAt ?: System.currentTimeMillis())) + " :",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(4.dp))
+                items.forEach { item ->
+                    Text(
+                        PublishShare.describe(item),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Total : ${items.size} fichier(s) — ${formatBytes(PublishShare.totalBytes(items))}. " +
+                        "Les fichiers locaux sont toujours là (rien n'est supprimé, renommé ni déplacé).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
     Spacer(Modifier.height(10.dp))
     Text(
-        "Le sélecteur de dossiers d'Android ne propose pas toujours les espaces cloud (le provider OneDrive " +
-            "n'annonce pas la création de documents). Si OneDrive n'apparaît pas, choisissez le dossier local " +
-            "synchronisé par l'application OneDrive du téléphone.",
+        "Les deux options coexistent : le dossier local reçoit une copie automatique (miroir, réglage " +
+            "« Synchroniser à l'ouverture » ou bouton « Actualiser maintenant »), la publication OneDrive " +
+            "reste un envoi manuel par le sélecteur système. Aucun envoi ne se déclenche à l'ouverture.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+
+    // Aperçu AVANT envoi : ce qui part, avec le poids total — puis envoi par le sélecteur système.
+    pendingShare?.let { items ->
+        AlertDialog(
+            onDismissRequest = { pendingShare = null },
+            title = { Text("Publier vers OneDrive…") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        "Ce qui part — ${items.size} fichier(s), ${formatBytes(PublishShare.totalBytes(items))} :",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    items.forEach { item ->
+                        Text(
+                            PublishShare.describe(item),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "L'app OneDrive reçoit ces fichiers et c'est elle qui choisit le dossier (elle retient " +
+                            "le dernier utilisé). Aucun fichier n'est supprimé, renommé ni déplacé sur le téléphone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val toSend = items
+                    pendingShare = null
+                    // Aucune app n'est visée : si OneDrive est absent, les autres cibles sont proposées.
+                    if (PublishToCloud.send(context, toSend)) {
+                        sentShare = toSend
+                        sentAt = System.currentTimeMillis()
+                        message = "Sélecteur « Envoyer vers… » ouvert : ${PublishShare.summary(toSend)}"
+                    } else {
+                        message = "Aucune application n'a pu recevoir ces fichiers (aucun sélecteur disponible)."
+                    }
+                }) { Text("Envoyer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingShare = null }) { Text("Annuler") }
+            },
+        )
+    }
 
     if (confirmForget) {
         AlertDialog(
@@ -367,4 +527,14 @@ internal fun hasPersistedWrite(context: Context, uri: String?): Boolean {
             it.uri.toString() == uri && it.isWritePermission
         }
     }.getOrDefault(false)
+}
+
+/** Sous-titre de section (« Dossier local — copie automatique », « OneDrive — envoi manuel »). */
+@Composable
+private fun SubHeading(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }

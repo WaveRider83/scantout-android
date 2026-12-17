@@ -1,6 +1,7 @@
-<?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="scans" path="scans/" />
+    <!-- C14 : copies préparées pour la publication (fiches PDF + fichiers de base) -->
+    <files-path name="publish" path="publish/" />
     <cache-path name="updates" path="update/" />
     <cache-path name="wo" path="wo/" />
 </paths>

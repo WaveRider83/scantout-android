@@ -1,0 +1,220 @@
+package com.ric.scantoutv5
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.Locale
+
+/**
+ * C14 — logique pure de la publication vers OneDrive (`PublishShare`).
+ *
+ * Aucun Android, aucun appareil : liste des fichiers réellement présents, type MIME réel,
+ * `ACTION_SEND` vs `ACTION_SEND_MULTIPLE`, URI `FileProvider` correctement encodées, poids total.
+ */
+class PublishShareTest {
+
+    private val tmpDirs = mutableListOf<File>()
+
+    private fun tempDir(): File {
+        val d = Files.createTempDirectory("publish_share_test").toFile()
+        tmpDirs += d
+        return d
+    }
+
+    private fun file(dir: File, name: String, bytes: Int = 10): File =
+        File(dir, name).apply { writeBytes(ByteArray(bytes)) }
+
+    @After
+    fun cleanup() {
+        tmpDirs.forEach { runCatching { it.deleteRecursively() } }
+    }
+
+    // ---- construction de la liste ----
+
+    @Test
+    fun ne_garde_que_les_fichiers_reellement_presents() {
+        val dir = tempDir()
+        val pdf = file(dir, "Fiche_captures.pdf", 1000)
+        val json = file(dir, "base_data_clients.json", 500)
+        val missing = File(dir, "absent.xlsx")
+        File(dir, "sous_dossier").mkdirs()
+
+        val items = PublishShare.plan(listOf(pdf, missing, json, File(dir, "sous_dossier")))
+
+        assertEquals(listOf("Fiche_captures.pdf", "base_data_clients.json"), items.map { it.name })
+        assertFalse(items.any { it.file == missing })
+    }
+
+    @Test
+    fun l_ordre_des_candidats_est_conserve() {
+        val dir = tempDir()
+        val a = file(dir, "b.pdf")
+        val b = file(dir, "a.json")
+        assertEquals(listOf("b.pdf", "a.json"), PublishShare.plan(listOf(a, b)).map { it.name })
+    }
+
+    @Test
+    fun un_fichier_vide_est_quand_meme_publie() {
+        val dir = tempDir()
+        val empty = file(dir, "vide.json", 0)
+        val items = PublishShare.plan(listOf(empty))
+        assertEquals(1, items.size)
+        assertEquals(0L, items.first().size)
+    }
+
+    // ---- type MIME réel ----
+
+    @Test
+    fun chaque_extension_recoit_son_type_mime() {
+        assertEquals("application/pdf", PublishShare.mimeOf("Fiche_captures.pdf"))
+        assertEquals("application/pdf", PublishShare.mimeOf("FICHE.PDF"))
+        assertEquals(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            PublishShare.mimeOf("clients_2026.xlsx"),
+        )
+        assertEquals("application/json", PublishShare.mimeOf("base_data_clients.json"))
+        assertEquals("image/jpeg", PublishShare.mimeOf("scan.jpg"))
+        assertEquals("image/jpeg", PublishShare.mimeOf("scan.jpeg"))
+        assertEquals("application/octet-stream", PublishShare.mimeOf("inconnu.bin"))
+        assertEquals("application/octet-stream", PublishShare.mimeOf("sans_extension"))
+    }
+
+    @Test
+    fun le_type_du_lot_est_le_type_commun_ou_joker() {
+        val dir = tempDir()
+        val pdfs = PublishShare.plan(listOf(file(dir, "a.pdf"), file(dir, "b.pdf")))
+        assertEquals("application/pdf", PublishShare.typeFor(pdfs))
+
+        val mixed = PublishShare.plan(listOf(file(dir, "a.pdf"), file(dir, "b.json")))
+        assertEquals("*/*", PublishShare.typeFor(mixed))
+
+        assertEquals("*/*", PublishShare.typeFor(emptyList()))
+    }
+
+    // ---- action ----
+
+    @Test
+    fun un_seul_fichier_part_en_action_send() {
+        assertEquals(PublishShare.ACTION_SEND, PublishShare.actionFor(1))
+        assertEquals("android.intent.action.SEND", PublishShare.actionFor(1))
+    }
+
+    @Test
+    fun plusieurs_fichiers_partent_en_action_send_multiple() {
+        assertEquals(PublishShare.ACTION_SEND_MULTIPLE, PublishShare.actionFor(2))
+        assertEquals(PublishShare.ACTION_SEND_MULTIPLE, PublishShare.actionFor(7))
+        assertEquals("android.intent.action.SEND_MULTIPLE", PublishShare.actionFor(7))
+    }
+
+    // ---- poids et aperçus ----
+
+    @Test
+    fun le_poids_total_somme_les_tailles_reelles() {
+        val dir = tempDir()
+        val items = PublishShare.plan(listOf(file(dir, "a.pdf", 1200), file(dir, "b.json", 800)))
+        assertEquals(2000L, PublishShare.totalBytes(items))
+    }
+
+    @Test
+    fun les_poids_sont_lisibles() {
+        assertEquals("512 o", PublishShare.formatSize(512))
+        assertEquals("2 ko", PublishShare.formatSize(1500))
+        assertEquals("1,5 Mo", PublishShare.formatSize(1_500_000))
+    }
+
+    @Test
+    fun l_apercu_avant_envoi_liste_chaque_fichier_et_le_total() {
+        val dir = tempDir()
+        val items = PublishShare.plan(listOf(file(dir, "Fiche_captures.pdf", 1_200_000), file(dir, "base.json", 1_000)))
+        val listing = PublishShare.listing(items)
+        assertTrue(listing.contains("Fiche_captures.pdf — "))
+        assertTrue(listing.contains("base.json — "))
+        assertTrue(listing.contains("Total : 2 fichier(s)"))
+    }
+
+    @Test
+    fun l_apercu_d_un_lot_vide_le_dit() {
+        assertEquals("Aucun fichier.", PublishShare.listing(emptyList()))
+    }
+
+    @Test
+    fun le_resume_reste_court() {
+        val dir = tempDir()
+        val items = PublishShare.plan((1..6).map { file(dir, "f$it.pdf", 10) })
+        val summary = PublishShare.summary(items, maxNames = 2)
+        assertTrue(summary.startsWith("6 fichier(s) — "))
+        assertTrue(summary.contains("f1.pdf, f2.pdf +4"))
+    }
+
+    // ---- noms envoyés : stables et lisibles ----
+
+    @Test
+    fun les_separateurs_de_chemin_sont_aplatis() {
+        assertEquals("Clients_2026_Fiche", PublishShare.flatName("Clients/2026/Fiche"))
+        assertEquals("Clients_2026_Fiche", PublishShare.flatName("Clients\\2026\\Fiche"))
+        assertEquals("a_b_c.pdf", PublishShare.flatName("a:b*c.pdf"))
+        assertEquals("publication.pdf", PublishShare.flatName("   "))
+    }
+
+    @Test
+    fun un_nom_lisible_est_conserve_tel_quel() {
+        assertEquals("Fiche_captures.pdf", PublishShare.flatName("Fiche_captures.pdf"))
+        assertEquals("Clients 2026 — Fiche.pdf", PublishShare.flatName("Clients 2026 — Fiche.pdf"))
+    }
+
+    // ---- URI FileProvider ----
+
+    @Test
+    fun uri_simple_sans_encodage_inutile() {
+        val dir = tempDir()
+        val item = PublishShare.plan(listOf(file(dir, "Fiche_captures.pdf"))).first()
+        assertEquals(
+            "content://com.ric.scantoutv5.fileprovider/publish/Fiche_captures.pdf",
+            PublishShare.contentUri(item),
+        )
+    }
+
+    @Test
+    fun uri_encode_les_espaces_et_les_caracteres_reserves() {
+        val dir = tempDir()
+        val item = PublishShare.plan(listOf(file(dir, "Clients 2026 & Cie #1.pdf"))).first()
+        assertEquals(
+            "content://com.ric.scantoutv5.fileprovider/publish/Clients%202026%20%26%20Cie%20%231.pdf",
+            PublishShare.contentUri(item),
+        )
+    }
+
+    @Test
+    fun uri_encode_les_accents_en_utf8() {
+        val dir = tempDir()
+        val item = PublishShare.plan(listOf(file(dir, "Fiche été.pdf"))).first()
+        assertEquals(
+            "content://com.ric.scantoutv5.fileprovider/publish/Fiche%20%C3%A9t%C3%A9.pdf",
+            PublishShare.contentUri(item),
+        )
+    }
+
+    @Test
+    fun uri_encode_le_pour_cent_pour_et_ne_laisse_passer_aucun_separateur() {
+        val dir = tempDir()
+        val item = PublishShare.plan(listOf(file(dir, "100%.pdf"))).first()
+        val uri = PublishShare.contentUri(item)
+        assertTrue(uri.endsWith("/100%25.pdf"))
+        // Un seul « / » par niveau : autorité, tag, puis le nom (aucun « / » non encodé dans le nom).
+        assertEquals(2, uri.removePrefix("content://").count { it == '/' })
+    }
+
+    @Test
+    fun le_tag_de_racine_est_encode_comme_un_segment() {
+        val dir = tempDir()
+        val item = PublishShare.plan(listOf(file(dir, "a.pdf"))).first()
+        assertEquals(
+            "content://authority/publi%20sh/a.pdf",
+            PublishShare.contentUri(item, authority = "authority", rootTag = "publi sh"),
+        )
+    }
+}
