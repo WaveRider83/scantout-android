@@ -222,6 +222,33 @@ fun GroupPublishSection(groupId: String) {
                 Spacer(Modifier.height(8.dp))
                 Text(msg, style = MaterialTheme.typography.bodyMedium)
             }
+            TextButton(
+                onClick = {
+                    if (syncing) return@TextButton
+                    syncing = true
+                    syncResult = null
+                    scope.launch(Dispatchers.IO) {
+                        val r = ExportOneDrive.exportAllTree(context) { done, total, label ->
+                            scope.launch(Dispatchers.Main) {
+                                syncLabel = if (total > 0) "$done/$total · $label" else label
+                            }
+                        }
+                        withContext(Dispatchers.Main) {
+                            syncing = false
+                            syncResult = when (r) {
+                                is ExportOneDrive.Result.Ok ->
+                                    "Tous les groupes écrits : ${r.groups} groupe(s), ${r.filesCopied} fichier(s)."
+                                is ExportOneDrive.Result.NeedFolder ->
+                                    "Aucun dossier choisi, ou son accès est perdu : choisissez-le dans Réglages › Synchro."
+                                is ExportOneDrive.Result.Error -> r.message
+                                else -> "Synchronisation interrompue."
+                            }
+                        }
+                    }
+                },
+                enabled = !syncing && breadcrumb.isNotEmpty(),
+                modifier = Modifier.semantics { contentDescription = "Synchroniser tous les groupes" },
+            ) { Text("Synchroniser tous les groupes") }
             message?.let { msg ->
                 Spacer(Modifier.height(8.dp))
                 Text(msg, style = MaterialTheme.typography.bodyMedium)

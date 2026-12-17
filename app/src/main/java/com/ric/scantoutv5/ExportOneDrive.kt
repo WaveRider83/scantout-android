@@ -252,6 +252,41 @@ object ExportOneDrive {
         )
     }
 
+    /**
+     * « Tout synchroniser » : écrit la MÊME arborescence que la fiche de groupe, mais pour tous
+     * les groupes d'un coup, sous le dossier choisi. Un seul dossier local à copier ensuite —
+     * la structure des groupes et sous-groupes est déjà dedans.
+     */
+    fun exportAllTree(
+        context: Context,
+        onProgress: ((Int, Int, String) -> Unit)? = null,
+    ): Result {
+        val groups = GroupsStore.list(context)
+        if (groups.isEmpty()) return Result.Error("Aucun groupe")
+        var copied = 0
+        var skipped = 0
+        var pages = 0
+        var done = 0
+        for (g in groups) {
+            val r = exportGroupTree(context, g.id) { d, _, label ->
+                onProgress?.invoke(done + d, groups.size * 40, label)
+            }
+            when (r) {
+                is Result.Ok -> {
+                    copied += r.filesCopied
+                    skipped += r.skipped
+                    pages += r.validated
+                }
+                is Result.NeedFolder -> return Result.NeedFolder
+                is Result.Error -> if (r.message.contains("aucune capture")) Unit else return r
+                else -> Unit
+            }
+            done += 40
+            onProgress?.invoke(done, groups.size * 40, g.name)
+        }
+        return Result.Ok(filesCopied = copied, groups = groups.size, validated = pages, skipped = skipped, deleted = 0)
+    }
+
     /** Empreinte du contenu de la fiche (structure groupes + notes + captures validées + textes OCR). */
     private fun ficheFingerprint(context: Context, groups: List<GroupExport>): String {
         val md = java.security.MessageDigest.getInstance("SHA-256")
