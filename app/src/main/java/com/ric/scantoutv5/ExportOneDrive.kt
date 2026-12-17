@@ -78,32 +78,11 @@ object ExportOneDrive {
 
     // ---------- Export ----------
 
-    /** Un groupe à exporter : son fil d'Ariane (parents d'abord), ses captures, ses notes. */
-    private data class GroupPlan(
-        val id: String,
-        val name: String,
-        val crumbs: List<String>,
-        val pages: List<String>,
-        val notes: String?,
-    )
-
-    /** Arbre des groupes (DFS depuis la racine), dans l'ordre de création. */
-    private fun planGroups(context: Context): List<GroupPlan> {
-        val groups = GroupsStore.list(context)
-        val byParent = groups.groupBy { it.parentId }
-        val out = mutableListOf<GroupPlan>()
-        fun walk(parentId: String?, prefix: List<String>) {
-            (byParent[parentId] ?: emptyList()).sortedBy { it.createdAt }.forEach { g ->
-                val crumbs = prefix + g.name
-                if (g.pages.isNotEmpty()) {
-                    out += GroupPlan(g.id, g.name, crumbs, g.pages, g.notes.trim().takeIf { it.isNotBlank() })
-                }
-                walk(g.id, crumbs)
-            }
-        }
-        walk(null, emptyList())
-        return out
-    }
+    /**
+     * Arbre des groupes (DFS depuis la racine), dans l'ordre de création — **tous** les groupes,
+     * y compris ceux sans capture (un groupe = un dossier, même vide).
+     */
+    private fun planGroups(context: Context): List<ExportGroupPlan> = planExportTree(GroupsStore.list(context))
 
     /** Une capture « validée » = son OCR a produit du texte : seule à entrer dans la fiche PDF. */
     private fun validatedPages(pages: List<String>, texts: Map<String, String>): List<String> =
@@ -115,6 +94,9 @@ object ExportOneDrive {
      * Écrit sous le dossier choisi l'arborescence exacte du groupe (tous ses ancêtres, comme
      * l'Explorateur) et y dépose : chaque image originale, sa version compressée `_c`, le `.txt`
      * OCR de chaque capture, le HTML de synthèse du groupe et la fiche PDF du groupe.
+     *
+     * Groupe sans capture : son dossier est créé (et celui de ses ancêtres) et l'appelant reçoit
+     * un `Ok` honnête à 0 fichier — ce n'est pas une erreur, le groupe existe bel et bien.
      */
     fun exportGroupTree(
         context: Context,
@@ -123,12 +105,10 @@ object ExportOneDrive {
     ): Result {
         val root = targetRoot(context) ?: return Result.NeedFolder
         val plan = planGroups(context).firstOrNull { it.id == groupId }
-        if (plan == null) {
-            val exists = GroupsStore.list(context).any { it.id == groupId }
-            return if (exists) Result.Error("Ce groupe ne contient aucune capture") else Result.Error("Groupe introuvable")
-        }
+            ?: return Result.Error("Groupe introuvable")
         // Jamais de fusion silencieuse : deux frères dont le nom replié est identique viseraient le
-        // même dossier. Le refus est explicite (même règle que l'écran de la fiche groupe).
+        // même dossier. Le refus est explicite (même règle que l'écran de la fiche groupe) et
+        // précède toute création de dossier.
         val collision = PublishShare.siblingCollisions(PublishToCloud.refs(GroupsStore.list(context)))[groupId]
         if (collision != null) {
             return Result.Error(
@@ -137,7 +117,7 @@ object ExportOneDrive {
         }
         ExportState.cancelRequested.value = false
         var done = 0
-        val total = plan.pages.size * 3 + 2
+        val total = exportPlanWeight(plan)
         val r = writeGroup(context, root, plan) {
             done++
             onProgress?.invoke(done, total, plan.name)
@@ -149,7 +129,8 @@ object ExportOneDrive {
     /**
      * « Synchroniser tous les groupes » : la MÊME arborescence que la fiche de groupe, mais pour
      * tous les groupes d'un coup, sous le dossier choisi. La structure des groupes et sous-groupes
-     * est déjà dedans, chaque groupe avec sa fiche PDF.
+     * est déjà dedans, chaque groupe avec sa fiche PDF — et chaque groupe sans capture y a son
+     * dossier vide (un groupe = un dossier, même vide).
      */
     fun exportAllTree(
         context: Context,
@@ -157,7 +138,7 @@ object ExportOneDrive {
     ): Result {
         val root = targetRoot(context) ?: return Result.NeedFolder
         val plans = planGroups(context)
-        if (plans.isEmpty()) return Result.Error("Aucune capture à exporter")
+        if (plans.isEmpty()) return Result.Error("Aucun groupe à exporter")
         // Un export « tous les groupes » ne doit pas fusionner deux frères de même nom replié :
         // on s'arrête AVANT d'écrire quoi que ce soit plutôt que d'écraser un dossier par un autre.
         val collisions = PublishShare.siblingCollisions(PublishToCloud.refs(GroupsStore.list(context)))
@@ -168,7 +149,7 @@ object ExportOneDrive {
             )
         }
         ExportState.cancelRequested.value = false
-        val total = plans.sumOf { it.pages.size * 3 + 2 }
+        val total = plans.sumOf { exportPlanWeight(it) }
         var done = 0
         var copied = 0
         var skipped = 0
@@ -199,14 +180,20 @@ object ExportOneDrive {
     /**
      * Écrit UN groupe dans son dossier : images (original + `_c`), `.txt` OCR, HTML de synthèse et
      * fiche PDF. Aucune suppression : seuls les fichiers de même nom sont remplacés.
+     *
+     * Groupe sans capture : le dossier est créé puis on s'arrête — aucun PDF ni HTML vide inventé.
      */
     private fun writeGroup(
         context: Context,
         root: DocumentFile,
-        plan: GroupPlan,
+        plan: ExportGroupPlan,
         emit: () -> Unit,
     ): Result {
         val dir = ensureDir(root, plan.crumbs) ?: return Result.Error("Création du dossier « ${plan.name} » impossible")
+        if (plan.isEmpty) {
+            emit()
+            return Result.Ok(filesCopied = 0, groups = 1, validated = 0)
+        }
         val texts = OcrSelectionStore.allTexts(context)
         val originals = CapturesStore.scansDir(context)
         val optDir = CapturesStore.optDir(context)
