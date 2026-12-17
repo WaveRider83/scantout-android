@@ -1,6 +1,5 @@
 package com.ric.scantoutv5
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,10 +11,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -23,6 +20,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,21 +45,22 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * C15 — publication ONE GROUP dans son dossier OneDrive, depuis la FICHE DU GROUPE.
+ * Export local d'UN groupe, depuis la FICHE DU GROUPE.
  *
- * Décision Ric (17/12) : l'option n'est pas dans les Réglages globaux — chaque groupe porte sa
- * propre décision de publication, avec le chemin qui en découle.
+ * Décision Ric (17/12) : la décision « ce groupe sort » n'est pas dans les Réglages globaux —
+ * chaque groupe porte son propre export, avec le chemin qui en découle.
  *
  * Ce que l'écran fait, et ne fait pas :
- *  - il CALCULE le chemin `<racine>/<parent>/<groupe>` (repli ASCII par segment, règle E5) et
- *    l'AFFICHE ; il ne l'enregistre jamais en préférence (R2) et ne le devine pas ;
+ *  - il CALCULE le chemin `<dossier choisi>/<parent>/<groupe>` (repli ASCII par segment, règle E5)
+ *    et l'AFFICHE ; il ne l'enregistre jamais en préférence (R2) et ne le devine pas ;
+ *  - « Synchroniser ce groupe » écrit ce groupe (images originales + `_c`, `.txt` OCR, HTML et
+ *    fiche PDF) dans le dossier local choisi ;
+ *  - « Partager ce groupe… » prépare le MÊME lot et ouvre le sélecteur système, pour les
+ *    destinations qu'aucune écriture directe ne peut atteindre ;
+ *  - il REFUSE l'export d'un groupe dont le nom replié entre en collision avec un frère (jamais de
+ *    fusion silencieuse) ;
  *  - il n'envoie qu'UN groupe : un lot ne mélange jamais deux groupes ;
- *  - il rappelle que l'app ne peut pas créer de dossier chez OneDrive (mesuré, C13) : les niveaux
- *    se créent dans l'écran de destination de OneDrive (« Nouveau dossier »), puis on sélectionne
- *    le dossier feuille ;
- *  - il REFUSE la publication d'un groupe dont le nom replié entre en collision avec un frère
- *    (jamais de fusion silencieuse) et signale qu'un groupe renommé ne renomme pas son dossier ;
- *  - il affiche après coup ce qui est parti, avec le dossier visé.
+ *  - rien n'est supprimé : un fichier de même nom est remplacé, le reste du dossier est intact.
  */
 @Composable
 fun GroupPublishSection(groupId: String) {
@@ -88,17 +87,18 @@ fun GroupPublishSection(groupId: String) {
     val folder = PublishShare.segments(breadcrumb)
     val collision = PublishShare.siblingCollisions(refs)[groupId]
     val blocked = breadcrumb.isEmpty() || collision != null
+    val rootName = PublishFolder.displayName(Settings.publishTargetUri(context))
 
     fun prepare() {
         if (preparing || blocked) return
         preparing = true
         message = null
         scope.launch(Dispatchers.IO) {
-            val plan = PublishToCloud.prepare(context, PublishScopeKind.GROUPE_COURANT, groupId)
+            val plan = PublishToCloud.prepare(context, groupId)
             withContext(Dispatchers.Main) {
                 preparing = false
                 if (plan.items.isEmpty()) {
-                    message = "Rien à publier pour ce groupe : aucune capture validée (l'OCR doit avoir " +
+                    message = "Rien à partager pour ce groupe : aucune capture validée (l'OCR doit avoir " +
                         "produit du texte). Aucun envoi vide."
                 } else {
                     pending = plan
@@ -111,70 +111,51 @@ fun GroupPublishSection(groupId: String) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    Icons.Default.CloudUpload,
+                    Icons.Default.Sync,
                     contentDescription = null,
                     modifier = Modifier.size(22.dp),
                     tint = MaterialTheme.colorScheme.primary,
                 )
                 Spacer(Modifier.size(10.dp))
-                Text("Publication OneDrive", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text("Export local", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Dossier visé : " + PublishShare.targetPath(folder),
+                "Dossier choisi : " + (rootName ?: "aucun (à définir dans Réglages › Export local)"),
                 style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Chemin : " + PublishShare.targetPath(folder),
+                style = MaterialTheme.typography.bodySmall,
                 fontFamily = FontFamily.Monospace,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                "Ce qui part : les images de CE groupe — chaque capture en original (pleine qualité) " +
-                    "et en version compressée (suffixe « _c »), dans un seul envoi. Les PDF et la base " +
-                    "locale ne partent pas.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Chez OneDrive, l'app ne crée rien : dans l'écran de destination, créez les niveaux " +
-                    "manquants avec « Nouveau dossier », puis sélectionnez le dossier du groupe. Un " +
-                    "dossier existant n'est jamais dupliqué ; si le groupe a été renommé, son ancien " +
-                    "dossier garde son nom et n'est pas renommé par l'app.",
+                "L'export écrit ce groupe dans son dossier : images originales et versions compressées " +
+                    "(suffixe « _c »), texte OCR (.txt) de chaque capture, HTML de synthèse et fiche PDF " +
+                    "du groupe. Un fichier de même nom est remplacé ; rien d'autre dans le dossier n'est " +
+                    "supprimé, renommé ni déplacé.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (collision != null) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Publication refusée : « $collision.segment » est aussi le nom replié du groupe " +
+                    "Export refusé : « $collision.segment » est aussi le nom replié du groupe " +
                         "« ${collision.otherName} » au même niveau. Deux groupes ne peuvent pas viser le " +
-                        "même dossier OneDrive — renommez l'un des deux.",
+                        "même dossier local — renommez l'un des deux.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
             }
             Spacer(Modifier.height(12.dp))
             Button(
-                onClick = { prepare() },
-                enabled = !preparing && !blocked,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Publier ce groupe vers OneDrive" },
-            ) {
-                Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.size(8.dp))
-                Text(if (preparing) "Préparation…" else "Publier ce groupe…")
-            }
-            if (preparing) {
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
                 onClick = {
-                    if (syncing) return@OutlinedButton
+                    if (syncing) return@Button
                     syncing = true
                     syncResult = null
+                    ExportState.cancelRequested.value = false
                     scope.launch(Dispatchers.IO) {
                         val r = ExportOneDrive.exportGroupTree(context, groupId) { done, total, label ->
                             scope.launch(Dispatchers.Main) {
@@ -188,9 +169,9 @@ fun GroupPublishSection(groupId: String) {
                                     "Groupe synchronisé : ${r.filesCopied} fichier(s) écrit(s)" +
                                         (if (r.skipped > 0) ", ${r.skipped} ignoré(s)." else ", rien d'ignoré.")
                                 is ExportOneDrive.Result.NeedFolder ->
-                                    "Aucun dossier choisi, ou son accès est perdu : choisissez-le dans Réglages › Synchro."
+                                    "Aucun dossier choisi, ou son accès est perdu : choisissez-le dans Réglages › Export local."
                                 is ExportOneDrive.Result.Error -> r.message
-                                else -> "Synchronisation interrompue."
+                                else -> "Export interrompu."
                             }
                         }
                     }
@@ -222,33 +203,23 @@ fun GroupPublishSection(groupId: String) {
                 Spacer(Modifier.height(8.dp))
                 Text(msg, style = MaterialTheme.typography.bodyMedium)
             }
-            TextButton(
-                onClick = {
-                    if (syncing) return@TextButton
-                    syncing = true
-                    syncResult = null
-                    scope.launch(Dispatchers.IO) {
-                        val r = ExportOneDrive.exportAllTree(context) { done, total, label ->
-                            scope.launch(Dispatchers.Main) {
-                                syncLabel = if (total > 0) "$done/$total · $label" else label
-                            }
-                        }
-                        withContext(Dispatchers.Main) {
-                            syncing = false
-                            syncResult = when (r) {
-                                is ExportOneDrive.Result.Ok ->
-                                    "Tous les groupes écrits : ${r.groups} groupe(s), ${r.filesCopied} fichier(s)."
-                                is ExportOneDrive.Result.NeedFolder ->
-                                    "Aucun dossier choisi, ou son accès est perdu : choisissez-le dans Réglages › Synchro."
-                                is ExportOneDrive.Result.Error -> r.message
-                                else -> "Synchronisation interrompue."
-                            }
-                        }
-                    }
-                },
-                enabled = !syncing && breadcrumb.isNotEmpty(),
-                modifier = Modifier.semantics { contentDescription = "Synchroniser tous les groupes" },
-            ) { Text("Synchroniser tous les groupes") }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { prepare() },
+                enabled = !preparing && !blocked,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .semantics { contentDescription = "Partager ce groupe" },
+            ) {
+                Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.size(8.dp))
+                Text(if (preparing) "Préparation…" else "Partager ce groupe…")
+            }
+            if (preparing) {
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
             message?.let { msg ->
                 Spacer(Modifier.height(8.dp))
                 Text(msg, style = MaterialTheme.typography.bodyMedium)
@@ -285,7 +256,7 @@ fun GroupPublishSection(groupId: String) {
     pending?.let { plan ->
         AlertDialog(
             onDismissRequest = { pending = null },
-            title = { Text("Publier ce groupe…") },
+            title = { Text("Partager ce groupe…") },
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     Text("Groupe : ${plan.groupName ?: "?"}", style = MaterialTheme.typography.bodyMedium)
@@ -300,7 +271,7 @@ fun GroupPublishSection(groupId: String) {
                     Text(
                         "Ce qui part — ${t.originals} original(aux)" +
                             (if (t.compressed < t.originals) " + ${t.compressed} compressé(s) (certains manquent)" else " + ${t.compressed} compressé(s)") +
-                            (if (t.documents > 0) " + ${t.documents} fichier(s) texte/HTML" else "") +
+                            (if (t.documents > 0) " + ${t.documents} fichier(s) texte/HTML/PDF" else "") +
                             ", ${formatBytes(t.bytes)} :",
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -314,8 +285,9 @@ fun GroupPublishSection(groupId: String) {
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "Dans l'écran OneDrive, sélectionnez le dossier « ${plan.folder?.lastOrNull() ?: ""} » " +
-                            "puis validez le chargement. Un seul groupe part : les autres ne sont pas touchés.",
+                        "Le sélecteur système s'ouvre : choisissez la destination (l'app de destination " +
+                            "range les fichiers elle-même). Un seul groupe part : les autres ne sont pas " +
+                            "touchés, et rien n'est supprimé, renommé ni déplacé sur le téléphone.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

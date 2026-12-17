@@ -72,20 +72,20 @@ fun App() {
         // Écran de retour des sous-écrans (Base, Modèles) : ils peuvent être ouverts depuis la
         // caméra OU depuis Réglages ; revenir doit ramener d'où l'on vient.
         var subReturn by remember { mutableStateOf(Screen.Camera) }
-        // Synchro automatique à l'ouverture : réglage VISIBLE (Réglages › Synchro), OFF par défaut.
-        // Sans répertoire défini, il ne se passe rien (règle R2 : jamais de dossier deviné).
+        // Synchro automatique à l'ouverture : réglage VISIBLE (Réglages › Export local), OFF par défaut.
+        // Sans dossier défini, il ne se passe rien (règle R2 : jamais de dossier deviné).
         androidx.compose.runtime.LaunchedEffect(Unit) {
             val appCtx = context.applicationContext
             if (Settings.publishAutoOnOpen(appCtx) && Settings.publishTargetUri(appCtx) != null) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val res = ExportOneDrive.export(appCtx)
+                    val res = ExportOneDrive.exportAllTree(appCtx)
                     val msg = when (res) {
-                        is ExportOneDrive.Result.Ok -> "Synchro auto ✓ — ${res.filesCopied} copié(s)"
-                        is ExportOneDrive.Result.Error -> "Synchro auto : ${res.message}"
-                        ExportOneDrive.Result.NeedFolder -> "Synchro auto : dossier non configuré"
-                        ExportOneDrive.Result.Cancelled -> "Synchro auto annulée"
+                        is ExportOneDrive.Result.Ok -> "Export auto ✓ — ${res.groups} groupe(s), ${res.filesCopied} fichier(s)"
+                        is ExportOneDrive.Result.Error -> "Export auto : ${res.message}"
+                        ExportOneDrive.Result.NeedFolder -> "Export auto : dossier non configuré"
+                        ExportOneDrive.Result.Cancelled -> "Export auto annulé"
                     }
-                    if (res !is ExportOneDrive.Result.NeedFolder) Settings.setOneDriveLastSync(appCtx, msg)
+                    if (res !is ExportOneDrive.Result.NeedFolder) Settings.setExportLastSync(appCtx, msg)
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { AppToast.post(msg) }
                 }
             }

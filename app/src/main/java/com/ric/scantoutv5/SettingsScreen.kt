@@ -49,15 +49,15 @@ import java.util.Locale
  * Il ne remplace PAS les écrans existants, il les regroupe et devient leur seule porte d'entrée
  * réglable :
  *  - **Base** et **Modèles** sont des renvois (aucune duplication d'écran) ;
- *  - **Synchro** est la SEULE maison du choix du répertoire de publication ([PublishFolderSection]) :
+ *  - **Export local** est la SEULE maison du choix du dossier d'export ([PublishFolderSection]) :
  *    il n'existe plus de picker de dossier dans la fiche WO ;
  *  - **Fichiers** affiche des mesures réelles (espace utilisé, nombre de captures et de groupes),
  *    sans aucune opération d'écriture ;
  *  - **À propos** réutilise `AboutDialog` (version + vérification de mise à jour).
  *
  * Aucune opération lourde n'est lancée sans action explicite : les compteurs sont lus une fois à
- * l'ouverture (lecture seule), l'envoi vers le cloud n'a lieu que sur appui ou sur le réglage
- * visible « Synchroniser à l'ouverture » (OFF par défaut).
+ * l'ouverture (lecture seule), l'export local n'a lieu que sur appui ou sur le réglage visible
+ * « Synchroniser à l'ouverture » (OFF par défaut).
  *
  * Non livré ici et volontairement absent plutôt que factice :
  *  - **Profil** et **Aide** : les écrans correspondants appartiennent au cadrage `t_fc6aa92f` et
@@ -124,7 +124,7 @@ fun SettingsScreen(
                 onClick = onOpenTemplates,
             )
 
-            SectionTitle("Synchro")
+            SectionTitle("Export local")
             PublishFolderSection()
 
             SectionTitle("Fichiers")
@@ -158,12 +158,14 @@ fun SettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "L'envoi automatique ne concerne que le dossier local : bouton nuage de l'historique, " +
-                            "« Actualiser maintenant » ci-dessus, ou réglage « Synchroniser à l'ouverture ». " +
-                            "La publication vers OneDrive est un envoi manuel (« Publier vers OneDrive… »). " +
-                            "Attention : la synchro locale est un miroir — un fichier déjà présent dans le dossier " +
-                            "et absent de l'application y est supprimé, et le résultat l'indique " +
-                            "(« N supprimé(s) »).",
+                        "L'export local écrit, directement sous le dossier choisi, l'arborescence des " +
+                            "groupes (images originales + versions compressées, texte OCR, HTML et fiche " +
+                            "PDF par groupe) : bouton nuage de l'historique, « Synchroniser tous les " +
+                            "groupes » ci-dessus, ou réglage « Synchroniser à l'ouverture ». Le partage " +
+                            "système (« Partager ce groupe… », fiche du groupe) reste un envoi manuel. " +
+                            "Rien n'est supprimé : dans le dossier d'export, seul un fichier de même nom " +
+                            "est remplacé ; les captures et les groupes du téléphone ne sont jamais " +
+                            "touchés.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -9,8 +9,8 @@ import com.ric.scantoutv5.receipt.NotesCapture
 import java.io.File
 import java.io.FileInputStream
 
-/** État partagé de la sauvegarde OneDrive (survit à la navigation ; process-death non couvert). */
-object OneDriveBackupState {
+/** État partagé de l'export local (survit à la navigation ; process-death non couvert). */
+object ExportState {
     val inFlight = androidx.compose.runtime.mutableStateOf(false)
     val progress = androidx.compose.runtime.mutableFloatStateOf(-1f)
     val label = androidx.compose.runtime.mutableStateOf("")
@@ -18,32 +18,34 @@ object OneDriveBackupState {
 }
 
 /**
- * Sauvegarde OneDrive (SAF) : copie de filesDir vers <dossier choisi>/scantout_backup/
- * (écrasement à chaque envoi). Captures : la version optimisée (scans_opt/) est envoyée à la
- * place de l'original ; si aucun dérivé n'existe, l'original est envoyé et comptabilisé
- * (originalsFallback). scans_opt/ n'est jamais copié tel quel. Plus Fiche_captures.pdf à la racine
- * (captures validées uniquement). Déclenchement manuel ou auto à l'ouverture (réglage).
+ * Export local — la synchro interne de Scantout vers le dossier choisi par Ric (SAF,
+ * `Settings.publishFolderUri`).
+ *
+ * Un groupe exporté = un dossier. Sous le dossier choisi — et dans LUI, sans sous-dossier
+ * « Scantout » intermédiaire (décision Ric 18/12) — l'export reproduit l'arborescence des groupes
+ * (`<Groupe>/<Sous-groupe>/…`) et y dépose pour chaque groupe : les images originales (`scans/`),
+ * leurs versions compressées `_c` (`scans_opt/`), le `.txt` du texte OCR de chaque capture, le HTML
+ * de synthèse du groupe et sa fiche PDF.
+ *
+ * Rien n'est supprimé : un fichier de même nom est remplacé (c'est la mise à jour), tout le reste
+ * du dossier est laissé intact — aucune propagation de suppression, jamais.
  */
 object ExportOneDrive {
-
-    private const val BACKUP_DIR = "scantout_backup"
-    private const val PDF_NAME = "Fiche_captures.pdf"
 
     sealed class Result {
         /** Aucun dossier configuré (ou permission perdue) : il faut (re)lancer le picker. */
         object NeedFolder : Result()
         object Cancelled : Result()
-        data class Ok(val filesCopied: Int, val groups: Int, val validated: Int, val originalsFallback: Int = 0, val skipped: Int = 0, val deleted: Int = 0) : Result()
+        data class Ok(val filesCopied: Int, val groups: Int, val validated: Int, val originalsFallback: Int = 0, val skipped: Int = 0) : Result()
         data class Error(val message: String) : Result()
     }
 
     // ---------- Dossier ----------
 
     /**
-     * Dossier cible de l'export : la MÊME résolution que l'écran « Dossier de publication »
+     * Dossier cible de l'export : la MÊME résolution que l'écran « Export local »
      * (`Settings.publishTargetUri`), qui fait gagner `publish_folder_uri` et ne retombe sur
      * l'ancienne clé `onedrive_tree_uri` que pour les installations existantes.
-     * Relire `oneDriveTreeUri` ici rendait l'écran C9 inerte (revue C9).
      */
     fun configuredTree(context: Context): Uri? =
         Settings.publishTargetUri(context)?.let { runCatching { Uri.parse(it) }.getOrNull() }
@@ -67,305 +69,216 @@ object ExportOneDrive {
         return true
     }
 
-    // ---------- Export ----------
-
-    @SuppressLint("Recycle")
-    fun export(context: Context, onProgress: ((done: Int, total: Int, phase: String) -> Unit)? = null): Result {
-        val treeUri = configuredTree(context) ?: return Result.NeedFolder
-        val root = try {
-            DocumentFile.fromTreeUri(context, treeUri)
-        } catch (_: Exception) { null }
-            ?: return Result.Error("Dossier OneDrive inaccessible — resélectionne-le")
-        if (!root.canWrite()) return Result.Error("Accès en écriture refusé sur ce dossier")
-
-        var copied = 0
-
-        // 1) Miroir de filesDir -> <root>/scantout_backup/
-        //    - scans/ : version optimisée (scans_opt/) si elle existe, sinon l'original
-        //    - scans_opt/ : jamais copié tel quel (évite les doublons)
-        val backupDir = ensureDir(root, listOf(BACKUP_DIR))
-            ?: return Result.Error("Impossible de créer $BACKUP_DIR")
-        // Miroir incrémental : indexe le distant (nom+taille), saute l'identique, copie/écrase le reste,
-        // supprime le surnuméraire (vrai miroir). Annulable proprement entre deux fichiers.
-        fun indexDir(dir: DocumentFile, prefix: String): MutableMap<String, DocumentFile> {
-            val out = mutableMapOf<String, DocumentFile>()
-            for (f in dir.listFiles()) {
-                val p = if (prefix.isEmpty()) (f.name ?: "") else "$prefix/${f.name}"
-                if (f.isDirectory) out.putAll(indexDir(f, p)) else out[p] = f
-            }
-            return out
-        }
-        val remote = indexDir(backupDir, "")
-
-        val base = context.filesDir
-        val optDirPath = CapturesStore.optDir(context).absolutePath
-        val scansDirPath = CapturesStore.scansDir(context).absolutePath
-        var originalsFallback = 0
-        OneDriveBackupState.cancelRequested.value = false
-        val toCopy = base.walkTopDown().filter { it.isFile && !it.absolutePath.startsWith(optDirPath) && it.name != ".onedrive_fiche_fp" }.toList()
-        val desired = HashSet<String>()
-        for (f in toCopy) {
-            val segs = f.relativeTo(base).path.split(File.separatorChar).map { sanitizeSegment(it) }
-            desired.add(segs.joinToString("/"))
-        }
-        // Suppression du surnuméraire distant (sauf si annulé ensuite : on n'arrive ici que si tout est copié)
-        val stale = remote.keys - desired
-        var deleted = 0
-
-        val total = toCopy.size
-        var done = 0
-        var skipped = 0
-        onProgress?.invoke(0, total, "Copie")
-        for (f in toCopy) {
-            if (OneDriveBackupState.cancelRequested.value) return Result.Cancelled
-            var src = f
-            if (f.absolutePath.startsWith(scansDirPath)) {
-                val opt = CapturesStore.optFile(context, f)
-                if (opt.exists()) src = opt else originalsFallback++
-            }
-            val rel = f.relativeTo(base).path.split(File.separatorChar)
-            val key = rel.joinToString("/") { sanitizeSegment(it) }
-            val remoteFile = remote[key]
-            if (remoteFile != null && remoteFile.length() == src.length()) {
-                skipped++
-                done++
-                onProgress?.invoke(done, total, "Copie")
-                continue
-            }
-            val dir = ensureDir(backupDir, rel.dropLast(1)) ?: return Result.Error("Dossier illisible : ${rel.dropLast(1).joinToString("/")}")
-            if (writeFile(context, dir, rel.last(), src)) copied++ else return Result.Error("Échec copie : ${f.name}")
-            done++
-            onProgress?.invoke(done, total, "Copie")
-        }
-        if (OneDriveBackupState.cancelRequested.value) return Result.Cancelled
-        for (key in stale) { runCatching { remote[key]?.delete() }; deleted++ }
-        if (OneDriveBackupState.cancelRequested.value) return Result.Cancelled
-        onProgress?.invoke(total, total, "Fiche PDF…")
-
-        // 2) Fiche(s) PDF (captures validées uniquement) — régénérée seulement si le contenu a changé
-        val validatedByGroup = validatedGroups(context)
-        val fingerprint = ficheFingerprint(context, validatedByGroup)
-        val fpFile = File(context.filesDir, ".onedrive_fiche_fp")
-        val remoteHasPdf = root.listFiles().any { !it.isDirectory && (it.name?.endsWith(".pdf", true) == true) }
-        val pdfFresh = fpFile.exists() && fpFile.readText() == fingerprint && remoteHasPdf
-        if (pdfFresh) {
-            onProgress?.invoke(total, total, "Fiche PDF inchangée")
-        } else if (validatedByGroup.size > 1) {
-            root.listFiles().filter { !it.isDirectory && it.name == PDF_NAME }.forEach { it.delete() }
-            for (g in validatedByGroup) {
-                val bytes = buildFichePdf(context, listOf(g)) ?: continue
-                val name = sanitizeSegment(g.path.replace('/', '_')) + ".pdf"
-                if (!writeBytes(context, root, name, "application/pdf", bytes))
-                    return Result.Error("Écriture PDF ${g.path} impossible")
-            }
-        } else {
-            val pdfBytes = buildFichePdf(context, validatedByGroup)
-            if (pdfBytes != null) {
-                val ok = writeBytes(context, root, PDF_NAME, "application/pdf", pdfBytes)
-                if (!ok) return Result.Error("Écriture de la fiche PDF impossible")
-            }
-        }
-        if (validatedByGroup.isNotEmpty()) runCatching { fpFile.writeText(fingerprint) }
-
-        return Result.Ok(
-            filesCopied = copied,
-            groups = validatedByGroup.size,
-            validated = validatedByGroup.sumOf { it.captures.size },
-            originalsFallback = originalsFallback,
-            skipped = skipped,
-            deleted = deleted
-        )
+    private fun targetRoot(context: Context): DocumentFile? {
+        val treeUri = configuredTree(context) ?: return null
+        val root = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull() ?: return null
+        if (!root.isDirectory || !root.canWrite()) return null
+        return root
     }
 
+    // ---------- Export ----------
+
+    /** Un groupe à exporter : son fil d'Ariane (parents d'abord), ses captures, ses notes. */
+    private data class GroupPlan(
+        val id: String,
+        val name: String,
+        val crumbs: List<String>,
+        val pages: List<String>,
+        val notes: String?,
+    )
+
+    /** Arbre des groupes (DFS depuis la racine), dans l'ordre de création. */
+    private fun planGroups(context: Context): List<GroupPlan> {
+        val groups = GroupsStore.list(context)
+        val byParent = groups.groupBy { it.parentId }
+        val out = mutableListOf<GroupPlan>()
+        fun walk(parentId: String?, prefix: List<String>) {
+            (byParent[parentId] ?: emptyList()).sortedBy { it.createdAt }.forEach { g ->
+                val crumbs = prefix + g.name
+                if (g.pages.isNotEmpty()) {
+                    out += GroupPlan(g.id, g.name, crumbs, g.pages, g.notes.trim().takeIf { it.isNotBlank() })
+                }
+                walk(g.id, crumbs)
+            }
+        }
+        walk(null, emptyList())
+        return out
+    }
+
+    /** Une capture « validée » = son OCR a produit du texte : seule à entrer dans la fiche PDF. */
+    private fun validatedPages(pages: List<String>, texts: Map<String, String>): List<String> =
+        pages.filter { !texts[it].isNullOrBlank() }
+
     /**
-     * C15 — « Synchro du groupe » : un appui, un dossier de groupe.
+     * « Synchroniser ce groupe » : un appui, un dossier de groupe.
      *
-     * Écrit sous le dossier choisi par Ric l'arborescence exacte du groupe (tous ses ancêtres,
-     * comme l'Explorateur) et y dépose : chaque image originale, sa version compressée `_c`,
-     * le `.txt` OCR de chaque capture et le HTML de synthèse du groupe.
-     *
-     * Rien n'est supprimé. Un fichier de même nom est remplacé (c'est la mise à jour), tout le
-     * reste du dossier est laissé intact — aucune propagation de suppression, jamais.
+     * Écrit sous le dossier choisi l'arborescence exacte du groupe (tous ses ancêtres, comme
+     * l'Explorateur) et y dépose : chaque image originale, sa version compressée `_c`, le `.txt`
+     * OCR de chaque capture, le HTML de synthèse du groupe et la fiche PDF du groupe.
      */
     fun exportGroupTree(
         context: Context,
         groupId: String,
         onProgress: ((Int, Int, String) -> Unit)? = null,
     ): Result {
-        val uriString = Settings.publishFolderUri(context) ?: return Result.NeedFolder
-        val root = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(uriString)) }.getOrNull()
-            ?: return Result.NeedFolder
-        if (!root.isDirectory || !root.canWrite()) return Result.NeedFolder
-
-        val groups = GroupsStore.list(context)
-        val crumbs = PublishShare.breadcrumb(PublishToCloud.refs(groups), groupId)
-        if (crumbs.isEmpty()) return Result.Error("Groupe introuvable")
-        val groupName = crumbs.last()
-        val pages = groups.firstOrNull { it.id == groupId }?.pages.orEmpty()
-        if (pages.isEmpty()) return Result.Error("Ce groupe ne contient aucune capture")
-
-        val dir = ensureDir(root, crumbs) ?: return Result.Error("Création du dossier « $groupName » impossible")
-
-        val total = pages.size * 2 + 2
-        var done = 0
-        var copied = 0
-        var fallback = 0
-        var skipped = 0
-
-        val originals = CapturesStore.scansDir(context)
-        val staging = File(context.cacheDir, "tree_stage").apply { deleteRecursively(); mkdirs() }
-        val copies = PublishShare.stageCaptures(pages, originals, CapturesStore.optDir(context), staging)
-        try {
-            for (copy in copies) {
-                val isCompressed = PublishShare.isCompressed(copy.name)
-                if (writeFile(context, dir, copy.name, copy)) {
-                    copied++
-                    if (!isCompressed) fallback += 0
-                } else skipped++
-                onProgress?.invoke(++done, total, copy.name)
-            }
-            // Le texte OCR de chaque capture, même nom que l'image.
-            for (page in pages) {
-                val txt = runCatching { OcrSelectionStore.textOf(context, page) }.getOrNull()?.trim()
-                if (txt.isNullOrEmpty()) continue
-                val stem = page.substringBeforeLast('.', page)
-                if (writeBytes(context, dir, "$stem.txt", "text/plain", txt.toByteArray())) copied++ else skipped++
-                onProgress?.invoke(++done, total, "$stem.txt")
-            }
-            // La synthèse du groupe, celle que produit l'app.
-            val html = buildShareHtml(context, pages.map { File(originals, it) }, groupName)
-            if (html != null && html.isFile) {
-                if (writeBytes(context, dir, html.name, "text/html", html.readBytes())) copied++ else skipped++
-            }
-            onProgress?.invoke(total, total, "Terminé")
-        } finally {
-            runCatching { staging.deleteRecursively() }
+        val root = targetRoot(context) ?: return Result.NeedFolder
+        val plan = planGroups(context).firstOrNull { it.id == groupId }
+        if (plan == null) {
+            val exists = GroupsStore.list(context).any { it.id == groupId }
+            return if (exists) Result.Error("Ce groupe ne contient aucune capture") else Result.Error("Groupe introuvable")
         }
-
-        return Result.Ok(
-            filesCopied = copied,
-            groups = 1,
-            validated = pages.size,
-            originalsFallback = fallback,
-            skipped = skipped,
-            deleted = 0,
-        )
+        // Jamais de fusion silencieuse : deux frères dont le nom replié est identique viseraient le
+        // même dossier. Le refus est explicite (même règle que l'écran de la fiche groupe).
+        val collision = PublishShare.siblingCollisions(PublishToCloud.refs(GroupsStore.list(context)))[groupId]
+        if (collision != null) {
+            return Result.Error(
+                "« ${collision.segment} » est aussi le nom de « ${collision.otherName} » au même niveau — renommez l'un des deux"
+            )
+        }
+        ExportState.cancelRequested.value = false
+        var done = 0
+        val total = plan.pages.size * 3 + 2
+        val r = writeGroup(context, root, plan) {
+            done++
+            onProgress?.invoke(done, total, plan.name)
+        }
+        if (r is Result.Ok) onProgress?.invoke(total, total, "Terminé")
+        return r
     }
 
     /**
-     * « Tout synchroniser » : écrit la MÊME arborescence que la fiche de groupe, mais pour tous
-     * les groupes d'un coup, sous le dossier choisi. Un seul dossier local à copier ensuite —
-     * la structure des groupes et sous-groupes est déjà dedans.
+     * « Synchroniser tous les groupes » : la MÊME arborescence que la fiche de groupe, mais pour
+     * tous les groupes d'un coup, sous le dossier choisi. La structure des groupes et sous-groupes
+     * est déjà dedans, chaque groupe avec sa fiche PDF.
      */
     fun exportAllTree(
         context: Context,
         onProgress: ((Int, Int, String) -> Unit)? = null,
     ): Result {
-        val groups = GroupsStore.list(context)
-        if (groups.isEmpty()) return Result.Error("Aucun groupe")
+        val root = targetRoot(context) ?: return Result.NeedFolder
+        val plans = planGroups(context)
+        if (plans.isEmpty()) return Result.Error("Aucune capture à exporter")
+        // Un export « tous les groupes » ne doit pas fusionner deux frères de même nom replié :
+        // on s'arrête AVANT d'écrire quoi que ce soit plutôt que d'écraser un dossier par un autre.
+        val collisions = PublishShare.siblingCollisions(PublishToCloud.refs(GroupsStore.list(context)))
+        if (collisions.isNotEmpty()) {
+            val c = collisions.values.first()
+            return Result.Error(
+                "Deux groupes visent le même dossier : « ${c.segment} » (dont « ${c.otherName} ») — renommez l'un des deux"
+            )
+        }
+        ExportState.cancelRequested.value = false
+        val total = plans.sumOf { it.pages.size * 3 + 2 }
+        var done = 0
         var copied = 0
         var skipped = 0
         var pages = 0
-        var done = 0
-        for (g in groups) {
-            val r = exportGroupTree(context, g.id) { d, _, label ->
-                onProgress?.invoke(done + d, groups.size * 40, label)
+        var groups = 0
+        for (plan in plans) {
+            if (ExportState.cancelRequested.value) return Result.Cancelled
+            val r = writeGroup(context, root, plan) {
+                done++
+                onProgress?.invoke(done, total, plan.name)
             }
             when (r) {
                 is Result.Ok -> {
                     copied += r.filesCopied
                     skipped += r.skipped
                     pages += r.validated
+                    groups++
                 }
+                is Result.Cancelled -> return Result.Cancelled
                 is Result.NeedFolder -> return Result.NeedFolder
-                is Result.Error -> if (r.message.contains("aucune capture")) Unit else return r
-                else -> Unit
-            }
-            done += 40
-            onProgress?.invoke(done, groups.size * 40, g.name)
-        }
-        return Result.Ok(filesCopied = copied, groups = groups.size, validated = pages, skipped = skipped, deleted = 0)
-    }
-
-    /** Empreinte du contenu de la fiche (structure groupes + notes + captures validées + textes OCR). */
-    private fun ficheFingerprint(context: Context, groups: List<GroupExport>): String {
-        val md = java.security.MessageDigest.getInstance("SHA-256")
-        fun upd(s: String) = md.update(s.toByteArray())
-        // Notes dynamiques des captures : lues une seule fois (elles font partie du contenu exporté).
-        val notes = runCatching { CaptureNotes.loadAll(context) }.getOrDefault(emptyMap())
-        for (g in groups) {
-            upd("G:${g.path}|${g.notes ?: ""}\n")
-            for (cap in g.captures) {
-                upd("C:${cap.name}|${cap.length()}|${cap.lastModified()}\n")
-                md.update((OcrSelectionStore.loadText(context, cap.name) ?: "").toByteArray())
-                // Une note modifiée doit déclencher une nouvelle sauvegarde : elle est du contenu.
-                md.update((NotesCapture.texte(notes[cap.name].orEmpty()) ?: "").toByteArray())
+                is Result.Error -> return r
             }
         }
-        return md.digest().joinToString("") { "%02x".format(it) }
+        onProgress?.invoke(total, total, "Terminé")
+        return Result.Ok(filesCopied = copied, groups = groups, validated = pages, skipped = skipped)
     }
 
-    /** Arbre des groupes (DFS depuis la racine) avec captures validées par groupe. */
-    private data class GroupExport(
-        val path: String,
-        val captures: List<File>,
-        val notes: String? = null,
-        val id: String? = null,
-    )
+    /**
+     * Écrit UN groupe dans son dossier : images (original + `_c`), `.txt` OCR, HTML de synthèse et
+     * fiche PDF. Aucune suppression : seuls les fichiers de même nom sont remplacés.
+     */
+    private fun writeGroup(
+        context: Context,
+        root: DocumentFile,
+        plan: GroupPlan,
+        emit: () -> Unit,
+    ): Result {
+        val dir = ensureDir(root, plan.crumbs) ?: return Result.Error("Création du dossier « ${plan.name} » impossible")
+        val texts = OcrSelectionStore.allTexts(context)
+        val originals = CapturesStore.scansDir(context)
+        val optDir = CapturesStore.optDir(context)
+        val staging = File(context.cacheDir, "export_stage").apply { deleteRecursively(); mkdirs() }
+        var copied = 0
+        var skipped = 0
+        var fallback = 0
+        try {
+            val copies = PublishShare.stageCaptures(plan.pages, originals, optDir, staging)
+            fallback = plan.pages.count { p -> !File(optDir, p).isFile && File(originals, p).isFile }
+            for (copy in copies) {
+                if (ExportState.cancelRequested.value) return Result.Cancelled
+                if (writeFile(context, dir, copy.name, copy)) copied++ else skipped++
+                emit()
+            }
+            // Le texte OCR de chaque capture, même nom que l'image (une capture sans OCR n'écrit rien).
+            for (page in plan.pages) {
+                if (ExportState.cancelRequested.value) return Result.Cancelled
+                val txt = texts[page]?.trim()
+                if (txt.isNullOrEmpty()) continue
+                val stem = page.substringBeforeLast('.', page)
+                if (writeBytes(context, dir, "$stem.txt", "text/plain", txt.toByteArray())) copied++ else skipped++
+                emit()
+            }
+            // La synthèse du groupe, celle que produit l'app.
+            val html = buildShareHtml(context, plan.pages.map { File(originals, it) }, plan.name)
+            if (html != null && html.isFile) {
+                if (writeBytes(context, dir, html.name, "text/html", html.readBytes())) copied++ else skipped++
+                emit()
+            }
+            // La fiche PDF du groupe (captures validées uniquement : sans OCR, pas de fiche).
+            val validated = validatedPages(plan.pages, texts)
+            if (validated.isNotEmpty()) {
+                val fiche = buildFichePdf(
+                    context,
+                    listOf(GroupExport(plan.crumbs.joinToString("/"), validated.map { File(originals, it) }, plan.notes, plan.id)),
+                )
+                if (fiche != null) {
+                    val pdfName = PublishShare.fileName(plan.crumbs)
+                    if (writeBytes(context, dir, pdfName, "application/pdf", fiche)) copied++ else skipped++
+                    emit()
+                }
+            }
+        } finally {
+            runCatching { staging.deleteRecursively() }
+        }
+        return Result.Ok(
+            filesCopied = copied,
+            groups = 1,
+            validated = plan.pages.size,
+            originalsFallback = fallback,
+            skipped = skipped,
+        )
+    }
 
     /** Fiche PDF en mémoire + le groupe dont elle vient (identifiant et fil d'Ariane). */
     internal data class FichePdf(val groupId: String?, val path: String, val bytes: ByteArray)
 
     /**
-     * C14/C15 — fiches PDF telles que l'export les écrit : UNE fiche par groupe validé, nommée
-     * comme le dossier de son groupe (même repli ASCII, même borne), donc préfixée du groupe.
-     *
-     * Servait C14 au partage (dépôt dans `filesDir/publish/`) ; sert C15 à découper le lot par
-     * groupe. Le nom ne dépend plus du NOMBRE de groupes (avant : `Fiche_captures.pdf` quand il
-     * n'y en avait qu'un) : c'est cette dépendance qui faisait changer le nom d'un envoi à l'autre
-     * et empilait les doublons côté OneDrive.
-     *
-     * Une liste vide signifie « aucune capture validée » : on n'invente pas de fiche.
+     * Fiche PDF d'UN groupe, telle que l'export l'écrit — sert au PARTAGE de ce groupe (le lot
+     * emporte les mêmes contenus que l'export local). `null` = aucune capture validée, on n'invente
+     * pas de fiche.
      */
-    internal fun fichePdfs(context: Context): List<FichePdf> =
-        validatedGroups(context).mapNotNull { g ->
-            buildFichePdf(context, listOf(g))?.let { bytes ->
-                FichePdf(g.id, g.path, bytes)
-            }
-        }
-
-    /** Fiche PDF d'UN groupe (et de lui seul) — support du lot « groupe courant ». */
-    internal fun fichePdfFor(context: Context, groupId: String?): FichePdf? {
-        if (groupId == null) return null
-        val g = validatedGroups(context).firstOrNull { it.id == groupId } ?: return null
-        val bytes = buildFichePdf(context, listOf(g)) ?: return null
-        return FichePdf(g.id, g.path, bytes)
-    }
-
-    private fun validatedGroups(context: Context): List<GroupExport> {
-        val groups = GroupsStore.list(context)
-        val byParent = groups.groupBy { it.parentId }
-        val scans = CapturesStore.scansDir(context)
-        val out = mutableListOf<GroupExport>()
-        fun walk(parentId: String?, prefix: String) {
-            (byParent[parentId] ?: emptyList()).sortedBy { it.createdAt }.forEach { g ->
-                val path = if (prefix.isEmpty()) g.name else "$prefix/${g.name}"
-                val caps = g.pages
-                    .filter { file -> OcrSelectionStore.loadText(context, file) != null }
-                    .map { File(scans, it) }
-                    .filter { it.isFile }
-                val notes = g.notes.trim().takeIf { it.isNotBlank() }
-                if (caps.isNotEmpty()) out += GroupExport(path, caps, notes, g.id)
-                walk(g.id, path)
-            }
-        }
-        walk(null, "")
-        // Captures validées hors groupe : regroupées dans "_Hors groupe"
-        val grouped = groups.flatMap { it.pages }.toSet()
-        val allScans = scans.listFiles { f -> f.isFile && f.extension.equals("jpg", true) }?.toList().orEmpty()
-        val orphan = allScans.filter { it.name !in grouped && OcrSelectionStore.loadText(context, it.name) != null }
-        if (orphan.isNotEmpty()) out += GroupExport("_Hors groupe", orphan.sortedBy { it.name })
-        return out
+    internal fun fichePdfForGroup(context: Context, groupId: String): FichePdf? {
+        val plan = planGroups(context).firstOrNull { it.id == groupId } ?: return null
+        val texts = OcrSelectionStore.allTexts(context)
+        val originals = CapturesStore.scansDir(context)
+        val validated = validatedPages(plan.pages, texts).map { File(originals, it) }.filter { it.isFile }
+        if (validated.isEmpty()) return null
+        val path = plan.crumbs.joinToString("/")
+        val bytes = buildFichePdf(context, listOf(GroupExport(path, validated, plan.notes, plan.id))) ?: return null
+        return FichePdf(plan.id, path, bytes)
     }
 
     // ---------- SAF helpers ----------
@@ -419,12 +332,22 @@ object ExportOneDrive {
         "pdf" -> "application/pdf"
         "json" -> "application/json"
         "txt" -> "text/plain"
+        "html" -> "text/html"
         "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         else -> "application/octet-stream"
     }
 
     // ---------- PDF fiche ----------
 
+    /** Contexte de rendu d'une fiche : un groupe exporté (chemin, captures validées, notes). */
+    private data class GroupExport(
+        val path: String,
+        val captures: List<File>,
+        val notes: String? = null,
+        val id: String? = null,
+    )
+
+    @SuppressLint("Recycle")
     private fun buildFichePdf(context: Context, groups: List<GroupExport>): ByteArray? {
         val doc = android.graphics.pdf.PdfDocument()
         val pageW = PdfKit.PAGE_W; val pageH = PdfKit.PAGE_H; val margin = PdfKit.MARGIN
