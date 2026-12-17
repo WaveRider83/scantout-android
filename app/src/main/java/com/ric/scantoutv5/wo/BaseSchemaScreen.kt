@@ -61,7 +61,7 @@ fun BaseSchemaScreen(onClose: () -> Unit) {
                                 Text(t.fields.joinToString(" · ") { it.label }.ifBlank { "Aucun champ" },
                                     style = MaterialTheme.typography.bodySmall, maxLines = 2,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(if (t.auto) "Table automatique — alimentée par les captures OCR" else "${BaseTable.all(context, t.id).size} ligne(s)${if (t.system) " · modifiable, non supprimable" else ""}",
+                                Text(if (t.auto) "Table automatique — alimentée par les captures OCR" else "${BaseTable.all(context, t.id).size} ligne(s)${if (t.system) " · modifiable, non supprimable" else ""}${if (t.source != null) " · liée à un classeur" else ""}${if (t.readOnly) " · 🔒 lecture seule" else ""}",
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             }
                             Icon(if (t.auto) Icons.Default.Lock else Icons.Default.ChevronRight, contentDescription = null)
@@ -108,6 +108,8 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
     val locked = table.auto
     var name by remember(table.id) { mutableStateOf(table.label) }
     var showAddField by remember { mutableStateOf(false) }
+    var confirmEditMode by remember(table.id) { mutableStateOf(false) }
+    var confirmForget by remember(table.id) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -117,6 +119,34 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                 modifier = Modifier.weight(1f), singleLine = true, label = { Text("Nom de la table") }, readOnly = locked,
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
             if (!locked && !table.system) IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
+        }
+        // Liaison à un fichier : provenance + lecture seule
+        Row(
+            Modifier.fillMaxWidth().toggleable(value = table.readOnly, onValueChange = { want ->
+                if (want) { BaseSchema.setReadOnly(context, table.id, true); onChanged() } else confirmEditMode = true
+            }).padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = table.readOnly, onCheckedChange = null)
+            Column(Modifier.weight(1f)) {
+                Text("Lecture seule", fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (table.source != null) "Table liée : aucune saisie autorisée. L'app n'écrit jamais dans le classeur."
+                    else "Aucune saisie autorisée dans cette table.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        table.source?.let { src ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Source : ${src.displayName ?: "classeur"}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        if (src.type == TableSource.TYPE_LINK) "Lien de partage (jamais réécrit par l'app)"
+                        else "Fichier OneDrive / local (jamais réécrit par l'app)",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = { confirmForget = true }) { Text("Oublier la source…") }
+            }
         }
         Text("Champs — clé de jointure conseillée : SN (même nom de champ clé dans les tables liées)",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -143,6 +173,35 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                     modifier = Modifier.padding(12.dp))
             }
         }
+    }
+
+    // Bascule lecture seule → édition : confirmation explicite (l'app n'écrit jamais dans le classeur).
+    if (confirmEditMode) {
+        AlertDialog(
+            onDismissRequest = { confirmEditMode = false },
+            title = { Text("Autoriser la saisie locale ?") },
+            text = { Text("La prochaine synchronisation remplacera par les valeurs du fichier les saisies faites dans cette table, et les saisies locales seront écrasées. L'app n'écrit jamais dans le classeur.") },
+            confirmButton = {
+                TextButton(onClick = { BaseSchema.setReadOnly(context, table.id, false); confirmEditMode = false; onChanged() }) { Text("Autoriser la saisie") }
+            },
+            dismissButton = { TextButton(onClick = { confirmEditMode = false }) { Text("Annuler") } },
+        )
+    }
+    if (confirmForget) {
+        AlertDialog(
+            onDismissRequest = { confirmForget = false },
+            title = { Text("Oublier la source ?") },
+            text = { Text("La table garde ses lignes actuelles mais ne pourra plus être rechargée depuis ce fichier. La lecture seule est levée (la table devient une table libre). Le classeur n'est pas modifié.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    BaseSchema.setSource(context, table.id, null)
+                    BaseSchema.setReadOnly(context, table.id, false)
+                    confirmForget = false
+                    onChanged()
+                }) { Text("Oublier") }
+            },
+            dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Annuler") } },
+        )
     }
 
     if (showAddField) {

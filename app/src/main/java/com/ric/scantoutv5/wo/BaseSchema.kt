@@ -54,15 +54,29 @@ data class TableDef(
     val manualRows: Boolean = false,
     /** Table système (« Système ») : structure modifiable, non supprimable. */
     val system: Boolean = false,
+    /** Provenance si la table a été importée depuis un fichier (SAF ou lien de partage). Null = table libre. */
+    val source: TableSource? = null,
+    /** Lecture seule : aucune saisie utilisateur (l'import/rechargement reste permis). */
+    val readOnly: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("label", label).put("createdAt", createdAt).put("auto", auto).put("manualRows", manualRows).put("system", system)
+        .apply {
+            // N'écrire que ce qui existe : un schéma hérité garde exactement le même JSON à l'ouverture.
+            source?.let { put("source", it.toJson()) }
+            if (readOnly) put("readOnly", true)
+        }
         .put("fields", JSONArray().also { a -> fields.forEach { a.put(it.toJson()) } })
     companion object {
         fun fromJson(o: JSONObject): TableDef {
             val fs = o.optJSONArray("fields")
             val fields = if (fs == null) emptyList() else (0 until fs.length()).map { FieldDef.fromJson(fs.getJSONObject(it)) }
-            return TableDef(o.getString("id"), o.getString("label"), fields, o.optLong("createdAt", 0L), o.optBoolean("auto", false), o.optBoolean("manualRows", false), o.optBoolean("system", false))
+            return TableDef(
+                o.getString("id"), o.getString("label"), fields, o.optLong("createdAt", 0L),
+                o.optBoolean("auto", false), o.optBoolean("manualRows", false), o.optBoolean("system", false),
+                o.optJSONObject("source")?.let { TableSource.fromJson(it) },
+                o.optBoolean("readOnly", false),
+            )
         }
         fun newId() = "t_" + UUID.randomUUID().toString().take(8)
     }
@@ -236,18 +250,44 @@ object BaseSchema {
         })
         // les données conservent la clé orpheline dans row.values : ignorée à la lecture
     }
+
+    /** Mémorise (ou efface si null) la provenance d'une table. N'écrit rien si la valeur est identique. */
+    @Synchronized
+    fun setSource(ctx: Context, tableId: String, source: TableSource?) {
+        val cur = all(ctx)
+        val target = cur.firstOrNull { it.id == tableId } ?: return
+        if (target.source == source) return
+        saveAll(ctx, cur.map { if (it.id == tableId) it.copy(source = source) else it })
+    }
+
+    /** Active/désactive la lecture seule d'une table. N'écrit rien si la valeur est identique. */
+    @Synchronized
+    fun setReadOnly(ctx: Context, tableId: String, readOnly: Boolean) {
+        val cur = all(ctx)
+        val target = cur.firstOrNull { it.id == tableId } ?: return
+        if (target.readOnly == readOnly) return
+        saveAll(ctx, cur.map { if (it.id == tableId) it.copy(readOnly = readOnly) else it })
+    }
 }
 
 /** Lignes d'une table : valeurs par id de champ. */
-data class BaseRow(val id: String, val values: Map<String, String>, val createdAt: Long, val updatedAt: Long) {
+data class BaseRow(
+    val id: String,
+    val values: Map<String, String>,
+    val createdAt: Long,
+    val updatedAt: Long,
+    /** Saisie locale sur une table liée à un fichier : la prochaine synchro l'écrasera (marqueur). */
+    val localEdit: Boolean = false,
+) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("createdAt", createdAt).put("updatedAt", updatedAt)
         .put("values", JSONObject().also { o -> values.forEach { (k, v) -> o.put(k, v) } })
+        .apply { if (localEdit) put("localEdit", true) }
     companion object {
         fun fromJson(o: JSONObject): BaseRow {
             val v = o.optJSONObject("values") ?: JSONObject()
             val values = v.keys().asSequence().associateWith { v.optString(it, "") }
-            return BaseRow(o.getString("id"), values, o.optLong("createdAt", 0L), o.optLong("updatedAt", 0L))
+            return BaseRow(o.getString("id"), values, o.optLong("createdAt", 0L), o.optLong("updatedAt", 0L), o.optBoolean("localEdit", false))
         }
         fun newId() = "r_" + UUID.randomUUID().toString().take(10)
     }
