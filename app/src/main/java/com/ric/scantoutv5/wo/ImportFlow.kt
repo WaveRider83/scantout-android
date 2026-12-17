@@ -111,8 +111,12 @@ fun ImportFlow(
     var showDupGuard by remember { mutableStateOf(false) }
     var dupAck by remember { mutableStateOf(false) }
 
-    // Lecture seule : cochée par défaut pour une source saf/link, décochée pour un fichier local.
+    // Lecture seule : cochée par défaut pour une source saf/link, décochée pour un fichier local ;
+    // sur une table déjà liée, la politique en vigueur est conservée (cf. ImportPolicy).
     var readOnlyChoice by remember { mutableStateOf(false) }
+    // Confirmation exigée quand l'import détache une table liée ou lève sa lecture seule.
+    var showImportWarn by remember { mutableStateOf(false) }
+    var importWarnAck by remember { mutableStateOf(false) }
 
     // Rechargement : nombre de lignes locales qui seront remplacées.
     var reloadLocalRows by remember { mutableStateOf(0) }
@@ -199,7 +203,8 @@ fun ImportFlow(
             sheets = result.second
             val t = tables.firstOrNull { it.id == tableId } ?: tables.firstOrNull()
             if (t != null && tableId == null) tableId = t.id
-            readOnlyChoice = if (reloadTableId != null) (t?.readOnly ?: true) else item.kind != KIND_LOCAL
+            readOnlyChoice = if (reloadTableId != null) (t?.readOnly ?: true) else ImportPolicy.defaultReadOnly(item.kind, t)
+            importWarnAck = false
             val chosen = preferredSheet?.let { s -> result.second.firstOrNull { it.first == s }?.first }
             if (chosen != null) {
                 resetMappingFor(t, result.second, chosen)
@@ -498,20 +503,26 @@ fun ImportFlow(
                 ImportProfiles2.save(context, t.id, signature, headerLabels, clean)
 
                 // Provenance + politique de lecture, écrites dans base_schema.json (atomicWrite + .bak).
+                // Un import local sur une table liée la DÉTACHE explicitement (provenance effacée) :
+                // on ne laisse jamais une provenance cloud sur des lignes d'origine locale.
                 val item = current
-                if (item != null && item.kind != KIND_LOCAL) {
-                    val before = BaseSchema.table(context, t.id)
-                    val src = TableSource(
-                        type = item.kind,
-                        uri = if (item.kind == KIND_SAF) item.uri.toString() else null,
-                        url = item.sourceUrl,
-                        displayName = currentName.ifBlank { before?.source?.displayName },
-                        sheetName = sheetName,
-                        signature = signature,
-                        lastSyncAt = System.currentTimeMillis(),
-                        persistable = item.persistable || before?.source?.persistable == true,
-                    )
-                    BaseSchema.setSource(context, t.id, src)
+                val before = BaseSchema.table(context, t.id)
+                if (item != null) {
+                    if (ImportPolicy.detachesSource(item.kind, before)) {
+                        BaseSchema.setSource(context, t.id, null)
+                    } else if (item.kind != KIND_LOCAL) {
+                        val src = TableSource(
+                            type = item.kind,
+                            uri = if (item.kind == KIND_SAF) item.uri.toString() else null,
+                            url = item.sourceUrl,
+                            displayName = currentName.ifBlank { before?.source?.displayName },
+                            sheetName = sheetName,
+                            signature = signature,
+                            lastSyncAt = System.currentTimeMillis(),
+                            persistable = item.persistable || before?.source?.persistable == true,
+                        )
+                        BaseSchema.setSource(context, t.id, src)
+                    }
                 }
                 BaseSchema.setReadOnly(context, t.id, readOnlyChoice)
 
@@ -520,6 +531,19 @@ fun ImportFlow(
                 AppToast.post("Table « ${t.label} » : +$added ligne(s), $updated mise(s) à jour")
                 goNext()
             }
+
+    // Toute validation passe par ici : garde-fou doublons, puis confirmation explicite si
+    // l'import détache une table liée ou lève sa lecture seule (aucune baisse silencieuse).
+    fun startImport(t: TableDef) {
+        val keyField = t.fields.firstOrNull { it.key }
+        val keyMapped = keyField != null && mapping.values.contains(keyField.id)
+        if (!dupAck && (keyField == null || !keyMapped)) { showDupGuard = true; return }
+        if (!importWarnAck && ImportPolicy.requiresConfirmation(current?.kind ?: KIND_LOCAL, BaseSchema.table(context, t.id), readOnlyChoice)) {
+            showImportWarn = true
+            return
+        }
+        doImport(t)
+    }
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -553,6 +577,9 @@ fun ImportFlow(
                 FilterChip(selected = t.id == table?.id, onClick = {
                     tableId = t.id
                     context.getSharedPreferences("wo_prefs", android.content.Context.MODE_PRIVATE).edit().putString("import_default_table_id", t.id).apply()
+                    // La politique de lecture dépend de la table cible : on la recalcule.
+                    readOnlyChoice = ImportPolicy.defaultReadOnly(current?.kind ?: KIND_LOCAL, t)
+                    importWarnAck = false
                     resetMappingFor(t, sheets ?: listOf(sheetName to currentRows), sheetName)
                 }, label = { Text(t.label) })
             }
@@ -616,14 +643,7 @@ fun ImportFlow(
 
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { goNext() }, modifier = Modifier.weight(1f)) { Text("Ignorer ce fichier") }
-            Button(onClick = {
-                val t = table ?: return@Button
-                // Garde-fou doublons : clé existante mais colonne clé non mappée → confirmation explicite
-                val keyField = t.fields.firstOrNull { it.key }
-                val keyMapped = keyField != null && mapping.values.contains(keyField.id)
-                if (!dupAck && (keyField == null || !keyMapped)) { showDupGuard = true; return@Button }
-                doImport(t)
-            }, modifier = Modifier.weight(1f), enabled = table != null) { Text("Importer ${currentRows.size - headerRowIndex - 1} lignes") }
+            Button(onClick = { table?.let { startImport(it) } }, modifier = Modifier.weight(1f), enabled = table != null) { Text("Importer ${currentRows.size - headerRowIndex - 1} lignes") }
         }
     }
 
@@ -633,8 +653,25 @@ fun ImportFlow(
             onDismissRequest = { showDupGuard = false },
             title = { Text("Importer sans clé de jointure ?") },
             text = { Text("Cette table n'a pas de champ clé mappé : réimporter ce fichier créera des lignes en double. Continuer quand même ?") },
-            confirmButton = { TextButton(onClick = { showDupGuard = false; dupAck = true; table?.let { doImport(it) } }) { Text("Importer quand même") } },
+            confirmButton = { TextButton(onClick = { showDupGuard = false; dupAck = true; table?.let { startImport(it) } }) { Text("Importer quand même") } },
             dismissButton = { TextButton(onClick = { showDupGuard = false }) { Text("Annuler") } },
+        )
+    }
+
+    // --- Confirmation : détachement d'une table liée / levée de la lecture seule ---
+    if (showImportWarn) {
+        val warnKind = current?.kind ?: KIND_LOCAL
+        val warnTable = BaseSchema.table(context, table?.id ?: "")
+        AlertDialog(
+            onDismissRequest = { showImportWarn = false },
+            title = { Text("Confirmer le changement de provenance") },
+            text = { Text(ImportPolicy.confirmationMessage(warnKind, warnTable, readOnlyChoice) ?: "") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showImportWarn = false; importWarnAck = true; table?.let { doImport(it) }
+                }) { Text(if (ImportPolicy.detachesSource(warnKind, warnTable)) "Importer et détacher" else "Importer quand même") }
+            },
+            dismissButton = { TextButton(onClick = { showImportWarn = false }) { Text("Annuler") } },
         )
     }
 
