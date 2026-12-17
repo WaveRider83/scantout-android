@@ -25,7 +25,7 @@ import com.ric.scantoutv5.theme.NeonPalette
 import com.ric.scantoutv5.theme.ScantoutTheme
 import com.ric.scantoutv5.theme.HudThemeConfig
 
-private enum class Screen { Camera, Captures, Base, Templates, Ndf, PublishFolder }
+private enum class Screen { Camera, Captures, Base, Templates, Ndf, Settings }
 
 @Composable
 fun App() {
@@ -69,14 +69,45 @@ fun App() {
             NdfAuto.detectionScope.launch { runCatching { NdfAuto.migrerPropositions(appCtx) } }
         }
         var capturesFocus by remember { mutableStateOf<String?>(null) }
-        BackHandler(enabled = screen != Screen.Camera) { screen = if (screen == Screen.PublishFolder) Screen.Captures else Screen.Camera }
+        // Écran de retour des sous-écrans (Base, Modèles) : ils peuvent être ouverts depuis la
+        // caméra OU depuis Réglages ; revenir doit ramener d'où l'on vient.
+        var subReturn by remember { mutableStateOf(Screen.Camera) }
+        // Synchro automatique à l'ouverture : réglage VISIBLE (Réglages › Synchro), OFF par défaut.
+        // Sans répertoire défini, il ne se passe rien (règle R2 : jamais de dossier deviné).
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            val appCtx = context.applicationContext
+            if (Settings.publishAutoOnOpen(appCtx) && Settings.publishTargetUri(appCtx) != null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val res = ExportOneDrive.export(appCtx)
+                    val msg = when (res) {
+                        is ExportOneDrive.Result.Ok -> "Synchro auto ✓ — ${res.filesCopied} copié(s)"
+                        is ExportOneDrive.Result.Error -> "Synchro auto : ${res.message}"
+                        ExportOneDrive.Result.NeedFolder -> "Synchro auto : dossier non configuré"
+                        ExportOneDrive.Result.Cancelled -> "Synchro auto annulée"
+                    }
+                    if (res !is ExportOneDrive.Result.NeedFolder) Settings.setOneDriveLastSync(appCtx, msg)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { AppToast.post(msg) }
+                }
+            }
+        }
+        BackHandler(enabled = screen != Screen.Camera) { screen = Screen.Camera }
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
             when (screen) {
-                Screen.Camera -> CameraScreen(onOpenCaptures = { name -> capturesFocus = name; screen = Screen.Captures }, onOpenBase = { screen = Screen.Base }, onOpenTemplates = { screen = Screen.Templates }, onOpenNdf = { screen = Screen.Ndf })
-                Screen.Captures -> CapturesScreen(onBack = { screen = Screen.Camera; capturesFocus = null }, onOpenTemplates = { screen = Screen.Templates }, onOpenBase = { screen = Screen.Base }, focusName = capturesFocus, onOpenPublishFolder = { screen = Screen.PublishFolder })
-                Screen.PublishFolder -> PublishFolderScreen(onClose = { screen = Screen.Captures })
-                Screen.Base -> com.ric.scantoutv5.wo.BaseScreen(onClose = { screen = Screen.Camera })
-                Screen.Templates -> com.ric.scantoutv5.wo.TemplatesScreen(onClose = { screen = Screen.Camera }, onGenerate = null)
+                Screen.Camera -> CameraScreen(
+                    onOpenCaptures = { name -> capturesFocus = name; screen = Screen.Captures },
+                    onOpenBase = { subReturn = Screen.Camera; screen = Screen.Base },
+                    onOpenTemplates = { subReturn = Screen.Camera; screen = Screen.Templates },
+                    onOpenNdf = { screen = Screen.Ndf },
+                    onOpenSettings = { screen = Screen.Settings },
+                )
+                Screen.Settings -> SettingsScreen(
+                    onClose = { screen = Screen.Camera },
+                    onOpenBase = { subReturn = Screen.Settings; screen = Screen.Base },
+                    onOpenTemplates = { subReturn = Screen.Settings; screen = Screen.Templates },
+                )
+                Screen.Captures -> CapturesScreen(onBack = { screen = Screen.Camera; capturesFocus = null }, onOpenTemplates = { screen = Screen.Templates }, onOpenBase = { screen = Screen.Base }, focusName = capturesFocus)
+                Screen.Base -> com.ric.scantoutv5.wo.BaseScreen(onClose = { screen = subReturn })
+                Screen.Templates -> com.ric.scantoutv5.wo.TemplatesScreen(onClose = { screen = subReturn }, onGenerate = null)
                 Screen.Ndf -> com.ric.scantoutv5.receipt.RecapNdfScreen(onClose = { screen = Screen.Camera })
             }
             AppToastHost()

@@ -174,4 +174,31 @@ class PublishFolderTest {
         assertNull(PublishFolder.parse("pas une uri"))
         assertNull(PublishFolder.parse("content://com.android.externalstorage.documents/tree/"))
     }
+
+    // ---- migration t_58fd9e4b : résolution à trois niveaux (publish › onedrive_tree › out_dir) ----
+
+    private val legacyOutDir = "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FScantout"
+
+    @Test
+    fun la_cle_courante_gagne_sur_les_deux_anciennes() {
+        assertEquals(docs, PublishFolder.resolveEffective(docs, legacyTree, legacyOutDir))
+    }
+
+    @Test
+    fun onedrive_tree_gagne_sur_out_dir_quand_publish_est_absente() {
+        assertEquals(legacyTree, PublishFolder.resolveEffective(null, legacyTree, legacyOutDir))
+    }
+
+    @Test
+    fun out_dir_sert_de_dernier_repli() {
+        // Fiche WO seulement : l'ancienne cible des bons de travail reste honorée une version.
+        assertEquals(legacyOutDir, PublishFolder.resolveEffective(null, null, legacyOutDir))
+    }
+
+    @Test
+    fun les_blancs_sont_traites_comme_absents_dans_tous_les_niveaux() {
+        assertEquals(legacyOutDir, PublishFolder.resolveEffective("", "   ", legacyOutDir))
+        assertNull(PublishFolder.resolveEffective(null, "", "  "))
+        assertNull(PublishFolder.resolveEffective())
+    }
 }

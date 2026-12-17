@@ -136,7 +136,7 @@ private val docExecutorSeq = java.util.concurrent.atomic.AtomicInteger(0)
 
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}, onOpenNdf: () -> Unit = {}) {
+fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit = {}, onOpenTemplates: () -> Unit = {}, onOpenNdf: () -> Unit = {}, onOpenSettings: () -> Unit = {}) {
     val context = LocalContext.current
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -2458,6 +2458,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                         text = { Text("Modèles de documents…") },
                         onClick = { menuOpen = false; onOpenTemplates() }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        text = { Text("Réglages…") },
+                        onClick = { menuOpen = false; onOpenSettings() }
                     )
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },

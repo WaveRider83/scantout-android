@@ -518,14 +518,9 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
         if (cur != null && templates.none { it.id == cur }) selectedTemplateId = null
     }
     var pendingDoc by remember { mutableStateOf<Pair<java.io.File, TemplateInfo>?>(null) }
-    var outDirUri by remember { mutableStateOf(prefs.getString("out_dir_uri", null)) }
-    val outDirPicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
-            prefs.edit().putString("out_dir_uri", uri.toString()).apply()
-            outDirUri = uri.toString()
-        }
-    }
+    // Le choix du dossier de destination a QUITTÉ la fiche WO (carte t_58fd9e4b) : il vit dans
+    // Réglages › Synchro, seule maison du picker de répertoire. Ici : un renvoi, pas un picker.
+    val outDirUri = com.ric.scantoutv5.Settings.publishTargetUri(context)
     var namePattern by remember(pendingDoc) { mutableStateOf(pendingDoc?.second?.outPattern?.takeIf { it.isNotBlank() } ?: (prefs.getString("out_name_pattern", "WO-{date}-{heure}") ?: "WO-{date}-{heure}").replace("{${'$'}", "{")) }
     var keepModelPrefix by remember(pendingDoc) { mutableStateOf(prefs.getBoolean("out_keep_model_prefix", false)) }
     val activeTemplate = templates.firstOrNull { it.id == selectedTemplateId }
@@ -2191,10 +2186,18 @@ fun WoScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: String?
                         modifier = Modifier.padding(top = 4.dp))
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (outDirUri == null) "Dossier : Téléchargements/Scantout (défaut)"
-                             else "Dossier : " + runCatching { android.net.Uri.decode(android.net.Uri.parse(outDirUri).lastPathSegment ?: "choisi") }.getOrDefault("choisi"),
-                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
-                        TextButton(onClick = { outDirPicker.launch(null) }) { Text("Changer…") }
+                        Text(
+                            com.ric.scantoutv5.PublishFolder.displayName(outDirUri)?.let { "Dossier : $it" }
+                                ?: "Dossier : Téléchargements/Scantout (défaut)",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                        )
+                        Text(
+                            "Réglages → Synchro",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     Spacer(Modifier.height(6.dp))
                     OutlinedButton(onClick = {

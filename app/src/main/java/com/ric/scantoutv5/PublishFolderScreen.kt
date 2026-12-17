@@ -3,40 +3,38 @@ package com.ric.scantoutv5
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,37 +43,55 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * C9 — écran « Dossier de publication ».
+ * Section « Synchro » de l'écran Réglages — SEULE maison du choix du répertoire de publication.
  *
- * Enveloppe explicite autour du SAF `ACTION_OPEN_DOCUMENT_TREE`, qui n'a AUCUNE action de
- * fermeture sur Android 11+ (le Retour remonte l'arborescence, rien ne referme). Ici :
+ * Historique : livrée d'abord comme écran autonome « Dossier de publication » (C9, revue iris
+ * approuvée) avec une entrée temporaire depuis l'historique. `t_58fd9e4b` la déplace ici : il ne
+ * doit pas exister deux écrans concurrents pour un même réglage. Tout le contrat de C9 est
+ * conservé (états, fermeture, retour null sans écriture, oubli confirmé + droit rendu).
+ *
+ * Contrat conservé :
  *  - le dossier courant et son état sont toujours lisibles (« Défini », « Non défini »,
  *    « Accès perdu — à revalider ») ;
- *  - « Parcourir… » ouvre le picker pré-positionné (EXTRA_INITIAL_URI sur le dossier courant,
- *    sinon « Documents ») ;
- *  - « Annuler » et le Retour matériel referment l'écran sans rien changer ;
- *  - un retour null du picker (échappement par le geste système) n'écrit AUCUNE préférence ;
- *  - « Oublier le dossier » est confirmé avant d'effacer.
- *
- * Le picker n'est JAMAIS ouvert automatiquement (ni à la création de l'écran, ni à la création
- * d'un groupe) : seul un tap sur « Parcourir… » le lance.
+ *  - « Parcourir… » ouvre le SAF pré-positionné (EXTRA_INITIAL_URI sur le dossier courant,
+ *    sinon « Documents »). Le picker n'est JAMAIS ouvert automatiquement (règle R2) ;
+ *  - un retour null du picker n'écrit AUCUNE préférence ;
+ *  - « Oublier le dossier » est confirmé, efface les clés ET rend le droit persisté ;
+ *  - la synchro automatique à l'ouverture est un réglage VISIBLE, OFF par défaut, et sans dossier
+ *    défini elle ne fait rien.
  *
  * Non remplacé volontairement : un navigateur de fichiers maison. Sous scoped storage
  * (targetSdk 35), écrire dans un dossier arbitraire de /storage/emulated/0 avec l'API File est
  * impossible sans MANAGE_EXTERNAL_STORAGE — le SAF reste la seule source du droit d'écriture.
  */
 @Composable
-fun PublishFolderScreen(onClose: () -> Unit) {
+fun PublishFolderSection() {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
-    // Le dossier affiché est le dossier EFFECTIF (publish_folder_uri, repli oneDriveTreeUri) :
-    // c'est la même résolution que celle lue par l'export, sinon l'écran ne pilote rien (revue C9).
+    // Dossier EFFECTIF (publish_folder_uri, puis clés héritées lues en repli) : même résolution
+    // que celle lue par l'export, sinon l'écran ne pilote rien (revue C9).
     var current by remember { mutableStateOf(Settings.publishTargetUri(context)) }
     var writeGranted by remember { mutableStateOf(hasPersistedWrite(context, current)) }
     var message by remember { mutableStateOf<String?>(null) }
     var confirmForget by remember { mutableStateOf(false) }
+    var autoOnOpen by remember { mutableStateOf(Settings.publishAutoOnOpen(context)) }
+    var lastSync by remember { mutableStateOf(Settings.oneDriveLastSync(context)) }
+    var exporting by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(-1f) }
+    var progressLabel by remember { mutableStateOf("") }
+
+    fun refreshLastSync() {
+        lastSync = Settings.oneDriveLastSync(context)
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { picked ->
         if (picked == null) {
@@ -90,15 +106,14 @@ fun PublishFolderScreen(onClose: () -> Unit) {
                 )
             }.isSuccess && hasPersistedWrite(context, picked.toString())
             if (granted) {
-                // Droit réellement persisté : on enregistre la cible (clé neuve + miroir legacy).
+                // Droit réellement persisté : on enregistre la cible (clé courante + miroir legacy).
                 Settings.setPublishTarget(context, picked.toString())
                 current = picked.toString()
                 writeGranted = true
                 message = "Dossier de publication défini"
             } else {
                 // Droit MORT : on n'enregistre RIEN — l'ancien dossier reste la cible, et son état
-                // réel est réaffiché (donc « Accès perdu — à revalider » reste visible, pas seulement
-                // dans le message transitoire).
+                // réel est réaffiché (donc « Accès perdu — à revalider » reste visible).
                 writeGranted = hasPersistedWrite(context, current)
                 message = "Dossier choisi, mais l'accès en écriture n'a pas été conservé — " +
                     if (current != null) "l'ancien dossier est conservé." else "aucun dossier enregistré."
@@ -108,119 +123,112 @@ fun PublishFolderScreen(onClose: () -> Unit) {
 
     fun browse() {
         // Pré-positionnement : dossier courant s'il est exploitable, sinon « Documents ».
-        val target = PublishFolder.initialDocumentUri(current)
-            ?: PublishFolder.FALLBACK_INITIAL_DOCUMENT_URI
+        val target = PublishFolder.initialDocumentUri(current) ?: PublishFolder.FALLBACK_INITIAL_DOCUMENT_URI
         picker.launch(runCatching { Uri.parse(target) }.getOrNull())
+    }
+
+    fun runExport() {
+        if (exporting) return
+        exporting = true
+        progress = -1f
+        progressLabel = "Préparation…"
+        message = null
+        scope.launch(Dispatchers.IO) {
+            val res = ExportOneDrive.export(context) { done, total, phase ->
+                progress = if (total > 0) done.toFloat() / total else -1f
+                progressLabel = if (phase == "Copie") "Envoi… $done/$total fichiers" else phase
+            }
+            val msg = when (res) {
+                is ExportOneDrive.Result.Ok ->
+                    "Synchro ✓ — ${res.filesCopied} copié(s), ${res.skipped} inchangé(s)" +
+                        (if (res.deleted > 0) ", ${res.deleted} supprimé(s)" else "") +
+                        (if (res.originalsFallback > 0) " — ${res.originalsFallback} original(aux) sans dérivé" else "")
+                is ExportOneDrive.Result.Error -> "Échec synchro : ${res.message}"
+                ExportOneDrive.Result.NeedFolder -> "Dossier non configuré"
+                ExportOneDrive.Result.Cancelled -> "Synchro annulée"
+            }
+            // Le statut daté n'est mémorisé que si une synchro a réellement été tentée.
+            if (res !is ExportOneDrive.Result.NeedFolder) Settings.setOneDriveLastSync(context, msg)
+            withContext(Dispatchers.Main) {
+                exporting = false
+                progress = -1f
+                progressLabel = ""
+                message = msg
+                refreshLastSync()
+            }
+        }
     }
 
     val state = PublishFolder.stateOf(current, writeGranted)
     val name = PublishFolder.displayName(current)
     val path = PublishFolder.foldedPath(current)
 
-    // Retour matériel = Annuler. Aucun état intermédiaire : rien n'est écrit sans sélection explicite.
-    BackHandler { onClose() }
-
-    Surface(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-        ) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Folder,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.size(10.dp))
                 Text(
-                    "Dossier de publication",
-                    style = MaterialTheme.typography.headlineSmall,
+                    name ?: "Aucun dossier défini",
+                    style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(
-                    onClick = onClose,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .semantics { contentDescription = "Annuler et revenir à l'écran précédent" },
-                ) {
-                    Text("Annuler", style = MaterialTheme.typography.titleMedium)
-                }
             }
-
-            Spacer(Modifier.height(8.dp))
+            if (path != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    path,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.height(10.dp))
             Text(
-                "Les documents générés (bons de travail) et les partages sont écrits dans ce dossier.",
+                "État : ${PublishFolder.stateLabel(state)}",
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = when (state) {
+                    PublishFolderState.DEFINI -> MaterialTheme.colorScheme.primary
+                    PublishFolderState.ACCES_PERDU -> MaterialTheme.colorScheme.error
+                    PublishFolderState.NON_DEFINI -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
-            Spacer(Modifier.height(16.dp))
-
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Folder,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.size(12.dp))
-                        Text(
-                            name ?: "Aucun dossier défini",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    if (path != null) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            path,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "État : ${PublishFolder.stateLabel(state)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = when (state) {
-                            PublishFolderState.DEFINI -> MaterialTheme.colorScheme.primary
-                            PublishFolderState.ACCES_PERDU -> MaterialTheme.colorScheme.error
-                            PublishFolderState.NON_DEFINI -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                    if (state == PublishFolderState.ACCES_PERDU) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Le droit d'écriture n'est plus valide (dossier déplacé, accès révoqué ou sauvegarde restaurée). " +
-                                "Choisissez à nouveau le dossier pour le rétablir.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+            if (state == PublishFolderState.ACCES_PERDU) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Le droit d'écriture n'est plus valide (dossier déplacé, accès révoqué ou sauvegarde restaurée). " +
+                        "Choisissez à nouveau le dossier pour le rétablir.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(12.dp))
             Button(
                 onClick = { browse() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Parcourir pour choisir un dossier de publication" },
+                    .semantics { contentDescription = "Choisir le répertoire de publication" },
             ) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.size(8.dp))
-                Text("Parcourir…")
+                Text(if (state == PublishFolderState.NON_DEFINI) "Choisir un répertoire…" else "Changer de répertoire…")
             }
-
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = { confirmForget = true },
                 enabled = state != PublishFolderState.NON_DEFINI,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Oublier le dossier de publication enregistré" },
+                    .semantics { contentDescription = "Oublier le répertoire enregistré" },
             ) {
                 Icon(
                     Icons.Default.Delete,
@@ -230,49 +238,92 @@ fun PublishFolderScreen(onClose: () -> Unit) {
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.size(8.dp))
-                Text(
-                    "Oublier le dossier",
-                    color = if (state != PublishFolderState.NON_DEFINI) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            message?.let { msg ->
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    msg,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-
-            Spacer(Modifier.height(20.dp))
-            Text(
-                "Le sélecteur de dossiers d'Android ne propose pas toujours les espaces cloud : " +
-                    "si OneDrive n'apparaît pas, le dossier OneDrive de la sauvegarde reste réglable " +
-                    "depuis l'historique (bouton nuage).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(24.dp))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
-                    "Retour ou « Annuler » : ferme cet écran sans rien modifier.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text("Oublier le répertoire")
             }
         }
     }
 
+    Spacer(Modifier.height(10.dp))
+
+    // --- Mode de synchro : réglage VISIBLE, jamais une surprise ---
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics { contentDescription = "Synchroniser automatiquement à l'ouverture" },
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Synchroniser à l'ouverture", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                if (autoOnOpen) "Un envoi est lancé au démarrage de l'app, si un répertoire est défini."
+                else "Manuel : rien n'est envoyé sans appui sur « Actualiser maintenant ».",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = autoOnOpen,
+            onCheckedChange = {
+                autoOnOpen = it
+                Settings.setPublishAutoOnOpen(context, it)
+                message = if (it) "Synchro à l'ouverture activée" else "Synchro à l'ouverture désactivée"
+            },
+        )
+    }
+
+    Spacer(Modifier.height(6.dp))
+    OutlinedButton(
+        onClick = { runExport() },
+        enabled = !exporting && state != PublishFolderState.NON_DEFINI,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics { contentDescription = "Lancer la synchro maintenant" },
+    ) {
+        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.size(8.dp))
+        Text(if (exporting) "Synchro en cours…" else "Actualiser maintenant")
+    }
+    if (exporting) {
+        Spacer(Modifier.height(6.dp))
+        LinearProgressIndicator(
+            progress = { if (progress < 0f) 0f else progress },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(progressLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+
+    Spacer(Modifier.height(10.dp))
+    val stampFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE) }
+    Text(
+        lastSync?.let { (ts, msg) -> "Dernière synchro : ${stampFmt.format(Date(ts))} — $msg" }
+            ?: "Aucune synchro effectuée",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    message?.let { msg ->
+        Spacer(Modifier.height(8.dp))
+        Text(msg, style = MaterialTheme.typography.bodyMedium)
+    }
+
+    Spacer(Modifier.height(10.dp))
+    Text(
+        "Le sélecteur de dossiers d'Android ne propose pas toujours les espaces cloud (le provider OneDrive " +
+            "n'annonce pas la création de documents). Si OneDrive n'apparaît pas, choisissez le dossier local " +
+            "synchronisé par l'application OneDrive du téléphone.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
     if (confirmForget) {
         AlertDialog(
             onDismissRequest = { confirmForget = false },
-            title = { Text("Oublier le dossier ?") },
+            title = { Text("Oublier le répertoire ?") },
             text = {
                 Text(
-                    "Le dossier de publication enregistré sera effacé et l'état repassera à « Non défini ». " +
-                        "Aucun fichier n'est supprimé du téléphone ni du cloud."
+                    "Le répertoire de publication enregistré sera effacé et l'état repassera à « Non défini ». " +
+                        "Aucune capture, aucun groupe et aucun fichier n'est supprimé — ni du téléphone, ni du cloud."
                 )
             },
             confirmButton = {
@@ -280,8 +331,8 @@ fun PublishFolderScreen(onClose: () -> Unit) {
                     onClick = {
                         confirmForget = false
                         val forgotten = current
-                        // Efface les DEUX clés : sinon l'export retomberait sur l'ancienne valeur
-                        // que l'écran ne montre plus.
+                        // Efface les clés de la cible : sinon l'export retomberait sur une ancienne
+                        // valeur que l'écran ne montre plus.
                         Settings.setPublishTarget(context, null)
                         if (forgotten != null) {
                             // On rend aussi le droit persisté : « oublié » doit être un vrai oubli.
@@ -294,7 +345,7 @@ fun PublishFolderScreen(onClose: () -> Unit) {
                         }
                         current = null
                         writeGranted = false
-                        message = "Dossier oublié"
+                        message = "Répertoire oublié"
                     },
                 ) { Text("Oublier", color = MaterialTheme.colorScheme.error) }
             },

@@ -4,10 +4,11 @@ import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 
 /**
- * Logique PURE de l'écran « Dossier de publication » (C9).
+ * Logique PURE de la section « Synchro » des Réglages (ex-écran « Dossier de publication », C9).
  *
- * Aucun import Android : tout est vérifiable en JVM (PublishFolderTest). L'écran Compose
- * (PublishFolderScreen.kt) ne fait que brancher le SAF et l'affichage sur ces décisions.
+ * Aucun import Android : tout est vérifiable en JVM (PublishFolderTest). Le rendu Compose
+ * (PublishFolderScreen.kt → PublishFolderSection) ne fait que brancher le SAF et l'affichage
+ * sur ces décisions.
  *
  * Rappel de la contrainte : sous scoped storage (targetSdk 35) l'écriture dans un dossier
  * arbitraire de /storage/emulated/0 est interdite sans MANAGE_EXTERNAL_STORAGE. Le SAF reste
@@ -63,6 +64,16 @@ object PublishFolder {
         !legacyTreeUri.isNullOrBlank() -> legacyTreeUri
         else -> null
     }
+
+    /**
+     * Résolution à plusieurs niveaux, pour la migration `t_58fd9e4b` : renvoie la PREMIÈRE valeur
+     * non vide dans l'ordre fourni. Utilisée pour faire gagner `publish_folder_uri`, puis
+     * `onedrive_tree_uri` (ancienne clé de l'export), puis `out_dir_uri` (ancienne cible des bons
+     * de travail) — cette dernière n'est plus JAMAIS écrite, seulement lue pendant une version.
+     * PURE : aucune lecture/écriture de préférence ici (règle R2 — seul Ric choisit).
+     */
+    fun resolveEffective(vararg candidates: String?): String? =
+        candidates.firstOrNull { !it.isNullOrBlank() }
 
     /** Libellé d'état, tel qu'affiché (source unique pour l'écran et les tests). */
     fun stateLabel(state: PublishFolderState): String = when (state) {
