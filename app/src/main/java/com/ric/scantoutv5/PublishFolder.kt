@@ -78,7 +78,7 @@ object PublishFolder {
     /** Clé courante de la cible de publication (écrite par la sélection de Ric). */
     const val KEY_PUBLISH_FOLDER: String = "publish_folder_uri"
 
-    /** Ancienne clé de l'export OneDrive — repli en lecture uniquement. */
+    /** Ancienne clé de l'export (avant « Export local ») — repli en lecture uniquement. */
     const val KEY_ONEDRIVE_URI: String = "onedrive_tree_uri"
 
     /** Ancienne cible des bons de travail (fiche WO) — repli en lecture uniquement. */
@@ -197,7 +197,7 @@ object PublishFolder {
             else -> "Carte $volume"
         }
         authority.contains("downloads") -> "Téléchargements"
-        authority.contains("skydrive") || authority.contains("onedrive") || authority.contains("microsoft") -> "OneDrive"
+        authority.contains("skydrive") || authority.contains("onedrive") || authority.contains("microsoft") -> "Espace Microsoft"
         authority.contains("apps.docs") || authority.contains("google") -> "Google Drive"
         else -> null
     }

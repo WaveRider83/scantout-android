@@ -88,7 +88,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.ClearAll
-import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Highlight
@@ -1589,27 +1589,28 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var pickerParentId by remember { mutableStateOf<String?>(null) }
     val activeGroupForCreate = groups.firstOrNull { it.id == activeGroupId }
 
-    // --- Sauvegarde OneDrive (partagée app-wide via OneDriveBackupState) ---
-    var exportInFlight by OneDriveBackupState.inFlight
-    var exportProgress by OneDriveBackupState.progress
-    var exportLabel by OneDriveBackupState.label
-    fun runOneDriveExport() {
+    // --- Export local (partagé app-wide via ExportState) ---
+    var exportInFlight by ExportState.inFlight
+    var exportProgress by ExportState.progress
+    var exportLabel by ExportState.label
+    fun runLocalExport() {
         if (exportInFlight) return
         exportInFlight = true
+        ExportState.cancelRequested.value = false
         exportProgress = -1f
         exportLabel = "Préparation…"
         appShareScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val res = ExportOneDrive.export(context) { done, total, phase ->
+            val res = ExportOneDrive.exportAllTree(context) { done, total, phase ->
                 exportProgress = if (total > 0) done.toFloat() / total else -1f
-                exportLabel = if (phase == "Copie") "Sauvegarde OneDrive… $done/$total fichiers" else phase
+                exportLabel = if (total > 0) "Export local… $done/$total · $phase" else phase
             }
             val msg = when (res) {
-                is ExportOneDrive.Result.Ok -> "Sauvegarde OneDrive ✓ — ${res.filesCopied} copié(s), ${res.skipped} inchangé(s)" + (if (res.deleted > 0) ", ${res.deleted} supprimé(s)" else "") + if (res.originalsFallback > 0) " — ${res.originalsFallback} original(aux) sans dérivé" else ""
-                is ExportOneDrive.Result.Error -> "Échec sauvegarde : ${res.message}"
-                ExportOneDrive.Result.NeedFolder -> "Dossier OneDrive non configuré"
-                ExportOneDrive.Result.Cancelled -> "Sauvegarde OneDrive annulée"
+                is ExportOneDrive.Result.Ok -> "Export local ✓ — ${res.groups} groupe(s), ${res.filesCopied} fichier(s) écrit(s)" + (if (res.skipped > 0) ", ${res.skipped} ignoré(s)" else "")
+                is ExportOneDrive.Result.Error -> "Échec de l'export : ${res.message}"
+                ExportOneDrive.Result.NeedFolder -> "Dossier local non configuré"
+                ExportOneDrive.Result.Cancelled -> "Export local annulé"
             }
-            if (res !is ExportOneDrive.Result.NeedFolder) Settings.setOneDriveLastSync(context, msg)
+            if (res !is ExportOneDrive.Result.NeedFolder) Settings.setExportLastSync(context, msg)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                 exportInFlight = false
                 exportProgress = -1f
@@ -1623,7 +1624,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     ) { uri ->
         if (uri != null) {
             if (ExportOneDrive.persistTreePermission(context, uri)) {
-                runOneDriveExport()
+                runLocalExport()
             } else {
                 toast(context, "Dossier choisi, mais l'accès en écriture n'a pas été conservé — ancien dossier gardé")
             }
@@ -2385,12 +2386,12 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 // Le sélecteur de groupe actif vit dans le bandeau « Groupe actif » + le menu ⋮ (plus de bouton dédié).
                 IconButton(modifier = Modifier.size(48.dp), onClick = {
                     if (exportInFlight) {
-                        OneDriveBackupState.cancelRequested.value = true
-                        toast(context, "Annulation de la sauvegarde…")
-                    } else if (Settings.publishTargetUri(context) != null) runOneDriveExport() else oneDrivePicker.launch(null)
+                        ExportState.cancelRequested.value = true
+                        toast(context, "Annulation de l'export…")
+                    } else if (Settings.publishTargetUri(context) != null) runLocalExport() else oneDrivePicker.launch(null)
                 }) {
-                    Icon(Icons.Default.CloudUpload, modifier = Modifier.size(20.dp),
-                        contentDescription = if (exportInFlight) "Arrêter la sauvegarde OneDrive" else "Lancer la sauvegarde OneDrive",
+                    Icon(Icons.Default.Sync, modifier = Modifier.size(20.dp),
+                        contentDescription = if (exportInFlight) "Arrêter l'export local" else "Lancer l'export local (tous les groupes)",
                         tint = if (exportInFlight) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                 }
                 var viewMenuOpen by remember { mutableStateOf(false) }
@@ -2422,24 +2423,24 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 onClick = { viewMode = mode; viewMenuOpen = false }
                             )
                         }
-                        val lastSync = Settings.oneDriveLastSync(context)
+                        val lastSync = Settings.exportLastSync(context)
                         val syncStatus = when {
                             exportInFlight -> exportLabel
-                            lastSync == null -> "Dernière sync : jamais"
+                            lastSync == null -> "Dernier export : jamais"
                             else -> {
                                 val (ts, msg) = lastSync
-                                "Dernière sync : " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date(ts)) + " — " + msg.take(80)
+                                "Dernier export : " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date(ts)) + " — " + msg.take(80)
                             }
                         }
                         DropdownMenuItem(
                             text = { Text(syncStatus, style = MaterialTheme.typography.bodySmall, maxLines = 2) },
-                            leadingIcon = { Icon(Icons.Default.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            leadingIcon = { Icon(Icons.Default.Sync, modifier = Modifier.size(20.dp), contentDescription = null) },
                             enabled = false,
                             onClick = {}
                         )
                         DropdownMenuItem(
-                            text = { Text("Dossier OneDrive…") },
-                            leadingIcon = { Icon(Icons.Default.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            text = { Text("Dossier de l'export local…") },
+                            leadingIcon = { Icon(Icons.Default.Sync, modifier = Modifier.size(20.dp), contentDescription = null) },
                             onClick = { viewMenuOpen = false; oneDrivePicker.launch(null) }
                         )
                     }

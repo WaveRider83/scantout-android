@@ -6,26 +6,25 @@ import java.text.Normalizer
 import java.util.Locale
 
 /**
- * C14 — publication vers OneDrive par partage système (`ACTION_SEND`).
+ * Partage système d'un groupe (`ACTION_SEND`) — le complément de l'export local.
  *
- * Constat MESURÉ (C13, S22) : le SAF ne permet pas d'écrire dans OneDrive. Le droit accordé sur un
- * fichier ne remonte pas à son dossier — `query` et `createDocument` sur le parent lèvent
- * `SecurityException` (« requires MANAGE_DOCUMENTS or grantUriPermission »). Le sélecteur de
- * dossiers ne propose pas non plus de racine cloud. La seule voie qui écrit réellement dans
- * OneDrive sans secret est donc le PARTAGE : l'app prépare des fichiers locaux, l'app OneDrive
- * les reçoit et les range elle-même (elle retient le dernier dossier utilisé).
+ * L'export local écrit directement dans le dossier choisi (SAF). Le partage sert les destinations
+ * qu'aucune écriture directe ne peut atteindre : le SAF mesuré sur le S22 ne permet pas d'écrire
+ * chez un fournisseur cloud (le droit accordé sur un fichier ne remonte pas à son dossier —
+ * `query` / `createDocument` sur le parent lèvent `SecurityException`, et le sélecteur ne propose
+ * aucune racine cloud). L'app prépare alors des fichiers locaux et le sélecteur système les passe
+ * à l'app de destination, qui les range elle-même.
  *
- * Ce fichier contient la logique PURE de cette publication : liste des fichiers réellement
- * présents, type MIME réel, action (`ACTION_SEND` ou `ACTION_SEND_MULTIPLE`), URI `FileProvider`
- * et poids total. Aucun import Android : tout est vérifiable en JVM (PublishShareTest).
- * Le rendu Compose (PublishFolderScreen.kt) et l'`Intent` (PublishToCloud.kt) ne font que brancher
+ * Ce fichier contient la logique PURE de ce partage : liste des fichiers réellement présents,
+ * type MIME réel, action (`ACTION_SEND` ou `ACTION_SEND_MULTIPLE`), URI `FileProvider` et poids
+ * total. Aucun import Android : tout est vérifiable en JVM (PublishShareTest).
+ * Le rendu Compose (GroupPublishSection.kt) et l'`Intent` (PublishToCloud.kt) ne font que brancher
  * ces décisions.
  */
 /**
  * Un fichier du lot. [groupId]/[groupName]/[groupFolder] sont l'appartenance au groupe et le
- * dossier OneDrive visé pour ce fichier (`null` = fichier hors groupe qui part à plat, ex. base).
- * Les porter PAR FICHIER (et non par lot) rend le découpage par groupe vérifiable en JVM : aucun
- * fichier ne peut changer de groupe entre l'aperçu et l'envoi.
+ * dossier visé pour ce fichier. Les porter PAR FICHIER (et non par lot) rend l'appartenance
+ * vérifiable en JVM : aucun fichier ne peut changer de groupe entre l'aperçu et l'envoi.
  */
 data class PublishItem(
     val file: File,
@@ -50,7 +49,7 @@ object PublishShare {
     /** Sous-dossier de `filesDir` où la publication est préparée — copies, jamais les originaux. */
     const val DIR: String = "publish"
 
-    /** Titre neutre du sélecteur : si OneDrive n'est pas installé, les autres cibles sont proposées. */
+    /** Titre neutre du sélecteur : aucune app n'est visée, les cibles installées sont proposées. */
     const val CHOOSER_TITLE: String = "Envoyer vers…"
 
     const val ACTION_SEND: String = "android.intent.action.SEND"
@@ -78,7 +77,7 @@ object PublishShare {
 
     /**
      * Nom de fichier envoyé : aplati et stable. Un « / » dans un nom de groupe créerait une
-     * arborescence côté OneDrive et ferait empiler les doublons ; on le remplace donc par « _ »
+     * arborescence côté destination et ferait empiler les doublons ; on le remplace donc par « _ »
      * (le nom affiché reste lisible : `Clients_2026_Fiche.pdf`, jamais un identifiant opaque).
      */
     fun flatName(raw: String): String {
@@ -109,7 +108,7 @@ object PublishShare {
     /**
      * `ACTION_SEND` quand il n'y a qu'un fichier (extra `EXTRA_STREAM` scalaire), `ACTION_SEND_MULTIPLE`
      * au-delà (extra liste). Un seul fichier envoyé en `SEND_MULTIPLE` est refusé par plusieurs
-     * cibles (dont OneDrive) : le choix est donc une règle, pas un détail.
+     * cibles (dont certaines apps de stockage) : le choix est donc une règle, pas un détail.
      */
     fun actionFor(count: Int): String = if (count == 1) ACTION_SEND else ACTION_SEND_MULTIPLE
 
@@ -191,7 +190,7 @@ object PublishShare {
     /** Profondeur maximale suivie dans l'arbre des groupes (garde-fou anti-cycle, décision Ric). */
     const val MAX_DEPTH: Int = 64
 
-    /** Racine OneDrive : inconnue de l'app — c'est Ric qui la choisit dans l'app OneDrive. */
+    /** Racine du dossier local : inconnue de l'app — c'est Ric qui la choisit dans le sélecteur. */
     const val ROOT_PLACEHOLDER: String = "…"
 
     /** Replié ASCII : accents retirés (NFD + marques combinantes). Casse conservée. */
@@ -215,7 +214,7 @@ object PublishShare {
 
     /**
      * Segments de dossier d'un groupe : ses ANCÊTRES puis lui-même, chacun replié ASCII avec la
-     * règle de [segment] (décision Ric : l'arborescence OneDrive reproduit celle de l'app,
+     * règle de [segment] (décision Ric : l'arborescence exportée reproduit celle de l'app,
      * `<parent>/<enfant>/<petit-enfant>`). Aucun identifiant ajouté : le dossier porte le nom du
      * groupe, sinon il ne « reproduit » plus l'arbre de l'app — les collisions de noms repliés sont
      * donc réelles et refusées ([siblingCollisions]), jamais fusionnées en silence.
@@ -235,7 +234,7 @@ object PublishShare {
     /**
      * Suffixe de la version compressée d'une capture, dans le MÊME dossier que l'original :
      * `scan_1701.jpg` → `scan_1701_c.jpg` (décision Ric : un seul envoi par groupe, donc un seul
-     * geste de sélection dans OneDrive ; deux sous-dossiers imposeraient deux sélections).
+     * geste de sélection dans la destination ; deux sous-dossiers imposeraient deux sélections).
      */
     const val COMPRESSED_SUFFIX: String = "_c"
 
@@ -294,7 +293,7 @@ object PublishShare {
 
     /**
      * Collisions de dossiers entre FRÈRES (même parent) : deux noms qui se replient identiquement
-     * désigneraient le même dossier OneDrive. Rend la collision pour CHAQUE groupe concerné.
+     * désigneraient le même dossier de destination. Rend la collision pour CHAQUE groupe concerné.
      */
     fun siblingCollisions(groups: List<GroupRef>): Map<String, FolderCollision> {
         val out = mutableMapOf<String, FolderCollision>()
@@ -308,24 +307,6 @@ object PublishShare {
             }
         }
         return out
-    }
-
-    /**
-     * Découpe un lot par groupe, dans l'ordre d'apparition. Par construction un fichier appartient
-     * à UN seul lot : aucun mélange de groupes dans un envoi (c'est ce qui permet de viser un
-     * dossier unique par lot).
-     */
-    fun splitByGroup(items: List<PublishItem>): List<GroupBatch> {
-        val ordered = LinkedHashMap<String, MutableList<PublishItem>>()
-        for (item in items) ordered.getOrPut(item.groupId ?: "") { mutableListOf() } += item
-        return ordered.map { (key, list) ->
-            GroupBatch(
-                groupId = key.ifBlank { null },
-                groupName = list.first().groupName,
-                folder = list.first().groupFolder,
-                items = list,
-            )
-        }
     }
 
     /** Vrai si le nom désigne la copie compressée d'une capture (`..._c.jpg`). */
@@ -346,39 +327,13 @@ object PublishShare {
         return Tally(images - compressed, compressed, items.size - images, totalBytes(items))
     }
 
-    /** Récapitulatif APRÈS envoi : par groupe, le dossier visé puis les fichiers réellement partis. */
-    fun recapByGroup(batches: List<GroupBatch>): List<String> = batches.map { b ->
-        val head = (b.groupName ?: "Fichiers de base") + " → " + targetPath(b.folder)
-        val files = b.items.joinToString(", ") { it.name }
-        "$head\n  ${b.items.size} fichier(s) — ${formatSize(totalBytes(b.items))} : $files"
-    }
-
     private val HEX = "0123456789ABCDEF".toCharArray()
 }
 
-// ---------- Périmètre de publication : un lot = un groupe ----------
-
-/**
- * Périmètre d'un lot. Un lot ne mélange JAMAIS deux groupes : c'est ce qui permet à l'écran de
- * désigner UN dossier OneDrive à sélectionner ou à créer. « Tous les groupes » reste un lot à
- * plat (sauvegarde complète), fichiers préfixés du nom de leur groupe.
- */
-enum class PublishScopeKind { GROUPE_COURANT, TOUS_LES_GROUPES }
+// ---------- Modèle pur du partage ----------
 
 /** Référence minimale d'un groupe — modèle pur, hors Android et hors `GroupsStore`. */
 data class GroupRef(val id: String, val name: String, val parentId: String?)
-
-/**
- * Un lot prêt à partir : un groupe et le chemin de dossiers visé ([folder], segments depuis la
- * racine choisie chez OneDrive) ; les fichiers hors groupe (base locale) partent à plat et n'ont
- * donc pas de dossier ([folder] `null`).
- */
-data class GroupBatch(
-    val groupId: String?,
-    val groupName: String?,
-    val folder: List<String>?,
-    val items: List<PublishItem>,
-)
 
 /**
  * Collision de noms de dossiers entre deux FRÈRES (même parent) : `Secteur Nîmes` et

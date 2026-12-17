@@ -201,11 +201,8 @@ object Settings {
     fun setNdfToggle(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_NDF_TOGGLE, NdfToggle.normaliser(value)).apply()
 
-    fun oneDriveTreeUri(context: Context): String? =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ONEDRIVE_URI, null)
-
     /**
-     * Dossier de publication (SAF, écriture) — section « Synchro » de l'écran Réglages
+     * Dossier d'export local (SAF, écriture) — section « Export local » de l'écran Réglages
      * (`PublishFolderSection`). Clé courante depuis l'unification de `t_58fd9e4b` : c'est elle
      * qui gagne, les anciennes clés ne servent que de repli en lecture (voir [publishTargetUri]).
      */
@@ -219,11 +216,11 @@ object Settings {
     }
 
     /**
-     * Dossier de publication EFFECTIF : une seule source de vérité pour l'écran Réglages ET l'export.
+     * Dossier d'export EFFECTIF : une seule source de vérité pour l'écran Réglages ET l'export.
      *
      * Migration `t_58fd9e4b` — trois niveaux, dans cet ordre :
      *  1. `publish_folder_uri` (clé courante, écrite par la sélection de Ric) ;
-     *  2. `onedrive_tree_uri` (ancienne clé de l'export OneDrive) ;
+     *  2. `onedrive_tree_uri` (ancienne clé de l'export, avant « Export local ») ;
      *  3. `out_dir_uri` (ancienne cible des bons de travail, fiche WO) — LUE SEULEMENT.
      * Aucune de ces deux dernières n'est plus écrite : elles restent lisibles pendant une version
      * pour ne perdre aucun réglage existant, puis seront retirées. Personne ne doit relire ces
@@ -267,21 +264,15 @@ object Settings {
         }.apply()
     }
 
-    fun setOneDriveTreeUri(context: Context, value: String?) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
-            if (value == null) remove(KEY_ONEDRIVE_URI) else putString(KEY_ONEDRIVE_URI, value)
-        }.apply()
-    }
-
-    /** Dernière sync OneDrive : Pair(timestampMs, message) ou null si jamais. */
-    fun oneDriveLastSync(context: Context): Pair<Long, String>? {
+    /** Dernier export local : Pair(timestampMs, message) ou null si jamais. */
+    fun exportLastSync(context: Context): Pair<Long, String>? {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val ts = p.getLong(KEY_ONEDRIVE_LAST_TS, -1L)
         if (ts < 0) return null
         return ts to (p.getString(KEY_ONEDRIVE_LAST_MSG, "") ?: "")
     }
 
-    fun setOneDriveLastSync(context: Context, message: String) =
+    fun setExportLastSync(context: Context, message: String) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong(KEY_ONEDRIVE_LAST_TS, System.currentTimeMillis())
             .putString(KEY_ONEDRIVE_LAST_MSG, message)
