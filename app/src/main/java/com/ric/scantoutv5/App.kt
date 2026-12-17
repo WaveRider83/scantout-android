@@ -25,7 +25,7 @@ import com.ric.scantoutv5.theme.NeonPalette
 import com.ric.scantoutv5.theme.ScantoutTheme
 import com.ric.scantoutv5.theme.HudThemeConfig
 
-private enum class Screen { Camera, Captures, Base, Templates, Ndf }
+private enum class Screen { Camera, Captures, Base, Templates, Ndf, PublishFolder }
 
 @Composable
 fun App() {
@@ -69,11 +69,12 @@ fun App() {
             NdfAuto.detectionScope.launch { runCatching { NdfAuto.migrerPropositions(appCtx) } }
         }
         var capturesFocus by remember { mutableStateOf<String?>(null) }
-        BackHandler(enabled = screen != Screen.Camera) { screen = Screen.Camera }
+        BackHandler(enabled = screen != Screen.Camera) { screen = if (screen == Screen.PublishFolder) Screen.Captures else Screen.Camera }
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
             when (screen) {
                 Screen.Camera -> CameraScreen(onOpenCaptures = { name -> capturesFocus = name; screen = Screen.Captures }, onOpenBase = { screen = Screen.Base }, onOpenTemplates = { screen = Screen.Templates }, onOpenNdf = { screen = Screen.Ndf })
-                Screen.Captures -> CapturesScreen(onBack = { screen = Screen.Camera; capturesFocus = null }, onOpenTemplates = { screen = Screen.Templates }, onOpenBase = { screen = Screen.Base }, focusName = capturesFocus)
+                Screen.Captures -> CapturesScreen(onBack = { screen = Screen.Camera; capturesFocus = null }, onOpenTemplates = { screen = Screen.Templates }, onOpenBase = { screen = Screen.Base }, focusName = capturesFocus, onOpenPublishFolder = { screen = Screen.PublishFolder })
+                Screen.PublishFolder -> PublishFolderScreen(onClose = { screen = Screen.Captures })
                 Screen.Base -> com.ric.scantoutv5.wo.BaseScreen(onClose = { screen = Screen.Camera })
                 Screen.Templates -> com.ric.scantoutv5.wo.TemplatesScreen(onClose = { screen = Screen.Camera }, onGenerate = null)
                 Screen.Ndf -> com.ric.scantoutv5.receipt.RecapNdfScreen(onClose = { screen = Screen.Camera })

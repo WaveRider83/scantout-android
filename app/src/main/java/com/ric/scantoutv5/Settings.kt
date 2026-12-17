@@ -22,6 +22,7 @@ object Settings {
     private const val KEY_MANUAL_ORDER = "manual_order"
     private const val KEY_HAPTICS = "haptics_enabled"
     private const val KEY_ONEDRIVE_URI = "onedrive_tree_uri"
+    private const val KEY_PUBLISH_FOLDER = "publish_folder_uri"
     private const val KEY_ONEDRIVE_LAST_TS = "onedrive_last_sync_ts"
     private const val KEY_ONEDRIVE_LAST_MSG = "onedrive_last_sync_msg"
     private const val KEY_AUTO_COMPRESS = "auto_compress"
@@ -199,6 +200,20 @@ object Settings {
 
     fun oneDriveTreeUri(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ONEDRIVE_URI, null)
+
+    /**
+     * Dossier de publication (SAF, écriture) — écran C9 (`PublishFolderScreen`).
+     * Clé dédiée tant que l'unification `out_dir_uri` / `oneDriveTreeUri` n'est pas faite
+     * (carte t_58fd9e4b) : « Oublier le dossier » ici ne doit pas vider la cible d'export WO.
+     */
+    fun publishFolderUri(context: Context): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PUBLISH_FOLDER, null)
+
+    fun setPublishFolderUri(context: Context, value: String?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+            if (value == null) remove(KEY_PUBLISH_FOLDER) else putString(KEY_PUBLISH_FOLDER, value)
+        }.apply()
+    }
 
     fun setOneDriveTreeUri(context: Context, value: String?) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {

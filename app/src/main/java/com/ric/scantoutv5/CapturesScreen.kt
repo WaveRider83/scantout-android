@@ -1522,7 +1522,7 @@ internal fun groupPathLabel(groups: List<CaptureGroup>, id: String?): String? {
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, onOpenBase: (() -> Unit)? = null, focusName: String? = null) {
+fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, onOpenBase: (() -> Unit)? = null, focusName: String? = null, onOpenPublishFolder: (() -> Unit)? = null) {
     val context = LocalContext.current
     var captures by remember { mutableStateOf(CapturesStore.list(context)) }
     var orderMode by remember { mutableStateOf(Settings.orderMode(context)) }
@@ -2501,6 +2501,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             }
                         )
                         HorizontalDivider()
+                        if (onOpenPublishFolder != null) {
+                            DropdownMenuItem(
+                                text = { Text("Dossier de publication…") },
+                                leadingIcon = { Icon(Icons.Default.Folder, modifier = Modifier.size(20.dp), contentDescription = null) },
+                                onClick = { moreOpen = false; onOpenPublishFolder() }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Effacer l'historique…", color = MaterialTheme.colorScheme.error) },
                             leadingIcon = { Icon(Icons.Default.Delete, modifier = Modifier.size(20.dp), contentDescription = null,
