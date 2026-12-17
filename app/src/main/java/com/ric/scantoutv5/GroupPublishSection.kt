@@ -14,6 +14,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -72,6 +74,9 @@ fun GroupPublishSection(groupId: String) {
     var sent by remember { mutableStateOf<PublishToCloud.Plan?>(null) }
     var sentAt by remember { mutableStateOf<Long?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var syncing by remember { mutableStateOf(false) }
+    var syncLabel by remember { mutableStateOf("") }
+    var syncResult by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(groupId) {
         refs = withContext(Dispatchers.IO) {
@@ -163,6 +168,59 @@ fun GroupPublishSection(groupId: String) {
             if (preparing) {
                 Spacer(Modifier.height(6.dp))
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    if (syncing) return@OutlinedButton
+                    syncing = true
+                    syncResult = null
+                    scope.launch(Dispatchers.IO) {
+                        val r = ExportOneDrive.exportGroupTree(context, groupId) { done, total, label ->
+                            scope.launch(Dispatchers.Main) {
+                                syncLabel = if (total > 0) "$done/$total · $label" else label
+                            }
+                        }
+                        withContext(Dispatchers.Main) {
+                            syncing = false
+                            syncResult = when (r) {
+                                is ExportOneDrive.Result.Ok ->
+                                    "Groupe synchronisé : ${r.filesCopied} fichier(s) écrit(s)" +
+                                        (if (r.skipped > 0) ", ${r.skipped} ignoré(s)." else ", rien d'ignoré.")
+                                is ExportOneDrive.Result.NeedFolder ->
+                                    "Aucun dossier choisi, ou son accès est perdu : choisissez-le dans Réglages › Synchro."
+                                is ExportOneDrive.Result.Error -> r.message
+                                else -> "Synchronisation interrompue."
+                            }
+                        }
+                    }
+                },
+                enabled = !syncing && !blocked,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .semantics { contentDescription = "Synchroniser ce groupe" },
+            ) {
+                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.size(8.dp))
+                Text(if (syncing) "Synchronisation…" else "Synchroniser ce groupe")
+            }
+            if (syncing) {
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if (syncLabel.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        syncLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            syncResult?.let { msg ->
+                Spacer(Modifier.height(8.dp))
+                Text(msg, style = MaterialTheme.typography.bodyMedium)
             }
             message?.let { msg ->
                 Spacer(Modifier.height(8.dp))

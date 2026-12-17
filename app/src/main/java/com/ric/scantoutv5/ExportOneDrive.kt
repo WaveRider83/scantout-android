@@ -177,6 +177,81 @@ object ExportOneDrive {
         )
     }
 
+    /**
+     * C15 — « Synchro du groupe » : un appui, un dossier de groupe.
+     *
+     * Écrit sous le dossier choisi par Ric l'arborescence exacte du groupe (tous ses ancêtres,
+     * comme l'Explorateur) et y dépose : chaque image originale, sa version compressée `_c`,
+     * le `.txt` OCR de chaque capture et le HTML de synthèse du groupe.
+     *
+     * Rien n'est supprimé. Un fichier de même nom est remplacé (c'est la mise à jour), tout le
+     * reste du dossier est laissé intact — aucune propagation de suppression, jamais.
+     */
+    fun exportGroupTree(
+        context: Context,
+        groupId: String,
+        onProgress: ((Int, Int, String) -> Unit)? = null,
+    ): Result {
+        val uriString = Settings.publishFolderUri(context) ?: return Result.NeedFolder
+        val root = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(uriString)) }.getOrNull()
+            ?: return Result.NeedFolder
+        if (!root.isDirectory || !root.canWrite()) return Result.NeedFolder
+
+        val groups = GroupsStore.list(context)
+        val crumbs = PublishShare.breadcrumb(PublishToCloud.refs(groups), groupId)
+        if (crumbs.isEmpty()) return Result.Error("Groupe introuvable")
+        val groupName = crumbs.last()
+        val pages = groups.firstOrNull { it.id == groupId }?.pages.orEmpty()
+        if (pages.isEmpty()) return Result.Error("Ce groupe ne contient aucune capture")
+
+        val dir = ensureDir(root, crumbs) ?: return Result.Error("Création du dossier « $groupName » impossible")
+
+        val total = pages.size * 2 + 2
+        var done = 0
+        var copied = 0
+        var fallback = 0
+        var skipped = 0
+
+        val originals = CapturesStore.scansDir(context)
+        val staging = File(context.cacheDir, "tree_stage").apply { deleteRecursively(); mkdirs() }
+        val copies = PublishShare.stageCaptures(pages, originals, CapturesStore.optDir(context), staging)
+        try {
+            for (copy in copies) {
+                val isCompressed = PublishShare.isCompressed(copy.name)
+                if (writeFile(context, dir, copy.name, copy)) {
+                    copied++
+                    if (!isCompressed) fallback += 0
+                } else skipped++
+                onProgress?.invoke(++done, total, copy.name)
+            }
+            // Le texte OCR de chaque capture, même nom que l'image.
+            for (page in pages) {
+                val txt = runCatching { OcrSelectionStore.textOf(context, page) }.getOrNull()?.trim()
+                if (txt.isNullOrEmpty()) continue
+                val stem = page.substringBeforeLast('.', page)
+                if (writeBytes(context, dir, "$stem.txt", "text/plain", txt.toByteArray())) copied++ else skipped++
+                onProgress?.invoke(++done, total, "$stem.txt")
+            }
+            // La synthèse du groupe, celle que produit l'app.
+            val html = buildShareHtml(context, pages.map { File(originals, it) }, groupName)
+            if (html != null && html.isFile) {
+                if (writeBytes(context, dir, html.name, "text/html", html.readBytes())) copied++ else skipped++
+            }
+            onProgress?.invoke(total, total, "Terminé")
+        } finally {
+            runCatching { staging.deleteRecursively() }
+        }
+
+        return Result.Ok(
+            filesCopied = copied,
+            groups = 1,
+            validated = pages.size,
+            originalsFallback = fallback,
+            skipped = skipped,
+            deleted = 0,
+        )
+    }
+
     /** Empreinte du contenu de la fiche (structure groupes + notes + captures validées + textes OCR). */
     private fun ficheFingerprint(context: Context, groups: List<GroupExport>): String {
         val md = java.security.MessageDigest.getInstance("SHA-256")
