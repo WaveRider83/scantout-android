@@ -188,6 +188,9 @@ fun GroupEditScreen(
                 IconButton(modifier = Modifier.size(48.dp), onClick = { flushSave.value(); onClose() }) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
                 Text("Fiche groupe", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
+                // État de synchronisation du groupe ouvert (remplace le bouton « Synchroniser ce
+                // groupe », décision Ric 18/12) : simple voyant, sans action.
+                GroupSyncIcon(group = group, name = name, notes = notes)
                 IconButton(modifier = Modifier.size(48.dp), onClick = { showShare = true }) { Icon(Icons.Default.Share, contentDescription = "Partager le groupe") }
                 if (groupEstNdf) {
                     IconButton(modifier = Modifier.size(48.dp), onClick = { showFiche = true }) { Icon(Icons.Default.Description, contentDescription = "Fiche NDF du groupe") }
@@ -222,9 +225,6 @@ fun GroupEditScreen(
                     placeholder = { Text("Ex. machine, client, consignes…") },
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Notes" }, minLines = 5, maxLines = 12,
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), notes) })
-                // Export local de CE groupe dans son dossier (chemin calculé et affiché, jamais
-                // enregistré : c'est Ric qui choisit le dossier dans Réglages › Export local).
-                GroupPublishSection(groupId = group.id)
                 if (calcLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else SuggestionChips(allSuggestions, modifier = Modifier.fillMaxWidth(), rememberKey = "notes", onPick = { tok ->
                     notes = if (notes.isBlank()) tok else if (notes.contains(tok)) notes else notes.trimEnd() + "\n" + tok
                 })

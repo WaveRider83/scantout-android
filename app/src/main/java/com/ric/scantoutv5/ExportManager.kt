@@ -174,6 +174,18 @@ object ExportManager {
             if (result !is ExportOneDrive.Result.NeedFolder) {
                 Settings.setExportLastSync(ctx, finalState.terminalMessage() ?: "")
             }
+            // Trace par groupe : l'icône de la fiche ne peut dire « à jour » que sur un export
+            // réellement abouti, et sur l'empreinte du contenu écrit.
+            if (result is ExportOneDrive.Result.Ok) {
+                val groups = runCatching { GroupsStore.list(ctx) }.getOrDefault(emptyList())
+                val done = when (target) {
+                    is ExportTarget.Group -> groups.filter { it.id == target.id }
+                    ExportTarget.All -> groups
+                }
+                for (g in done) {
+                    ExportSyncStore.record(ctx, g.id, ExportSync.fingerprintOf(ctx, g))
+                }
+            }
             onFinished?.invoke(finalState.terminalMessage().orEmpty())
         }
     }
