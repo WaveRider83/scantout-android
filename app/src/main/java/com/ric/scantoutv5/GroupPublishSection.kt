@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,9 +74,10 @@ fun GroupPublishSection(groupId: String) {
     var sent by remember { mutableStateOf<PublishToCloud.Plan?>(null) }
     var sentAt by remember { mutableStateOf<Long?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
-    var syncing by remember { mutableStateOf(false) }
-    var syncLabel by remember { mutableStateOf("") }
-    var syncResult by remember { mutableStateOf<String?>(null) }
+    // L'export est porté par le Manager process-wide : cet écran l'observe, il ne le possède pas.
+    val exportState by ExportManager.state.collectAsState()
+    val running = exportState as? ExportUiState.Running
+    val syncing = running != null
 
     LaunchedEffect(groupId) {
         refs = withContext(Dispatchers.IO) {
@@ -153,28 +155,8 @@ fun GroupPublishSection(groupId: String) {
             Button(
                 onClick = {
                     if (syncing) return@Button
-                    syncing = true
-                    syncResult = null
-                    ExportState.cancelRequested.value = false
-                    scope.launch(Dispatchers.IO) {
-                        val r = ExportOneDrive.exportGroupTree(context, groupId) { done, total, label ->
-                            scope.launch(Dispatchers.Main) {
-                                syncLabel = if (total > 0) "$done/$total · $label" else label
-                            }
-                        }
-                        withContext(Dispatchers.Main) {
-                            syncing = false
-                            syncResult = when (r) {
-                                is ExportOneDrive.Result.Ok ->
-                                    "Groupe synchronisé : ${r.filesCopied} fichier(s) écrit(s)" +
-                                        (if (r.skipped > 0) ", ${r.skipped} ignoré(s)." else ", rien d'ignoré.")
-                                is ExportOneDrive.Result.NeedFolder ->
-                                    "Aucun dossier choisi, ou son accès est perdu : choisissez-le dans Réglages › Export local."
-                                is ExportOneDrive.Result.Error -> r.message
-                                else -> "Export interrompu."
-                            }
-                        }
-                    }
+                    // Un seul export à la fois : si un autre tourne, l'état partagé s'affiche.
+                    ExportManager.start(context, ExportTarget.Group(groupId))
                 },
                 enabled = !syncing && !blocked,
                 modifier = Modifier
@@ -186,22 +168,34 @@ fun GroupPublishSection(groupId: String) {
                 Spacer(Modifier.size(8.dp))
                 Text(if (syncing) "Synchronisation…" else "Synchroniser ce groupe")
             }
-            if (syncing) {
+            if (running != null) {
                 Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                if (syncLabel.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        syncLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (running.known) {
+                    LinearProgressIndicator(progress = { running.fraction }, modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (running.known) "${running.done}/${running.total} · ${running.label}" else running.label,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { ExportManager.stop() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = "Arrêter l'export local" },
+                ) { Text("Arrêter") }
             }
-            syncResult?.let { msg ->
-                Spacer(Modifier.height(8.dp))
-                Text(msg, style = MaterialTheme.typography.bodyMedium)
+            if (running == null) {
+                exportState.terminalMessage()?.let { msg ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(msg, style = MaterialTheme.typography.bodyMedium)
+                }
             }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
