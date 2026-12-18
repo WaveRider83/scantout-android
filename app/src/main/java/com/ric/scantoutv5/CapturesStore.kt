@@ -172,13 +172,36 @@ object CapturesStore {
                 }
             }
             bmp.recycle()
-            tmp.renameTo(opt)
-            // EXIF : pixels déjà orientés -> orientation NORMAL, date de prise conservée
-            val outExif = androidx.exifinterface.media.ExifInterface(opt.absolutePath)
-            outExif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
-                androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL.toString())
-            if (!dt.isNullOrBlank()) outExif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL, dt)
-            outExif.saveAttributes()
+            // EXIF écrit sur le fichier TEMPORAIRE, avant le renommage : aucune fenêtre pendant
+            // laquelle le dérivé existerait sans sa date. L'écriture est VÉRIFIÉE par relecture —
+            // `saveAttributes()` peut échouer en silence (fichier sans segment APP1, disque plein)
+            // et un dérivé sans date de prise mentirait dans l'historique et sur OneDrive.
+            fun stamp(): Boolean = runCatching {
+                val e = androidx.exifinterface.media.ExifInterface(tmp.absolutePath)
+                e.setAttribute(
+                    androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                    androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL.toString(),
+                )
+                if (!dt.isNullOrBlank()) {
+                    e.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL, dt)
+                    e.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME, dt)
+                }
+                e.saveAttributes()
+                dt.isNullOrBlank() || androidx.exifinterface.media.ExifInterface(tmp.absolutePath)
+                    .getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL)?.isNotBlank() == true
+            }.getOrDefault(false)
+            val stamped = stamp() || stamp()
+            if (!tmp.renameTo(opt)) {
+                tmp.delete()
+                return false
+            }
+            if (!stamped && !dt.isNullOrBlank()) {
+                // Pas de repli silencieux : plutôt aucun dérivé qu'un dérivé qui annonce la date
+                // de sa compression. L'app retombe alors sur l'original pour l'affichage et l'OCR.
+                opt.delete()
+                android.util.Log.w("ScantoutWork", "ensureCompressed ${file.name}: EXIF de prise non écrit — dérivé refusé")
+                return false
+            }
             android.util.Log.i("ScantoutWork", "ensureCompressed ${file.name}: decode=${decodeMs}ms compress=${System.currentTimeMillis() - t0 - decodeMs}ms")
             true
         } catch (e: Exception) {

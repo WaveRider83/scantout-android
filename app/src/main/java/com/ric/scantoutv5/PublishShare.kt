@@ -18,7 +18,7 @@ import java.util.Locale
  * Ce fichier contient la logique PURE de ce partage : liste des fichiers réellement présents,
  * type MIME réel, action (`ACTION_SEND` ou `ACTION_SEND_MULTIPLE`), URI `FileProvider` et poids
  * total. Aucun import Android : tout est vérifiable en JVM (PublishShareTest).
- * Le rendu Compose (GroupPublishSection.kt) et l'`Intent` (PublishToCloud.kt) ne font que brancher
+ * Le rendu Compose et l'`Intent` (PublishToCloud.kt) ne font que brancher
  * ces décisions.
  */
 /**
@@ -272,10 +272,112 @@ object PublishShare {
         return out
     }
 
+    /**
+     * Copie dans [staging] les ORIGINAUX d'un lot — **sans** les versions compressées `_c`.
+     *
+     * C'est le contenu images du format de partage « Fichiers du groupe » : un seul jeu d'images
+     * (les originaux, copiés binairement donc EXIF intact), les `.txt` OCR et le HTML de synthèse
+     * venant à côté. Une capture absente de `scans/` est ignorée (aucune entrée inventée) et aucun
+     * fichier source n'est modifié ni déplacé.
+     */
+    fun stageOriginals(pages: List<String>, originals: File, staging: File): List<File> {
+        staging.mkdirs()
+        val out = mutableListOf<File>()
+        for (page in pages) {
+            val original = File(originals, page)
+            if (!original.isFile || !original.canRead()) continue
+            val dst = File(staging, flatName(page))
+            if (runCatching { original.copyTo(dst, overwrite = true) }.isSuccess) out += dst
+        }
+        return out
+    }
+
+    /**
+     * Nom daté `AAAA-MM-JJ_nom.jpg` : là où la date de fichier est écrasée (upload OneDrive), le
+     * nom garde le tri chronologique. Sans date connue, le nom reste inchangé — on n'invente rien.
+     */
+    fun datedName(page: String, isoDate: String?): String =
+        if (isoDate.isNullOrBlank()) flatName(page) else flatName("${isoDate}_$page")
+
+    /** Date locale (AAAA-MM-JJ) d'un instant epoch ms ; `null` si l'instant n'est pas exploitable. */
+    fun isoDate(epochMs: Long?): String? =
+        if (epochMs == null || epochMs <= 0L) null
+        else runCatching {
+            java.time.Instant.ofEpochMilli(epochMs)
+                .atZone(java.time.ZoneId.systemDefault())
+                .toLocalDate()
+                .toString()
+        }.getOrNull()
+
+    /**
+     * Copie dans [staging] les images de [pages] selon [set] : fichiers de `scans/` (originaux),
+     * fichiers de `scans_opt/` déposés sous leur nom `_c`, ou les deux.
+     *
+     * Un original absent est ignoré ; un dérivé manquant ne remplace JAMAIS l'original (il n'y a
+     * pas de repli silencieux : le lot ne contient que ce qui existe réellement).
+     *
+     * [dates] associe une capture à sa date de prise (AAAA-MM-JJ) : le fichier déposé est alors
+     * préfixé de cette date, pour que le tri reste juste chez un stockage qui réécrit les dates.
+     */
+    fun stageSet(
+        pages: List<String>,
+        originals: File,
+        compressed: File,
+        staging: File,
+        set: ImageSet,
+        dates: Map<String, String> = emptyMap(),
+    ): List<File> {
+        staging.mkdirs()
+        val out = mutableListOf<File>()
+        for (page in pages) {
+            val iso = dates[page]
+            if (set.hasOriginals) {
+                val src = File(originals, page)
+                if (src.isFile && src.canRead()) {
+                    val dst = File(staging, datedName(page, iso))
+                    if (runCatching { src.copyTo(dst, overwrite = true) }.isSuccess) out += dst
+                }
+            }
+            if (set.hasCompressed) {
+                val src = File(compressed, page)
+                if (src.isFile && src.canRead()) {
+                    val dst = File(staging, datedName(compressedName(page), iso))
+                    if (runCatching { src.copyTo(dst, overwrite = true) }.isSuccess) out += dst
+                }
+            }
+        }
+        return out
+    }
+
     /** Chemin visé tel qu'affiché ; `null`/vide = envoi à plat (sauvegarde complète). */
     fun targetPath(segments: List<String>?): String =
         if (segments.isNullOrEmpty()) "$ROOT_PLACEHOLDER (à plat)"
         else "$ROOT_PLACEHOLDER/" + segments.joinToString("/")
+
+    /**
+     * Groupe d'accroche d'un lot de partage : si [ids] forme une BRANCHE de l'arbre (un groupe et
+     * ses descendants, cas de la fiche d'un groupe), rend l'identifiant de la racine de cette
+     * branche. Une sélection hétérogène (plusieurs branches sans ancêtre commun) rend `null` :
+     * aucun dossier ne peut alors porter le lot, le format « Fichiers du groupe » est indisponible.
+     */
+    fun branchRoot(groups: List<GroupRef>, ids: List<String>): String? {
+        val byId = groups.associateBy { it.id }
+        val set = ids.filter { byId.containsKey(it) }.distinct()
+        if (set.isEmpty()) return null
+        fun ancestorsOf(id: String): Set<String> {
+            val out = mutableSetOf<String>()
+            var cur = byId[id]
+            var guard = 0
+            while (cur != null && guard++ < MAX_DEPTH) {
+                out += cur.id
+                cur = cur.parentId?.let { byId[it] }
+            }
+            return out
+        }
+        val ancestors = set.associateWith { ancestorsOf(it) }
+        val roots = set.filter { candidate -> set.all { ancestors[it]!!.contains(candidate) } }
+        return roots.singleOrNull()
+    }
 
     /** Fil d'Ariane d'un groupe, parents d'abord ; liste vide si l'identifiant est inconnu. */
     fun breadcrumb(groups: List<GroupRef>, id: String?): List<String> {

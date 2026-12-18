@@ -3,6 +3,7 @@ package com.ric.scantoutv5
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -216,5 +217,166 @@ class PublishShareTest {
             "content://authority/publi%20sh/a.pdf",
             PublishShare.contentUri(item, authority = "authority", rootTag = "publi sh"),
         )
+    }
+
+    // ---- format de partage « Fichiers du groupe » : originaux seuls ----
+
+    @Test
+    fun stage_originals_copie_les_images_sans_les_compresses() {
+        val originals = tempDir()
+        val opt = tempDir()
+        val staging = tempDir()
+        file(originals, "scan_1.jpg", 100)
+        file(opt, "scan_1_c.jpg", 40)
+
+        val out = PublishShare.stageOriginals(listOf("scan_1.jpg"), originals, staging)
+
+        assertEquals(1, out.size)
+        assertEquals("scan_1.jpg", out[0].name)
+        assertEquals(100L, out[0].length())
+        // Un seul jeu d'images : aucune version `_c` n'est copiée par ce format.
+        assertFalse(File(staging, "scan_1_c.jpg").exists())
+        // La source reste en place, intacte.
+        assertEquals(100L, File(originals, "scan_1.jpg").length())
+    }
+
+    @Test
+    fun stage_originals_ignore_une_capture_absente() {
+        val originals = tempDir()
+        val staging = tempDir()
+        file(originals, "a.jpg", 5)
+
+        val out = PublishShare.stageOriginals(listOf("a.jpg", "absente.jpg"), originals, staging)
+
+        assertEquals(listOf("a.jpg"), out.map { it.name })
+    }
+
+    // ---- groupe d'accroche du format « Fichiers du groupe » ----
+
+    @Test
+    fun branch_root_prend_la_racine_d_une_branche() {
+        val groups = listOf(
+            GroupRef("a", "A", null),
+            GroupRef("b", "B", "a"),
+            GroupRef("c", "C", "b"),
+            GroupRef("z", "Z", null),
+        )
+        assertEquals("a", PublishShare.branchRoot(groups, listOf("a", "b", "c")))
+        assertEquals("b", PublishShare.branchRoot(groups, listOf("b", "c")))
+        assertEquals("c", PublishShare.branchRoot(groups, listOf("c")))
+    }
+
+    @Test
+    fun branch_root_refuse_une_selection_heterogene() {
+        val groups = listOf(
+            GroupRef("a", "A", null),
+            GroupRef("b", "B", "a"),
+            GroupRef("z", "Z", null),
+        )
+        // Deux branches sans ancêtre commun : aucun dossier ne peut porter le lot.
+        assertNull(PublishShare.branchRoot(groups, listOf("a", "z")))
+        assertNull(PublishShare.branchRoot(groups, emptyList()))
+        // Identifiant inconnu de l'arbre (groupe supprimé) : rien à préparer.
+        assertNull(PublishShare.branchRoot(groups, listOf("inconnu")))
+    }
+
+    // --- Jeu d'images : originaux, compressés, ou les deux ---
+
+    private fun tempDirs(): Triple<java.io.File, java.io.File, java.io.File> {
+        val base = kotlin.io.path.createTempDirectory("lot").toFile()
+        val orig = java.io.File(base, "scans").apply { mkdirs() }
+        val opt = java.io.File(base, "scans_opt").apply { mkdirs() }
+        val staging = java.io.File(base, "publish").apply { mkdirs() }
+        return Triple(orig, opt, staging)
+    }
+
+    @Test
+    fun le_mode_compresse_ne_depose_que_les_derives_suffixes() {
+        val (orig, opt, staging) = tempDirs()
+        java.io.File(orig, "a.jpg").writeBytes(ByteArray(100))
+        java.io.File(opt, "a.jpg").writeBytes(ByteArray(10))
+        val out = PublishShare.stageSet(listOf("a.jpg"), orig, opt, staging, ImageSet.COMPRESSEES)
+        assertEquals(listOf("a_c.jpg"), out.map { it.name })
+        assertEquals(10, out.single().length().toInt())
+    }
+
+    @Test
+    fun le_mode_originales_ne_depose_pas_de_compresse() {
+        val (orig, opt, staging) = tempDirs()
+        java.io.File(orig, "a.jpg").writeBytes(ByteArray(100))
+        java.io.File(opt, "a.jpg").writeBytes(ByteArray(10))
+        val out = PublishShare.stageSet(listOf("a.jpg"), orig, opt, staging, ImageSet.ORIGINALES)
+        assertEquals(listOf("a.jpg"), out.map { it.name })
+    }
+
+    @Test
+    fun le_mode_les_deux_depose_original_puis_compresse() {
+        val (orig, opt, staging) = tempDirs()
+        java.io.File(orig, "a.jpg").writeBytes(ByteArray(100))
+        java.io.File(opt, "a.jpg").writeBytes(ByteArray(10))
+        val out = PublishShare.stageSet(listOf("a.jpg"), orig, opt, staging, ImageSet.LES_DEUX)
+        assertEquals(listOf("a.jpg", "a_c.jpg"), out.map { it.name })
+    }
+
+    @Test
+    fun un_derive_absent_n_invente_pas_de_fichier() {
+        val (orig, opt, staging) = tempDirs()
+        java.io.File(orig, "a.jpg").writeBytes(ByteArray(100))
+        // Pas de dérivé : le lot compressé est vide, il ne retombe pas sur l'original.
+        assertTrue(PublishShare.stageSet(listOf("a.jpg"), orig, opt, staging, ImageSet.COMPRESSEES).isEmpty())
+    }
+
+    @Test
+    fun le_nom_depose_porte_la_date_de_prise() {
+        val (orig, opt, staging) = tempDirs()
+        java.io.File(orig, "a.jpg").writeBytes(ByteArray(100))
+        java.io.File(opt, "a.jpg").writeBytes(ByteArray(10))
+        val out = PublishShare.stageSet(
+            listOf("a.jpg"), orig, opt, staging, ImageSet.LES_DEUX,
+            dates = mapOf("a.jpg" to "2026-11-27"),
+        )
+        assertEquals(listOf("2026-11-27_a.jpg", "2026-11-27_a_c.jpg"), out.map { it.name })
+    }
+
+    @Test
+    fun une_capture_sans_date_garde_son_nom() {
+        val (orig, opt, staging) = tempDirs()
+        java.io.File(orig, "a.jpg").writeBytes(ByteArray(100))
+        val out = PublishShare.stageSet(listOf("a.jpg"), orig, opt, staging, ImageSet.ORIGINALES)
+        assertEquals(listOf("a.jpg"), out.map { it.name })
+    }
+
+    @Test
+    fun la_date_iso_est_locale_et_refuse_les_instants_absurdes() {
+        assertEquals(null, PublishShare.isoDate(null))
+        assertEquals(null, PublishShare.isoDate(0L))
+        assertEquals(null, PublishShare.isoDate(-1L))
+        // Midi UTC : la date locale reste le même jour dans tous les fuseaux de test (UTC±12).
+        assertEquals("2026-11-27", PublishShare.isoDate(1_795_780_800_000L))
+    }
+
+    @Test
+    fun les_extras_du_groupe_sont_tries_et_recursifs() {
+        val base = kotlin.io.path.createTempDirectory("docs").toFile()
+        java.io.File(base, "zz.docx").writeText("z")
+        java.io.File(base, "a").mkdirs()
+        java.io.File(base, "a/b.txt").writeText("b")
+        java.io.File(base, "m.pdf").writeText("m")
+        val names = PublishToCloud.collectExtras(base).map { it.relativeTo(base).path }
+        assertEquals(listOf("a/b.txt", "m.pdf", "zz.docx"), names)
+        // Dossier absent : liste vide, jamais d'exception.
+        assertTrue(PublishToCloud.collectExtras(java.io.File(base, "absent")).isEmpty())
+    }
+
+    @Test
+    fun le_jeu_d_images_relit_ses_cles() {
+        assertEquals(ImageSet.ORIGINALES, ImageSet.fromKey("orig"))
+        assertEquals(ImageSet.COMPRESSEES, ImageSet.shareDefaultFromKey("opt"))
+        assertEquals(ImageSet.LES_DEUX, ImageSet.fromKey(null))
+        // Défauts distincts : partage compressé, synchro les deux.
+        assertEquals(ImageSet.COMPRESSEES, ImageSet.shareDefaultFromKey(null))
+        assertFalse(ImageSet.COMPRESSEES.hasOriginals)
+        assertTrue(ImageSet.LES_DEUX.hasOriginals)
+        assertTrue(ImageSet.LES_DEUX.hasCompressed)
     }
 }

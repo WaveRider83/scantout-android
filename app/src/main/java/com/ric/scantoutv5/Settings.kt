@@ -55,6 +55,10 @@ object Settings {
     private const val KEY_ECO_CAMERA = "eco_camera_enabled"
     private const val KEY_ECO_CAMERA_TIMEOUT = "eco_camera_timeout_s"
     private const val KEY_AUTO_CROP = "auto_crop_enabled"
+
+    /** Jeu d'images du partage (une app tierce) et de la synchro locale (dossier SAF). */
+    private const val KEY_SHARE_IMAGE_SET = "share_image_set"
+    private const val KEY_EXPORT_IMAGE_SET = "export_image_set"
     private const val KEY_OVERLAY_RIGID = "overlay_rigid_prior"
     private const val KEY_GYRO_CALIB = "gyro_calib_capture"
 
@@ -500,4 +504,64 @@ object Settings {
     fun setEcoCameraTimeout(context: Context, seconds: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(KEY_ECO_CAMERA_TIMEOUT, EcoIdle.clampTimeout(seconds)).apply()
+
+    /**
+     * Quelles images accompagner un envoi : les fichiers de `scans/` (originaux), ceux de
+     * `scans_opt/` (dérivés compressés `_c`), ou les deux.
+     *
+     * Deux réglages distincts, parce que les deux chemins n'ont pas la même cible :
+     * - partage ([shareImageSet]) : ce qui part vers une app tierce — défaut compressé, le lot
+     *   reste léger et lisible ;
+     * - synchronisation locale ([exportImageSet]) : ce qui est écrit dans le dossier SAF —
+     *   défaut les deux, c'est ce que l'export fait depuis toujours.
+     */
+    fun shareImageSet(context: Context): ImageSet =
+        ImageSet.shareDefaultFromKey(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SHARE_IMAGE_SET, null))
+
+    fun setShareImageSet(context: Context, value: ImageSet) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SHARE_IMAGE_SET, value.key).apply()
+
+    fun exportImageSet(context: Context): ImageSet =
+        ImageSet.fromKey(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_EXPORT_IMAGE_SET, null))
+
+    fun setExportImageSet(context: Context, value: ImageSet) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_EXPORT_IMAGE_SET, value.key).apply()
+}
+
+/**
+ * Jeu d'images d'un envoi. [COMPRESSEES] désigne les dérivés `scans_opt/` (même nom de fichier,
+ * suffixe `_c` au dépôt) ; [LES_DEUX] double chaque capture, ce qui a un coût en poids assumé.
+ */
+enum class ImageSet(val key: String, val label: String) {
+    ORIGINALES("orig", "Originales"),
+    COMPRESSEES("opt", "Compressées"),
+    LES_DEUX("both", "Les deux");
+
+    /** Vrai si les originaux de `scans/` font partie du lot. */
+    val hasOriginals: Boolean get() = this != COMPRESSEES
+
+    /** Vrai si les dérivés de `scans_opt/` font partie du lot. */
+    val hasCompressed: Boolean get() = this != ORIGINALES
+
+    companion object {
+        /** Défaut du partage : compressé (lot léger, lisible). */
+        val SHARE_DEFAULT = COMPRESSEES
+
+        /** Défaut de la synchro locale : les deux (comportement historique de l'export). */
+        val EXPORT_DEFAULT = LES_DEUX
+
+        fun fromKey(key: String?): ImageSet = when (key) {
+            ORIGINALES.key -> ORIGINALES
+            COMPRESSEES.key -> COMPRESSEES
+            LES_DEUX.key -> LES_DEUX
+            else -> EXPORT_DEFAULT
+        }
+
+        fun shareDefaultFromKey(key: String?): ImageSet = when (key) {
+            ORIGINALES.key -> ORIGINALES
+            COMPRESSEES.key -> COMPRESSEES
+            LES_DEUX.key -> LES_DEUX
+            else -> SHARE_DEFAULT
+        }
+    }
 }

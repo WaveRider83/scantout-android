@@ -33,6 +33,8 @@ object PublishToCloud {
         val folder: List<String>?,
         val groupName: String?,
         val items: List<PublishItem>,
+        /** Captures demandées dont aucun fichier n'a pu être copié (absentes, illisibles). */
+        val missing: Int = 0,
     )
 
     /** Références pures de l'arbre des groupes — même modèle que `PublishShare.breadcrumb`. */
@@ -100,6 +102,111 @@ object PublishToCloud {
 
         Plan(folder, groupName, staged)
     }.getOrElse { Plan(null, null, emptyList()) }
+
+    /**
+     * Prépare le lot du format de partage « Fichiers du groupe » : les images des captures
+     * demandées selon [set] (compressées par défaut — `scans_opt/`, suffixe `_c`), le `.txt` du
+     * texte OCR de chaque capture, le HTML de synthèse, puis **tout fichier déjà rangé dans le
+     * groupe** (documents générés, pièces jointes) s'il y en a.
+     *
+     * **Pas de fiche PDF** — dans le menu de partage, c'est le format « PDF » qui la porte.
+     *
+     * `files` est la sélection réelle (ordre affiché à l'écran) ; le groupe ne sert qu'au nom du
+     * HTML et au chemin annoncé. Une capture sans OCR n'écrit pas de `.txt` vide.
+     */
+    fun prepareFiles(
+        context: Context,
+        groupId: String,
+        files: List<File>,
+        baseName: String,
+        set: ImageSet = ImageSet.SHARE_DEFAULT,
+    ): Plan = runCatching {
+        val dir = File(context.filesDir, PublishShare.DIR).apply { mkdirs() }
+        // Le staging ne contient QUE le lot courant (copies générées par l'app, jamais les captures).
+        runCatching { dir.listFiles()?.forEach { it.delete() } }
+        val staged = mutableListOf<PublishItem>()
+
+        val groups = GroupsStore.list(context)
+        val breadcrumb = PublishShare.breadcrumb(refs(groups), groupId)
+        val folder = PublishShare.segments(breadcrumb)
+        val groupName = breadcrumb.lastOrNull()
+
+        val pages = files.map { it.name }
+        // Date de prise de chaque capture : sert de préfixe au nom déposé, pour garder le tri
+        // chronologique même quand le stockage cible réécrit les dates de fichier (OneDrive).
+        val dates = pages.associateWith { PublishShare.isoDate(CapturesStore.exifTime(File(CapturesStore.scansDir(context), it))) }
+            .mapNotNull { (k, v) -> v?.let { k to it } }
+            .toMap()
+        val copies = PublishShare.stageSet(
+            pages,
+            CapturesStore.scansDir(context),
+            CapturesStore.optDir(context),
+            dir,
+            set,
+            dates,
+        )
+        staged += PublishShare.plan(copies, groupId, groupName, folder)
+        // Une capture demandée qui n'a donné aucun fichier n'est pas passée sous silence.
+        val missing = pages.count { page ->
+            copies.none {
+                it.name == PublishShare.datedName(page, dates[page]) ||
+                    it.name == PublishShare.datedName(PublishShare.compressedName(page), dates[page])
+            }
+        }
+
+        val texts = OcrSelectionStore.allTexts(context)
+        for (page in pages) {
+            val txt = texts[page]?.trim()
+            if (txt.isNullOrEmpty()) continue
+            val stem = page.substringBeforeLast('.', page)
+            val out = File(dir, PublishShare.flatName("$stem.txt"))
+            if (runCatching { out.writeText(txt, Charsets.UTF_8) }.isSuccess) {
+                staged += PublishShare.plan(listOf(out), groupId, groupName, folder)
+            }
+        }
+
+        val html = buildShareHtml(
+            context,
+            files,
+            baseName.ifBlank { groupName ?: "groupe" },
+            qualityMaxDim = Settings.pdfQualityMaxDim(context),
+            images = set,
+        )
+        if (html != null) {
+            val out = File(dir, PublishShare.flatName(html.name))
+            if (runCatching { html.copyTo(out, overwrite = true) }.isSuccess) {
+                staged += PublishShare.plan(listOf(out), groupId, groupName, folder)
+            }
+        }
+
+        // Les autres fichiers rangés dans le groupe (documents générés, pièces jointes) : ils
+        // partent tels quels, sans transformation. Un lot n'est jamais amputé en silence.
+        for (extra in groupExtras(context, groupId)) {
+            val out = File(dir, PublishShare.flatName(extra.name))
+            if (runCatching { extra.copyTo(out, overwrite = true) }.isSuccess) {
+                staged += PublishShare.plan(listOf(out), groupId, groupName, folder)
+            }
+        }
+
+        Plan(folder, groupName, staged, missing)
+    }.getOrElse { Plan(null, null, emptyList()) }
+
+    /**
+     * Fichiers « autres » d'un groupe : tout ce qui est rangé sous `filesDir/group_docs/<id>/`.
+     * Ce dossier n'existe que si l'app y a déposé quelque chose (documents générés, pièces
+     * jointes) ; absent = liste vide, jamais d'erreur.
+     */
+    internal fun groupExtras(context: Context, groupId: String): List<File> {
+        val dir = File(File(context.filesDir, GROUP_DOCS_DIR), groupId)
+        return collectExtras(dir)
+    }
+
+    /** Énumération pure et triée (chemin relatif) : testable sans Android. */
+    internal fun collectExtras(dir: File): List<File> =
+        if (!dir.isDirectory) emptyList()
+        else dir.walkTopDown().filter { it.isFile }.sortedBy { it.relativeTo(dir).path }.toList()
+
+    internal const val GROUP_DOCS_DIR = "group_docs"
 
     /**
      * Intent de partage : `ACTION_SEND` pour un seul fichier, `ACTION_SEND_MULTIPLE` au-delà,

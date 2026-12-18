@@ -288,6 +288,7 @@ object ExportOneDrive {
         index: ExportDirIndex = ExportDirIndex(stats),
         texts: Map<String, String> = OcrSelectionStore.allTexts(context),
         mode: ExportDating.Mode = datingMode(context),
+        images: ImageSet = Settings.exportImageSet(context),
         emit: () -> Unit,
     ): Result = coroutineScope {
         val sink = ExportDatingSink(mode)
@@ -315,12 +316,16 @@ object ExportOneDrive {
         val copies = ArrayList<ExportCopy>(plan.pages.size * 2)
         for (page in plan.pages) {
             val original = File(originals, page)
-            if (!original.isFile || !original.canRead()) continue
             val date = captureDates[page]
-            copies += ExportCopy(original, PublishShare.flatName(page), date)
-            val opt = File(optDir, page)
-            if (opt.isFile && opt.canRead()) {
-                copies += ExportCopy(opt, PublishShare.flatName(PublishShare.compressedName(page)), date)
+            // Jeu d'images du réglage : originaux seuls, dérivés `_c` seuls, ou les deux.
+            if (images.hasOriginals && original.isFile && original.canRead()) {
+                copies += ExportCopy(original, PublishShare.flatName(page), date)
+            }
+            if (images.hasCompressed) {
+                val opt = File(optDir, page)
+                if (opt.isFile && opt.canRead()) {
+                    copies += ExportCopy(opt, PublishShare.flatName(PublishShare.compressedName(page)), date)
+                }
             }
         }
         val fallback = plan.pages.count { p -> !File(optDir, p).isFile && File(originals, p).isFile }

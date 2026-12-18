@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -295,6 +297,42 @@ fun PublishFolderSection() {
 
     Spacer(Modifier.height(12.dp))
 
+    // --- Images exportées : réglage RÉEL (l'export le relit à chaque lancement) ---
+    var imageSet by remember { mutableStateOf(Settings.exportImageSet(context)) }
+    Text("Images exportées", style = MaterialTheme.typography.bodyLarge)
+    Spacer(Modifier.height(2.dp))
+    Text(
+        when (imageSet) {
+            ImageSet.ORIGINALES -> "Seules les images d'origine sont écrites dans le dossier."
+            ImageSet.COMPRESSEES -> "Seules les versions compressées (_c) sont écrites dans le dossier."
+            ImageSet.LES_DEUX -> "Chaque capture est écrite deux fois : originale et compressée (_c)."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(6.dp))
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = "Images exportées : originales, compressées ou les deux" },
+    ) {
+        ImageSet.entries.forEach { s ->
+            FilterChip(
+                selected = imageSet == s,
+                onClick = {
+                    imageSet = s
+                    Settings.setExportImageSet(context, s)
+                    message = "Export : images ${s.label.lowercase()}"
+                },
+                label = { Text(s.label) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            )
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+
     // --- Datage des fichiers : état VISIBLE, jamais une condition de l'export (spec Ric 18/12) ---
     var datingMode by remember { mutableStateOf(ExportOneDrive.datingMode(context)) }
     val allFilesAccess = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -355,10 +393,10 @@ fun PublishFolderSection() {
     Spacer(Modifier.height(12.dp))
     Text(
         "L'export écrit, directement sous le dossier choisi, l'arborescence des groupes " +
-            "(<Groupe>/<Sous-groupe>/…) : pour chaque groupe les images originales et leurs " +
-            "versions compressées (_c), le texte OCR (.txt) de chaque capture, le HTML de synthèse " +
-            "et la fiche PDF du groupe. Un fichier de même nom est remplacé (c'est la mise à jour) ; " +
-            "aucun autre fichier du dossier n'est supprimé, renommé ni déplacé.",
+            "(<Groupe>/<Sous-groupe>/…) : pour chaque groupe les images selon le réglage " +
+            "« Images exportées » ci-dessus, le texte OCR (.txt) de chaque capture, le HTML de " +
+            "synthèse et la fiche PDF du groupe. Un fichier de même nom est remplacé (c'est la " +
+            "mise à jour) ; aucun autre fichier du dossier n'est supprimé, renommé ni déplacé.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
