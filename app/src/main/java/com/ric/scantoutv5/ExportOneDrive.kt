@@ -138,6 +138,82 @@ object ExportOneDrive {
     )
 
     /**
+     * Poids du partage, mesuré avant de le lancer : uniquement les pièces qui partent **telles
+     * quelles** — images (selon le jeu choisi) et textes OCR. Les pièces générées (synthèse HTML,
+     * fiche PDF) ne sont pas comptées : elles n'existent pas encore, et une taille devinée serait
+     * un mensonge sur un envoi qui peut peser 110 Mo.
+     */
+    data class LotSize(
+        val groupes: Int,
+        val dossiers: Int,
+        val images: Int,
+        val imagesBytes: Long,
+        val textes: Int,
+        val textesBytes: Long,
+    ) {
+        val octets: Long get() = imagesBytes + textesBytes
+    }
+
+    /** Poids du lot d'une sélection de groupes (chacun avec ses sous-groupes) pour [set]. */
+    suspend fun lotSize(context: Context, groupIds: Collection<String>, set: ImageSet): LotSize =
+        withContext(Dispatchers.IO) {
+            val plans = plansFor(planGroups(context), groupIds)
+            val texts = OcrSelectionStore.allTexts(context)
+            val originals = CapturesStore.scansDir(context)
+            val optDir = CapturesStore.optDir(context)
+            var images = 0
+            var imagesBytes = 0L
+            var textes = 0
+            var textesBytes = 0L
+            for (plan in plans) for (page in plan.pages) {
+                if (set.hasOriginals) File(originals, page).takeIf { it.isFile }?.let {
+                    images += 1
+                    imagesBytes += it.length()
+                }
+                if (set.hasCompressed) File(optDir, page).takeIf { it.isFile }?.let {
+                    images += 1
+                    imagesBytes += it.length()
+                }
+                texts[page]?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    textes += 1
+                    textesBytes += it.toByteArray(Charsets.UTF_8).size.toLong()
+                }
+            }
+            // Les dossiers du lot, y compris les feuilles vides : c'est ce que l'archive déclare.
+            val dirs = plans.flatMap { p ->
+                val segs = p.crumbs.filter { it.isNotBlank() }
+                segs.indices.map { i -> segs.take(i + 1).joinToString("/") }
+            }.distinct()
+            LotSize(plans.size, dirs.size, images, imagesBytes, textes, textesBytes)
+        }
+
+    /** Poids d'une sélection de captures (formats Image / PDF / Texte / HTML). */
+    suspend fun selectionSize(context: Context, files: List<File>, set: ImageSet): LotSize =
+        withContext(Dispatchers.IO) {
+            val texts = OcrSelectionStore.allTexts(context)
+            val optDir = CapturesStore.optDir(context)
+            var images = 0
+            var imagesBytes = 0L
+            var textes = 0
+            var textesBytes = 0L
+            for (f in files) {
+                if (set.hasOriginals && f.isFile && f.canRead()) {
+                    images += 1
+                    imagesBytes += f.length()
+                }
+                if (set.hasCompressed) File(optDir, f.name).takeIf { it.isFile }?.let {
+                    images += 1
+                    imagesBytes += it.length()
+                }
+                texts[f.name]?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    textes += 1
+                    textesBytes += it.toByteArray(Charsets.UTF_8).size.toLong()
+                }
+            }
+            LotSize(0, 0, images, imagesBytes, textes, textesBytes)
+        }
+
+    /**
      * « Partager en ZIP » : le lot d'un groupe mis en archive — **exactement l'arborescence de la
      * synchro locale**, parce que c'est le même plan (`subtreePlans`) et les mêmes règles :
      *
@@ -152,15 +228,25 @@ object ExportOneDrive {
      */
     suspend fun buildGroupZip(
         context: Context,
-        groupId: String,
+        groupIds: Collection<String>,
         baseName: String,
         set: ImageSet = Settings.exportImageSet(context),
+        onProgress: ((done: Int, total: Int, etape: String) -> Unit)? = null,
     ): ZipLot = withContext(Dispatchers.IO) {
-        val plans = subtreePlans(planGroups(context), groupId)
+        // Portée = la sélection, pas sa racine : l'utilisateur qui ne coche que « GROUPE » n'expédie
+        // pas « GROUPE » en entier. Chaque groupe coche emmène ses sous-groupes, comme la synchro.
+        val plans = plansFor(planGroups(context), groupIds)
         if (plans.isEmpty()) return@withContext ZipLot(null, 0, 0, 0, 0)
         val texts = OcrSelectionStore.allTexts(context)
         val originals = CapturesStore.scansDir(context)
         val optDir = CapturesStore.optDir(context)
+        // Avancement : une étape par image à joindre, deux par groupe (synthèse HTML, fiche PDF).
+        val totalEtapes = plans.sumOf { it.pages.size } + plans.size * 2
+        var etape = 0
+        fun tick(libelle: String) {
+            etape += 1
+            onProgress?.invoke(etape, totalEtapes, libelle)
+        }
         val work = File(context.cacheDir, "zip_stage").apply {
             deleteRecursively()
             mkdirs()
@@ -171,6 +257,7 @@ object ExportOneDrive {
             val validated = validatedPages(plan.pages, texts)
             if (plan.isEmpty) continue
             for (page in plan.pages) {
+                tick("images · ${plan.name}")
                 val original = File(originals, page)
                 if (set.hasOriginals && original.isFile && original.canRead()) {
                     items += PublishItem(original, PublishShare.flatName(page), "image/jpeg", plan.id, plan.name, crumbs)
@@ -194,6 +281,7 @@ object ExportOneDrive {
                 }
             }
             // Synthèse HTML du groupe (toujours réécrite : elle porte « Généré le … »).
+            tick("synthèse · ${plan.name}")
             buildShareHtml(context, plan.pages.map { File(originals, it) }, plan.name)?.let { html ->
                 if (html.isFile) {
                     items += PublishItem(html, html.name ?: "${plan.name}.html", "text/html", plan.id, plan.name, crumbs)
@@ -201,6 +289,7 @@ object ExportOneDrive {
             }
             // Fiche PDF du groupe : captures validées uniquement (sans OCR, pas de fiche).
             if (validated.isNotEmpty()) {
+                tick("fiche PDF · ${plan.name}")
                 val bytes = buildFichePdf(
                     context,
                     listOf(

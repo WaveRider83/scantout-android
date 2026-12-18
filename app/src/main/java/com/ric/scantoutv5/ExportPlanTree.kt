@@ -61,9 +61,23 @@ internal fun planExportTree(groups: List<CaptureGroup>): List<ExportGroupPlan> {
  * celle que l'archive ZIP doit reproduire : un dossier par groupe, au chemin complet.
  * Liste vide si le groupe n'est pas dans [plans] (identifiant périmé).
  */
-internal fun subtreePlans(plans: List<ExportGroupPlan>, groupId: String): List<ExportGroupPlan> {
-    val root = plans.firstOrNull { it.id == groupId } ?: return emptyList()
-    return plans.filter { p ->
-        p.crumbs.size >= root.crumbs.size && p.crumbs.subList(0, root.crumbs.size) == root.crumbs
+internal fun subtreePlans(plans: List<ExportGroupPlan>, groupId: String): List<ExportGroupPlan> =
+    plansFor(plans, listOf(groupId))
+
+/**
+ * Union des sous-arbres d'une sélection de groupes, dans l'ordre du plan (parents avant enfants),
+ * sans doublon : choisir « GROUPE » et son parent ne doit pas produire deux fois les mêmes pièces.
+ * Un groupe sélectionné emmène ses descendants — c'est la portée de la synchro locale.
+ * Liste vide si aucun identifiant ne correspond.
+ */
+internal fun plansFor(plans: List<ExportGroupPlan>, groupIds: Collection<String>): List<ExportGroupPlan> {
+    if (groupIds.isEmpty()) return emptyList()
+    val roots = plans.filter { it.id in groupIds }
+    if (roots.isEmpty()) return emptyList()
+    val garde = roots.flatMap { root ->
+        plans.filter { p ->
+            p.crumbs.size >= root.crumbs.size && p.crumbs.subList(0, root.crumbs.size) == root.crumbs
+        }
     }
+    return plans.filter { p -> garde.any { it.id == p.id } }
 }

@@ -559,18 +559,26 @@ internal fun buildShareHtml(
     out
 }.getOrNull()
 
-private suspend fun shareCaptures(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280, groupId: String? = null, images: ImageSet = Settings.shareImageSet(context)) {
+private suspend fun shareCaptures(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280, groupId: String? = null, images: ImageSet = Settings.shareImageSet(context), groupIds: List<String> = emptyList()) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
     // « Fichiers du groupe » : images selon le jeu choisi (compressées par défaut) + .txt OCR +
     // HTML + tout fichier déjà rangé dans le groupe, préparés dans le staging de publication puis
     // passés au sélecteur système (seule voie qui remplit un dossier cloud).
     if (format == ShareFormat.ZIP) {
-        if (groupId == null) {
-            AppToast.post("Format réservé à un seul groupe")
+        // Portée = les groupes cochés (chacun emmène ses sous-groupes), pas la racine de la branche.
+        val cibles = groupIds.ifEmpty { listOfNotNull(groupId) }
+        if (cibles.isEmpty()) {
+            AppToast.post("Format réservé à un ou plusieurs groupes")
             return
         }
-        AppToast.post("Préparation de l'archive…")
-        val zip = ExportOneDrive.buildGroupZip(context, groupId, baseName, images)
+        ShareProgress.start("Préparation de l'archive…", 0)
+        val zip = try {
+            ExportOneDrive.buildGroupZip(context, cibles, baseName, images) { done, total, etape ->
+                ShareProgress.update(done, etape, total)
+            }
+        } finally {
+            ShareProgress.stop()
+        }
         val archive = zip.archive
         if (archive == null) {
             AppToast.post("Aucun fichier à archiver pour ce groupe")
@@ -594,7 +602,12 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
             AppToast.post("Format réservé à un seul groupe")
             return
         }
-        val plan = withContext(Dispatchers.IO) { PublishToCloud.prepareFiles(context, groupId, files, baseName, images) }
+        ShareProgress.start("Préparation des fichiers…", 0)
+        val plan = try {
+            withContext(Dispatchers.IO) { PublishToCloud.prepareFiles(context, groupId, files, baseName, images) }
+        } finally {
+            ShareProgress.stop()
+        }
         if (plan.items.isEmpty()) {
             AppToast.post("Aucun fichier à envoyer pour ce groupe")
             return
@@ -607,7 +620,12 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
     val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files, sections) }
     val safe = sanitizeFileName(baseName)
     if (format == ShareFormat.PDF) {
-        val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections, layout, qualityMaxDim, images) }
+        ShareProgress.start("Génération du PDF…", 0)
+        val pdfFile = try {
+            withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections, layout, qualityMaxDim, images) }
+        } finally {
+            ShareProgress.stop()
+        }
         if (pdfFile != null) {
             val pdfUri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", pdfFile)
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -812,6 +830,29 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     var analyzeMissing by remember { mutableStateOf(true) }
     var analyzing by remember { mutableStateOf(false) }
     var analyzeProgress by remember { mutableStateOf(0 to 0) }
+    // Groupes visés par le partage. Une sélection de captures ne désigne aucun groupe directement :
+    // on remonte aux groupes de ces captures (plusieurs si la sélection en mélange), et chaque
+    // groupe emmène ses sous-groupes. Sans ça, « Partager en ZIP » ne savait pas quoi archiver.
+    val cibles = remember(files, groupIds, branchGroupId) {
+        val direct = groupIds.ifEmpty { listOfNotNull(branchGroupId) }
+        if (direct.isNotEmpty()) direct
+        else runCatching {
+            files.flatMap { GroupsStore.groupsOf(context, it.name) }.map { it.id }.distinct()
+        }.getOrDefault(emptyList())
+    }
+    // Poids prévu du partage : mesuré sur les pièces qui partent telles quelles (images selon le
+    // jeu choisi, textes OCR), recalculé à chaque changement de format ou de jeu d'images.
+    var poids by remember { mutableStateOf<ExportOneDrive.LotSize?>(null) }
+    LaunchedEffect(format, images, files, cibles) {
+        poids = null
+        poids = withContext(Dispatchers.IO) {
+            if (cibles.isNotEmpty() && (format == ShareFormat.ZIP || format == ShareFormat.FICHIERS)) {
+                ExportOneDrive.lotSize(context, cibles, images)
+            } else {
+                ExportOneDrive.selectionSize(context, files, images)
+            }
+        }
+    }
     val suggestions = allSuggestions
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -832,12 +873,12 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                     ExposedDropdownMenu(expanded = formatOpen, onDismissRequest = { formatOpen = false }) {
                         ShareFormat.entries.forEach { f ->
                             val indisponible = (f.requiresFiles && files.isEmpty()) ||
-                                (f.requiresGroupBranch && branchGroupId == null)
+                                (f.requiresGroupBranch && if (f == ShareFormat.ZIP) cibles.isEmpty() else (groupIds.isEmpty() && branchGroupId == null))
                             DropdownMenuItem(
                                 text = {
                                     Text(
                                         when {
-                                            f.requiresGroupBranch && branchGroupId == null -> "${f.label} (un seul groupe)"
+                                            f.requiresGroupBranch && if (f == ShareFormat.ZIP) cibles.isEmpty() else (groupIds.isEmpty() && branchGroupId == null) -> "${f.label} (un ou plusieurs groupes)"
                                             indisponible -> "${f.label} (captures requises)"
                                             else -> f.label
                                         }
@@ -964,6 +1005,12 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp),
                 )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    poidsLibelle(format, poids, files.size, groupIds.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         },
         confirmButton = {
@@ -977,11 +1024,18 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                 val needOcr = fmt.usesOcr && analyzeMissing && missingOcr > 0
                 if (!needOcr) onDismiss()
                 appShareScope.launch {
-                    if (needOcr) {
-                        analyzeMissingOcr(context, files) { done, total -> analyzeProgress = done to total }
+                    try {
+                        if (needOcr) {
+                            analyzeMissingOcr(context, files) { done, total -> analyzeProgress = done to total }
+                        }
+                        onDismiss()
+                        shareCaptures(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality, gid, images, cibles)
+                    } catch (t: Throwable) {
+                        // Un partage qui échoue doit le dire : sans ce filet, l'exception mourait dans
+                        // la portée et l'écran redevenait muet, sans fichier et sans message.
+                        ShareProgress.stop()
+                        AppToast.post("Partage impossible : ${t.message ?: t::class.java.simpleName}")
                     }
-                    onDismiss()
-                    shareCaptures(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality, gid, images)
                 }
             }
             TextButton(onClick = { startExport() }, enabled = !analyzing) { Text("Partager") }
@@ -993,6 +1047,33 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
 }
 
 private enum class ViewMode { GRID, LIST, COMPACT, DETAIL }
+
+/**
+ * Ligne « poids prévu » du dialogue de partage. Elle ne compte que ce qui est **mesuré** : images
+ * (selon le jeu choisi) et textes OCR. Ce qui sera généré (PDF, synthèse HTML) est annoncé à part,
+ * jamais estimé — un chiffre inventé sur un envoi de 100 Mo fait plus de mal que pas de chiffre.
+ */
+internal fun poidsLibelle(
+    format: ShareFormat,
+    p: ExportOneDrive.LotSize?,
+    captures: Int,
+    groupes: Int,
+): String {
+    if (p == null) return "Poids : calcul…"
+    val images = "${PublishShare.formatSize(p.imagesBytes)} — ${p.images} image(s)"
+    val textes = if (p.textes > 0) "${p.textes} texte(s) OCR (${PublishShare.formatSize(p.textesBytes)})" else "aucun texte OCR"
+    return when (format) {
+        ShareFormat.IMAGE -> "Poids : $images"
+        ShareFormat.TEXTE -> "Poids : $textes"
+        ShareFormat.PDF -> "Source : $images · PDF généré à l'envoi"
+        ShareFormat.HTML -> "Images intégrées : $images · HTML généré à l'envoi"
+        ShareFormat.FICHIERS, ShareFormat.ZIP -> {
+            val dossiers = if (p.dossiers > 0) " · ${p.dossiers} dossier(s)" else if (groupes > 1) " · $groupes groupe(s)" else ""
+            val suffixe = if (format == ShareFormat.ZIP) "archive générée à l'envoi" else "envoyé tel quel"
+            "Lot : $images · $textes$dossiers · $suffixe"
+        }
+    }
+}
 
 private fun fmtDate(f: File): String = fmtDateMs(CapturesStore.photoTime(f))
 

@@ -102,6 +102,7 @@ fun App() {
                 Screen.Ndf -> com.ric.scantoutv5.receipt.RecapNdfScreen(onClose = { screen = Screen.Camera })
             }
             AppToastHost()
+            ShareProgressHost()
         }
         }
         }

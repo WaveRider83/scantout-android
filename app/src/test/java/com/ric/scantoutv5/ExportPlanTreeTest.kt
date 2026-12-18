@@ -136,6 +136,50 @@ class ExportPlanTreeTest {
         assertTrue(subtreePlans(plans, "inconnu").isEmpty())
     }
 
+    // ---- sélection de plusieurs groupes (partage / archive) ----
+
+    @Test
+    fun une_selection_de_deux_groupes_ne_prend_que_leurs_sous_arbres() {
+        val plans = planExportTree(
+            listOf(
+                group("a", "A", createdAt = 1),
+                group("b", "B", parent = "a", createdAt = 2),
+                group("c", "C", parent = "a", createdAt = 3),
+                group("d", "D", createdAt = 4),
+            ),
+        )
+        assertEquals(listOf("b"), plansFor(plans, listOf("b")).map { it.id })
+        assertEquals(listOf("a", "b", "c"), plansFor(plans, listOf("a")).map { it.id })
+    }
+
+    @Test
+    fun un_groupe_coche_avec_son_ancetre_ne_produit_pas_de_doublon() {
+        val plans = planExportTree(
+            listOf(
+                group("a", "A", createdAt = 1),
+                group("b", "B", parent = "a", createdAt = 2),
+                group("c", "C", parent = "b", createdAt = 3),
+            ),
+        )
+        val ids = plansFor(plans, listOf("a", "c")).map { it.id }
+        assertEquals(listOf("a", "b", "c"), ids)
+        assertEquals(ids.size, ids.toSet().size)
+    }
+
+    @Test
+    fun deux_racines_distinctes_sont_reunies_dans_l_ordre_du_plan() {
+        val plans = planExportTree(
+            listOf(
+                group("a", "A", createdAt = 1),
+                group("z", "Z", createdAt = 2),
+                group("b", "B", parent = "a", createdAt = 3),
+            ),
+        )
+        // « a » n'est pas coché : il n'apparaît pas comme dossier, seulement comme préfixe du
+        // chemin de « b » (les dossiers d'archive sont déduits des chemins).
+        assertEquals(listOf("b", "z"), plansFor(plans, listOf("z", "b")).map { it.id })
+    }
+
     @Test
     fun un_sous_arbre_borne_le_chemin_et_ne_confond_pas_deux_freres_de_meme_nom() {
         // Deux « B » sous deux parents différents : le sous-arbre d'un seul ne doit pas emporter
