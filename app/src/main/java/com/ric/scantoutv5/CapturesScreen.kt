@@ -295,6 +295,11 @@ internal enum class ShareFormat(
         "fichiers", "Fichiers du groupe",
         "Un envoi : les images originales, le texte OCR (.txt) de chaque capture et le récap HTML.",
         usesOcr = true, requiresGroupBranch = true,
+    ),
+    ZIP(
+        "zip", "ZIP",
+        "Une archive : le lot du groupe avec ses dossiers, pour un stockage qui ne reçoit qu'un fichier.",
+        usesOcr = true, requiresGroupBranch = true,
     );
 
     companion object {
@@ -594,6 +599,32 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
     // « Fichiers du groupe » : images selon le jeu choisi (compressées par défaut) + .txt OCR +
     // HTML + tout fichier déjà rangé dans le groupe, préparés dans le staging de publication puis
     // passés au sélecteur système (seule voie qui remplit un dossier cloud).
+    if (format == ShareFormat.ZIP) {
+        if (groupId == null) {
+            AppToast.post("Format réservé à un seul groupe")
+            return
+        }
+        AppToast.post("Préparation de l'archive…")
+        val zip = withContext(Dispatchers.IO) { PublishToCloud.prepareZip(context, groupId, files, baseName, images) }
+        val archive = zip.archive
+        if (archive == null) {
+            AppToast.post("Aucun fichier à archiver pour ce groupe")
+            return
+        }
+        val renommes = if (zip.renamed > 0) " · ${zip.renamed} renommage(s) pour doublon" else ""
+        val manquantes = if (zip.missing > 0) " · ${zip.missing} capture(s) sans fichier" else ""
+        AppToast.post("ZIP : ${zip.entries} fichier(s) — ${PublishShare.formatSize(zip.bytes)}$renommes$manquantes")
+        val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", archive)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/zip"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
+            clipData = android.content.ClipData.newUri(context.contentResolver, "archive", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Partager l'archive"))
+        return
+    }
     if (format == ShareFormat.FICHIERS) {
         if (groupId == null) {
             AppToast.post("Format réservé à un seul groupe")

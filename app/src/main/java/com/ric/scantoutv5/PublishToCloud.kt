@@ -159,7 +159,8 @@ object PublishToCloud {
             val txt = texts[page]?.trim()
             if (txt.isNullOrEmpty()) continue
             val stem = page.substringBeforeLast('.', page)
-            val out = File(dir, PublishShare.flatName("$stem.txt"))
+            // Le .txt suit la date de sa capture : dans l'archive, image et texte restent voisins.
+            val out = File(dir, PublishShare.datedName("$stem.txt", dates[page]))
             if (runCatching { out.writeText(txt, Charsets.UTF_8) }.isSuccess) {
                 staged += PublishShare.plan(listOf(out), groupId, groupName, folder)
             }
@@ -190,6 +191,40 @@ object PublishToCloud {
 
         Plan(folder, groupName, staged, missing)
     }.getOrElse { Plan(null, null, emptyList()) }
+
+    /** Archive prête à envoyer : fichier, poids, nombre d'entrées, renommages, captures manquantes. */
+    data class ZipPlan(
+        val archive: File?,
+        val bytes: Long,
+        val entries: Int,
+        val renamed: Int,
+        val missing: Int,
+        val groupName: String?,
+    )
+
+    /**
+     * Prépare le format « ZIP » : le lot complet du groupe (« Fichiers du groupe », jeu d'images
+     * respecté) réuni dans **une seule archive**, chaque pièce sous les dossiers de son groupe.
+     *
+     * C'est la voie du partage vers un stockage cloud : une archive conserve l'arborescence là où
+     * un envoi de N fichiers l'aplatit.
+     */
+    fun prepareZip(
+        context: Context,
+        groupId: String,
+        files: List<File>,
+        baseName: String,
+        set: ImageSet = ImageSet.SHARE_DEFAULT,
+    ): ZipPlan {
+        val lot = prepareFiles(context, groupId, files, baseName, set)
+        if (lot.items.isEmpty()) return ZipPlan(null, 0, 0, 0, lot.missing, lot.groupName)
+        val table = PublishShare.zipEntries(lot.items)
+        val name = PublishShare.flatName((baseName.ifBlank { lot.groupName ?: "groupe" }) + ".zip")
+        val out = File(File(context.filesDir, PublishShare.DIR), name)
+        val bytes = PublishShare.writeZip(table.entries, out)
+            ?: return ZipPlan(null, 0, 0, table.renamed, lot.missing, lot.groupName)
+        return ZipPlan(out, bytes, table.entries.size, table.renamed, lot.missing, lot.groupName)
+    }
 
     /**
      * Fichiers « autres » d'un groupe : tout ce qui est rangé sous `filesDir/group_docs/<id>/`.

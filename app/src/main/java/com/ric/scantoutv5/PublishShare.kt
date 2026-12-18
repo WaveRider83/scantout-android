@@ -310,6 +310,58 @@ object PublishShare {
         }.getOrNull()
 
     /**
+     * Table des entrées d'une archive : chaque pièce sous les dossiers de son groupe. Le partage
+     * système ne sait pas transporter de dossier — l'archive est la seule voie qui le fasse.
+     *
+     * Deux pièces qui tomberaient sur le même chemin sont départagées par `-2`, `-3`… et le
+     * nombre de renommages est REMONTÉ : un lot ne change jamais de nom en silence.
+     */
+    data class ZipEntries(val entries: List<Pair<String, File>>, val renamed: Int = 0)
+
+    /** Chemin d'une pièce dans l'archive : dossiers du groupe puis nom du fichier. */
+    fun zipPath(item: PublishItem): String {
+        val dirs = item.groupFolder.orEmpty().filter { it.isNotBlank() }
+        return (dirs + item.name).joinToString("/")
+    }
+
+    fun zipEntries(items: List<PublishItem>): ZipEntries {
+        val used = HashSet<String>()
+        val out = mutableListOf<Pair<String, File>>()
+        var renamed = 0
+        for (item in items) {
+            var path = zipPath(item)
+            if (!used.add(path)) {
+                renamed++
+                val dot = path.lastIndexOf('.')
+                val stem = if (dot > 0) path.substring(0, dot) else path
+                val ext = if (dot > 0) path.substring(dot) else ""
+                var n = 2
+                while (!used.add("$stem-$n$ext")) n++
+                path = "$stem-$n$ext"
+            }
+            out += path to item.file
+        }
+        return ZipEntries(out, renamed)
+    }
+
+    /**
+     * Écrit l'archive et renvoie sa taille en octets, `null` si l'écriture échoue. Les entrées
+     * gardent l'ordre reçu (trié en amont) : la même sélection donne toujours la même archive.
+     */
+    fun writeZip(entries: List<Pair<String, File>>, out: File): Long? = runCatching {
+        out.parentFile?.mkdirs()
+        java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(out.outputStream())).use { zip ->
+            for ((path, file) in entries) {
+                if (!file.isFile) continue
+                zip.putNextEntry(java.util.zip.ZipEntry(path))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+        out.length()
+    }.getOrNull()
+
+    /**
      * Copie dans [staging] les images de [pages] selon [set] : fichiers de `scans/` (originaux),
      * fichiers de `scans_opt/` déposés sous leur nom `_c`, ou les deux.
      *

@@ -355,6 +355,63 @@ class PublishShareTest {
         assertEquals("2026-11-27", PublishShare.isoDate(1_795_780_800_000L))
     }
 
+    // ---- archive ZIP ----
+
+    @Test
+    fun une_archive_range_chaque_piece_sous_son_groupe() {
+        val d = tempDir()
+        val a = file(d, "a.jpg")
+        val b = file(d, "b.txt")
+        val items = listOf(
+            PublishItem(a, "a.jpg", "image/jpeg", "g1", "Groupe A", listOf("Groupe A")),
+            PublishItem(b, "b.txt", "text/plain", "g1", "Groupe A", listOf("Groupe A", "Sous")),
+        )
+        assertEquals(
+            listOf("Groupe A/a.jpg", "Groupe A/Sous/b.txt"),
+            PublishShare.zipEntries(items).entries.map { it.first },
+        )
+    }
+
+    @Test
+    fun une_piece_sans_dossier_reste_a_la_racine_de_l_archive() {
+        val d = tempDir()
+        val a = file(d, "a.jpg")
+        val items = listOf(PublishItem(a, "a.jpg", "image/jpeg", null, null, null))
+        assertEquals(listOf("a.jpg"), PublishShare.zipEntries(items).entries.map { it.first })
+    }
+
+    @Test
+    fun deux_pieces_de_meme_chemin_sont_departagees_et_le_disent() {
+        val d = tempDir()
+        val items = listOf(
+            PublishItem(file(d, "x.jpg", 1), "x.jpg", "image/jpeg", "g", "G", listOf("G")),
+            PublishItem(file(d, "y.jpg", 2), "x.jpg", "image/jpeg", "g", "G", listOf("G")),
+        )
+        val table = PublishShare.zipEntries(items)
+        assertEquals(listOf("G/x.jpg", "G/x-2.jpg"), table.entries.map { it.first })
+        assertEquals(1, table.renamed)
+    }
+
+    @Test
+    fun l_archive_ecrite_se_relit_avec_son_arborescence_et_son_contenu() {
+        val d = tempDir()
+        val src = java.io.File(d, "src").apply { mkdirs() }
+        val img = java.io.File(src, "a.jpg").apply { writeBytes(ByteArray(64) { 7 }) }
+        val txt = java.io.File(src, "a.txt").apply { writeText("bonjour", Charsets.UTF_8) }
+        val out = java.io.File(d, "lot.zip")
+        val size = PublishShare.writeZip(
+            listOf("Groupe/a.jpg" to img, "Groupe/a.txt" to txt),
+            out,
+        )
+        assertTrue(size != null && size > 0)
+        val names = java.util.zip.ZipFile(out).use { z -> z.entries().toList().map { it.name } }
+        assertEquals(listOf("Groupe/a.jpg", "Groupe/a.txt"), names)
+        val read = java.util.zip.ZipFile(out).use { z ->
+            z.getInputStream(z.getEntry("Groupe/a.txt")).readBytes().toString(Charsets.UTF_8)
+        }
+        assertEquals("bonjour", read)
+    }
+
     @Test
     fun les_extras_du_groupe_sont_tries_et_recursifs() {
         val base = kotlin.io.path.createTempDirectory("docs").toFile()
