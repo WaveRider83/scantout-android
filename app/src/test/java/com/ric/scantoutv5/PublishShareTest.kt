@@ -436,4 +436,28 @@ class PublishShareTest {
         assertTrue(ImageSet.LES_DEUX.hasOriginals)
         assertTrue(ImageSet.LES_DEUX.hasCompressed)
     }
+
+    @Test
+    fun une_archive_declare_les_dossiers_meme_vides() {
+        val tmp = kotlin.io.path.createTempDirectory("zipdirs").toFile()
+        try {
+            val f = java.io.File(tmp, "a.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val out = java.io.File(tmp, "lot.zip")
+            val entries = listOf("Racine/Groupe/a.jpg" to f)
+            val dirs = listOf("Racine", "Racine/Groupe", "Racine/Groupe/Vide")
+            val bytes = PublishShare.writeZip(entries, out, dirs)
+            assertTrue(bytes != null && bytes > 0)
+            java.util.zip.ZipFile(out).use { z ->
+                val names = z.entries().toList().map { it.name }
+                assertTrue("dossier racine déclaré", names.contains("Racine/"))
+                assertTrue("sous-dossier déclaré", names.contains("Racine/Groupe/"))
+                assertTrue("feuille vide conservée", names.contains("Racine/Groupe/Vide/"))
+                assertTrue("fichier présent", names.contains("Racine/Groupe/a.jpg"))
+                assertEquals("aucun doublon", names.size, names.toSet().size)
+                assertEquals("contenu intact", 3, z.getEntry("Racine/Groupe/a.jpg").size)
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
 }

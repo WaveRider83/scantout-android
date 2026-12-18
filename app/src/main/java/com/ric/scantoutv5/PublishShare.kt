@@ -347,10 +347,22 @@ object PublishShare {
     /**
      * Écrit l'archive et renvoie sa taille en octets, `null` si l'écriture échoue. Les entrées
      * gardent l'ordre reçu (trié en amont) : la même sélection donne toujours la même archive.
+     *
+     * [directories] sont écrites en tête, une par dossier, y compris **vides** : l'archive doit
+     * refléter l'arbre des groupes comme le fait la synchro locale (« un groupe = un dossier, même
+     * vide »). Un chemin sans `/` final est complété.
      */
-    fun writeZip(entries: List<Pair<String, File>>, out: File): Long? = runCatching {
+    fun writeZip(
+        entries: List<Pair<String, File>>,
+        out: File,
+        directories: List<String> = emptyList(),
+    ): Long? = runCatching {
         out.parentFile?.mkdirs()
         java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(out.outputStream())).use { zip ->
+            for (d in directories.map { if (it.endsWith("/")) it else "$it/" }.distinct().sorted()) {
+                zip.putNextEntry(java.util.zip.ZipEntry(d))
+                zip.closeEntry()
+            }
             for ((path, file) in entries) {
                 if (!file.isFile) continue
                 zip.putNextEntry(java.util.zip.ZipEntry(path))
@@ -490,7 +502,7 @@ object PublishShare {
 data class GroupRef(val id: String, val name: String, val parentId: String?)
 
 /**
- * Collision de noms de dossiers entre deux FRÈRES (même parent) : `Secteur Nîmes` et
+ * Collision de noms de dossiers entre deux FRÈRES (même parent) : `Secteur Alpha` et
  * `Secteur Nimes` se replient tous deux en `Secteur Nimes`. Refus explicite, jamais de fusion
  * silencieuse (décision Ric).
  */

@@ -106,4 +106,49 @@ class ExportPlanTreeTest {
         assertEquals(1, exportPlanWeight(vide))
         assertEquals(8, exportPlanWeight(plein))
     }
+
+    // ---- portée d'une synchro / d'une archive ----
+
+    @Test
+    fun le_sous_arbre_d_un_groupe_prend_ses_descendants_et_rien_d_autre() {
+        val plans = planExportTree(
+            listOf(
+                group("a", "A", createdAt = 1),
+                group("b", "B", parent = "a", createdAt = 2),
+                group("c", "C", parent = "b", createdAt = 3),
+                group("d", "D", parent = "a", createdAt = 4),
+                group("e", "E", createdAt = 5),
+            ),
+        )
+        assertEquals(listOf("a", "b", "c", "d"), subtreePlans(plans, "a").map { it.id })
+        assertEquals(listOf("b", "c"), subtreePlans(plans, "b").map { it.id })
+    }
+
+    @Test
+    fun une_feuille_ne_contient_qu_elle_meme() {
+        val plans = planExportTree(listOf(group("a", "A"), group("b", "B", parent = "a")))
+        assertEquals(listOf("b"), subtreePlans(plans, "b").map { it.id })
+    }
+
+    @Test
+    fun un_identifiant_perime_ne_rend_aucun_groupe() {
+        val plans = planExportTree(listOf(group("a", "A")))
+        assertTrue(subtreePlans(plans, "inconnu").isEmpty())
+    }
+
+    @Test
+    fun un_sous_arbre_borne_le_chemin_et_ne_confond_pas_deux_freres_de_meme_nom() {
+        // Deux « B » sous deux parents différents : le sous-arbre d'un seul ne doit pas emporter
+        // l'autre. Le fil d'Ariane (et non le nom) décide.
+        val plans = planExportTree(
+            listOf(
+                group("a1", "A", createdAt = 1),
+                group("a2", "Z", createdAt = 2),
+                group("b1", "B", parent = "a1", createdAt = 3),
+                group("b2", "B", parent = "a2", createdAt = 4),
+            ),
+        )
+        assertEquals(listOf("b1"), subtreePlans(plans, "b1").map { it.id })
+        assertEquals(listOf("Z", "B"), subtreePlans(plans, "a2").map { it.name })
+    }
 }

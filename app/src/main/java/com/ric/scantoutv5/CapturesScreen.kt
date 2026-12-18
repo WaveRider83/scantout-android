@@ -570,15 +570,14 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
             return
         }
         AppToast.post("Préparation de l'archive…")
-        val zip = withContext(Dispatchers.IO) { PublishToCloud.prepareZip(context, groupId, files, baseName, images) }
+        val zip = ExportOneDrive.buildGroupZip(context, groupId, baseName, images)
         val archive = zip.archive
         if (archive == null) {
             AppToast.post("Aucun fichier à archiver pour ce groupe")
             return
         }
         val renommes = if (zip.renamed > 0) " · ${zip.renamed} renommage(s) pour doublon" else ""
-        val manquantes = if (zip.missing > 0) " · ${zip.missing} capture(s) sans fichier" else ""
-        AppToast.post("ZIP : ${zip.entries} fichier(s) — ${PublishShare.formatSize(zip.bytes)}$renommes$manquantes")
+        AppToast.post("ZIP : ${zip.entries} fichier(s), ${zip.groups} dossier(s) — ${PublishShare.formatSize(zip.bytes)}$renommes")
         val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", archive)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/zip"

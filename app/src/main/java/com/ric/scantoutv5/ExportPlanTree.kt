@@ -52,3 +52,18 @@ internal fun planExportTree(groups: List<CaptureGroup>): List<ExportGroupPlan> {
     walk(null, emptyList())
     return out
 }
+
+/**
+ * Sous-arbre d'un groupe : lui-même puis tous ses descendants, dans l'ordre du plan (parents
+ * avant enfants, frères par date de création).
+ *
+ * C'est la portée exacte que « la synchro locale » écrit quand on la lance sur un groupe — et donc
+ * celle que l'archive ZIP doit reproduire : un dossier par groupe, au chemin complet.
+ * Liste vide si le groupe n'est pas dans [plans] (identifiant périmé).
+ */
+internal fun subtreePlans(plans: List<ExportGroupPlan>, groupId: String): List<ExportGroupPlan> {
+    val root = plans.firstOrNull { it.id == groupId } ?: return emptyList()
+    return plans.filter { p ->
+        p.crumbs.size >= root.crumbs.size && p.crumbs.subList(0, root.crumbs.size) == root.crumbs
+    }
+}

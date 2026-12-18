@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.atomic.AtomicInteger
@@ -126,6 +127,119 @@ object ExportOneDrive {
     /** Une capture « validée » = son OCR a produit du texte : seule à entrer dans la fiche PDF. */
     private fun validatedPages(pages: List<String>, texts: Map<String, String>): List<String> =
         pages.filter { !texts[it].isNullOrBlank() }
+
+    /** Archive prête à envoyer : fichier, poids, entrées, dossiers, renommages de doublons. */
+    data class ZipLot(
+        val archive: File?,
+        val bytes: Long,
+        val entries: Int,
+        val groups: Int,
+        val renamed: Int,
+    )
+
+    /**
+     * « Partager en ZIP » : le lot d'un groupe mis en archive — **exactement l'arborescence de la
+     * synchro locale**, parce que c'est le même plan (`subtreePlans`) et les mêmes règles :
+     *
+     *  - un dossier par groupe, au chemin complet (`<Groupe>/<Sous-groupe>/…`) ;
+     *  - pour chaque groupe : les images selon [set] (`flatName`, `_c` à côté de son original),
+     *    le `.txt` OCR de chaque capture, le HTML de synthèse et la fiche PDF du groupe ;
+     *  - noms **non datés** : la date de prise est portée par le fichier, pas par son nom
+     *    (contrairement à l'export OneDrive, où elle est le seul repère qui survit).
+     *
+     * Rien n'est lu depuis `filesDir/publish` : les pièces générées vont dans un dossier de travail
+     * du cache, purgé à chaque appel. Sert au partage `ACTION_SEND` en `application/zip`.
+     */
+    suspend fun buildGroupZip(
+        context: Context,
+        groupId: String,
+        baseName: String,
+        set: ImageSet = Settings.exportImageSet(context),
+    ): ZipLot = withContext(Dispatchers.IO) {
+        val plans = subtreePlans(planGroups(context), groupId)
+        if (plans.isEmpty()) return@withContext ZipLot(null, 0, 0, 0, 0)
+        val texts = OcrSelectionStore.allTexts(context)
+        val originals = CapturesStore.scansDir(context)
+        val optDir = CapturesStore.optDir(context)
+        val work = File(context.cacheDir, "zip_stage").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val items = ArrayList<PublishItem>(plans.sumOf { it.pages.size } * 2 + plans.size * 2)
+        for (plan in plans) {
+            val crumbs = plan.crumbs.filter { it.isNotBlank() }
+            val validated = validatedPages(plan.pages, texts)
+            if (plan.isEmpty) continue
+            for (page in plan.pages) {
+                val original = File(originals, page)
+                if (set.hasOriginals && original.isFile && original.canRead()) {
+                    items += PublishItem(original, PublishShare.flatName(page), "image/jpeg", plan.id, plan.name, crumbs)
+                }
+                if (set.hasCompressed) {
+                    val opt = File(optDir, page)
+                    if (opt.isFile && opt.canRead()) {
+                        items += PublishItem(
+                            opt, PublishShare.flatName(PublishShare.compressedName(page)),
+                            "image/jpeg", plan.id, plan.name, crumbs,
+                        )
+                    }
+                }
+                val txt = texts[page]?.trim()
+                if (!txt.isNullOrEmpty()) {
+                    val stem = page.substringBeforeLast('.', page)
+                    val f = File(work, "${plan.id}_$stem.txt")
+                    if (runCatching { f.writeText(txt, Charsets.UTF_8) }.isSuccess) {
+                        items += PublishItem(f, "$stem.txt", "text/plain", plan.id, plan.name, crumbs)
+                    }
+                }
+            }
+            // Synthèse HTML du groupe (toujours réécrite : elle porte « Généré le … »).
+            buildShareHtml(context, plan.pages.map { File(originals, it) }, plan.name)?.let { html ->
+                if (html.isFile) {
+                    items += PublishItem(html, html.name ?: "${plan.name}.html", "text/html", plan.id, plan.name, crumbs)
+                }
+            }
+            // Fiche PDF du groupe : captures validées uniquement (sans OCR, pas de fiche).
+            if (validated.isNotEmpty()) {
+                val bytes = buildFichePdf(
+                    context,
+                    listOf(
+                        GroupExport(
+                            plan.crumbs.joinToString("/"),
+                            validated.map { File(originals, it) },
+                            plan.notes,
+                            plan.id,
+                        ),
+                    ),
+                )
+                if (bytes != null) {
+                    val f = File(work, "${plan.id}.pdf")
+                    if (runCatching { f.writeBytes(bytes) }.isSuccess) {
+                        val name = PublishShare.fileName(plan.crumbs)
+                        items += PublishItem(f, name, "application/pdf", plan.id, plan.name, crumbs)
+                    }
+                }
+            }
+        }
+        if (items.isEmpty()) {
+            work.deleteRecursively()
+            return@withContext ZipLot(null, 0, 0, plans.size, 0)
+        }
+        val table = PublishShare.zipEntries(items)
+        val name = PublishShare.flatName((baseName.ifBlank { plans.first().name }) + ".zip")
+        val out = File(File(context.filesDir, PublishShare.DIR), name)
+        // Un dossier par groupe, feuilles vides comprises — comme la synchro locale. Les préfixes
+        // (ancêtres hors sous-arbre) sont créés aussi, sinon une entrée pointerait vers un dossier
+        // que l'archive ne déclare pas.
+        val dirs = plans.flatMap { p ->
+            val segs = p.crumbs.filter { it.isNotBlank() }
+            segs.indices.map { i -> segs.take(i + 1).joinToString("/") }
+        }.distinct()
+        val bytes = PublishShare.writeZip(table.entries, out, dirs)
+            ?: return@withContext ZipLot(null, 0, 0, plans.size, table.renamed)
+        work.deleteRecursively()
+        ZipLot(out, bytes, table.entries.size, plans.size, table.renamed)
+    }
 
     /**
      * « Synchroniser ce groupe » : un appui, un dossier de groupe.
