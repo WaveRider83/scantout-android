@@ -662,7 +662,10 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         val optDir = CapturesStore.optDir(context)
         val out = mutableListOf<android.net.Uri>()
         files.forEachIndexed { i, f ->
-            val name = if (files.size == 1) "$safe" else "${safe}_${i + 1}"
+            // Nom daté : le tri reste chronologique même si le stockage cible réécrit les dates.
+            val iso = PublishShare.isoDate(CapturesStore.exifTime(f))
+            val stem = if (files.size == 1) "$safe" else "${safe}_${i + 1}"
+            val name = if (iso != null) "${iso}_$stem" else stem
             // Original : rendu avec recadrage + rotation sur une COPIE (le fichier source reste intact).
             if (images.hasOriginals) {
                 val dest = java.io.File(cacheDir, "$name.jpg")
@@ -674,7 +677,11 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
             if (images.hasCompressed) {
                 val opt = java.io.File(optDir, f.name)
                 if (opt.isFile && opt.canRead()) {
-                    out += FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", opt)
+                    // Le nom du fichier envoyé porte la date : copie datée plutôt que l'URI brut.
+                    val send = if (iso == null) opt else runCatching {
+                        opt.copyTo(java.io.File(cacheDir, "${name}_c.jpg"), overwrite = true)
+                    }.getOrDefault(opt)
+                    out += FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", send)
                 } else {
                     val dest = java.io.File(cacheDir, "${name}_c.jpg")
                     val rendu = renderCaptureJpeg(context, f, dest, crops[f.name], rotations[f.name] ?: 0, maxDim = qualityMaxDim)

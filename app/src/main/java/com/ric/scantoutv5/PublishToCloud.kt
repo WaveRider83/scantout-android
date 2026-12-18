@@ -132,17 +132,26 @@ object PublishToCloud {
         val groupName = breadcrumb.lastOrNull()
 
         val pages = files.map { it.name }
+        // Date de prise de chaque capture : sert de préfixe au nom déposé, pour garder le tri
+        // chronologique même quand le stockage cible réécrit les dates de fichier (OneDrive).
+        val dates = pages.associateWith { PublishShare.isoDate(CapturesStore.exifTime(File(CapturesStore.scansDir(context), it))) }
+            .mapNotNull { (k, v) -> v?.let { k to it } }
+            .toMap()
         val copies = PublishShare.stageSet(
             pages,
             CapturesStore.scansDir(context),
             CapturesStore.optDir(context),
             dir,
             set,
+            dates,
         )
         staged += PublishShare.plan(copies, groupId, groupName, folder)
         // Une capture demandée qui n'a donné aucun fichier n'est pas passée sous silence.
         val missing = pages.count { page ->
-            copies.none { it.name == PublishShare.flatName(page) || it.name == PublishShare.flatName(PublishShare.compressedName(page)) }
+            copies.none {
+                it.name == PublishShare.datedName(page, dates[page]) ||
+                    it.name == PublishShare.datedName(PublishShare.compressedName(page), dates[page])
+            }
         }
 
         val texts = OcrSelectionStore.allTexts(context)

@@ -327,6 +327,35 @@ class PublishShareTest {
     }
 
     @Test
+    fun le_nom_depose_porte_la_date_de_prise() {
+        val (orig, opt, staging) = tempDirs()
+        java.io.File(orig, "a.jpg").writeBytes(ByteArray(100))
+        java.io.File(opt, "a.jpg").writeBytes(ByteArray(10))
+        val out = PublishShare.stageSet(
+            listOf("a.jpg"), orig, opt, staging, ImageSet.LES_DEUX,
+            dates = mapOf("a.jpg" to "2026-11-27"),
+        )
+        assertEquals(listOf("2026-11-27_a.jpg", "2026-11-27_a_c.jpg"), out.map { it.name })
+    }
+
+    @Test
+    fun une_capture_sans_date_garde_son_nom() {
+        val (orig, opt, staging) = tempDirs()
+        java.io.File(orig, "a.jpg").writeBytes(ByteArray(100))
+        val out = PublishShare.stageSet(listOf("a.jpg"), orig, opt, staging, ImageSet.ORIGINALES)
+        assertEquals(listOf("a.jpg"), out.map { it.name })
+    }
+
+    @Test
+    fun la_date_iso_est_locale_et_refuse_les_instants_absurdes() {
+        assertEquals(null, PublishShare.isoDate(null))
+        assertEquals(null, PublishShare.isoDate(0L))
+        assertEquals(null, PublishShare.isoDate(-1L))
+        // Midi UTC : la date locale reste le même jour dans tous les fuseaux de test (UTC±12).
+        assertEquals("2026-11-27", PublishShare.isoDate(1_795_780_800_000L))
+    }
+
+    @Test
     fun les_extras_du_groupe_sont_tries_et_recursifs() {
         val base = kotlin.io.path.createTempDirectory("docs").toFile()
         java.io.File(base, "zz.docx").writeText("z")

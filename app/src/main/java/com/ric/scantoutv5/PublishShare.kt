@@ -293,27 +293,55 @@ object PublishShare {
     }
 
     /**
+     * Nom daté `AAAA-MM-JJ_nom.jpg` : là où la date de fichier est écrasée (upload OneDrive), le
+     * nom garde le tri chronologique. Sans date connue, le nom reste inchangé — on n'invente rien.
+     */
+    fun datedName(page: String, isoDate: String?): String =
+        if (isoDate.isNullOrBlank()) flatName(page) else flatName("${isoDate}_$page")
+
+    /** Date locale (AAAA-MM-JJ) d'un instant epoch ms ; `null` si l'instant n'est pas exploitable. */
+    fun isoDate(epochMs: Long?): String? =
+        if (epochMs == null || epochMs <= 0L) null
+        else runCatching {
+            java.time.Instant.ofEpochMilli(epochMs)
+                .atZone(java.time.ZoneId.systemDefault())
+                .toLocalDate()
+                .toString()
+        }.getOrNull()
+
+    /**
      * Copie dans [staging] les images de [pages] selon [set] : fichiers de `scans/` (originaux),
      * fichiers de `scans_opt/` déposés sous leur nom `_c`, ou les deux.
      *
      * Un original absent est ignoré ; un dérivé manquant ne remplace JAMAIS l'original (il n'y a
      * pas de repli silencieux : le lot ne contient que ce qui existe réellement).
+     *
+     * [dates] associe une capture à sa date de prise (AAAA-MM-JJ) : le fichier déposé est alors
+     * préfixé de cette date, pour que le tri reste juste chez un stockage qui réécrit les dates.
      */
-    fun stageSet(pages: List<String>, originals: File, compressed: File, staging: File, set: ImageSet): List<File> {
+    fun stageSet(
+        pages: List<String>,
+        originals: File,
+        compressed: File,
+        staging: File,
+        set: ImageSet,
+        dates: Map<String, String> = emptyMap(),
+    ): List<File> {
         staging.mkdirs()
         val out = mutableListOf<File>()
         for (page in pages) {
+            val iso = dates[page]
             if (set.hasOriginals) {
                 val src = File(originals, page)
                 if (src.isFile && src.canRead()) {
-                    val dst = File(staging, flatName(page))
+                    val dst = File(staging, datedName(page, iso))
                     if (runCatching { src.copyTo(dst, overwrite = true) }.isSuccess) out += dst
                 }
             }
             if (set.hasCompressed) {
                 val src = File(compressed, page)
                 if (src.isFile && src.canRead()) {
-                    val dst = File(staging, flatName(compressedName(page)))
+                    val dst = File(staging, datedName(compressedName(page), iso))
                     if (runCatching { src.copyTo(dst, overwrite = true) }.isSuccess) out += dst
                 }
             }
