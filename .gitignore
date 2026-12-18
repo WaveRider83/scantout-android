@@ -29,6 +29,10 @@ docs/tests/captures/
 # Rapports de test : nomment les groupes réels (clients, lieux, personnes) — jamais sur GitHub
 docs/tests/
 
+# Le dépôt public ne contient que du code : ni rapports, ni propositions, ni notes.
+# Ils vivent sur le poste, hors dépôt (sauvegarde : ~/backups/scantout/).
+docs/
+
 # Pièces produites par l'app (plans, lots, exports) — ne sortent jamais du téléphone
 *.zip
 *.pdf
