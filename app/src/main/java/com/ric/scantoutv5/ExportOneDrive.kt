@@ -8,8 +8,13 @@ import android.os.Build
 import android.os.Environment
 import androidx.documentfile.provider.DocumentFile
 import com.ric.scantoutv5.receipt.NotesCapture
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.io.File
 import java.io.FileInputStream
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Export local — la synchro interne de Scantout vers le dossier choisi par Ric (SAF,
@@ -25,6 +30,19 @@ import java.io.FileInputStream
  * du dossier est laissé intact — aucune propagation de suppression, jamais.
  */
 object ExportOneDrive {
+
+    /**
+     * Dispatcher UNIQUE des copies de l'export, borné à [COPY_PARALLELISM] écritures simultanées.
+     *
+     * Pourquoi borné plutôt que `Dispatchers.IO` brut : chaque copie décode/relit un fichier et
+     * écrit chez un `DocumentsProvider` (chiffrement, MediaProvider…) ; lancer 800 copies d'un
+     * coup ne gagne rien et fait exploser la mémoire (plusieurs JPEG décodés simultanément).
+     * Quatre volets suffisent à saturer le stockage d'un téléphone et restent sous la mémoire
+     * d'un appareil modeste. Le scope reste celui de [ExportManager] : aucun scope local n'est
+     * créé ici, donc rien ne fuit et quitter un écran n'arrête pas l'export.
+     */
+    internal const val COPY_PARALLELISM: Int = 4
+    private val copyDispatcher = Dispatchers.IO.limitedParallelism(COPY_PARALLELISM)
 
     sealed class Result {
         /** Aucun dossier configuré (ou permission perdue) : il faut (re)lancer le picker. */
@@ -119,12 +137,14 @@ object ExportOneDrive {
      * Groupe sans capture : son dossier est créé (et celui de ses ancêtres) et l'appelant reçoit
      * un `Ok` honnête à 0 fichier — ce n'est pas une erreur, le groupe existe bel et bien.
      */
-    fun exportGroupTree(
+    suspend fun exportGroupTree(
         context: Context,
         groupId: String,
         cancel: ExportCancelToken = ExportCancelToken(),
         onProgress: ((Int, Int, String) -> Unit)? = null,
     ): Result {
+        val stats = ExportStats()
+        val started = System.nanoTime()
         val root = targetRoot(context) ?: return Result.NeedFolder
         val plan = planGroups(context).firstOrNull { it.id == groupId }
             ?: return Result.Error("Groupe introuvable")
@@ -137,13 +157,19 @@ object ExportOneDrive {
                 "« ${collision.segment} » est aussi le nom de « ${collision.otherName} » au même niveau — renommez l'un des deux"
             )
         }
-        var done = 0
         val total = exportPlanWeight(plan)
-        val r = writeGroup(context, root, plan, cancel) {
-            done++
-            onProgress?.invoke(done, total, plan.name)
+        val progress = ExportProgress(onProgress, total, plan.name)
+        val texts = OcrSelectionStore.allTexts(context)
+        val r = writeGroup(context, root, plan, cancel, stats, ExportDirIndex(stats), texts, datingMode(context)) {
+            progress.tick()
         }
         if (r is Result.Ok) onProgress?.invoke(total, total, "Terminé")
+        val files = when (r) {
+            is Result.Ok -> r.filesCopied + r.unchanged
+            is Result.Cancelled -> r.filesCopied + r.unchanged
+            else -> 0
+        }
+        ExportPerf.log(stats.line("groupe=\"${plan.name}\"", null, files, stats.safBytes.get(), ExportPerf.elapsedMs(started)))
         return r
     }
 
@@ -153,11 +179,13 @@ object ExportOneDrive {
      * est déjà dedans, chaque groupe avec sa fiche PDF — et chaque groupe sans capture y a son
      * dossier vide (un groupe = un dossier, même vide).
      */
-    fun exportAllTree(
+    suspend fun exportAllTree(
         context: Context,
         cancel: ExportCancelToken = ExportCancelToken(),
         onProgress: ((Int, Int, String) -> Unit)? = null,
     ): Result {
+        val startedAll = System.nanoTime()
+        val stats = ExportStats()
         val root = targetRoot(context) ?: return Result.NeedFolder
         val plans = planGroups(context)
         if (plans.isEmpty()) return Result.Error("Aucun groupe à exporter")
@@ -171,44 +199,78 @@ object ExportOneDrive {
             )
         }
         val total = plans.sumOf { exportPlanWeight(it) }
-        var done = 0
+        val progress = ExportProgress(onProgress, total, null)
         var written = 0
         var unchanged = 0
         var failed = 0
         var pages = 0
         var groups = 0
-        var dating = ExportDating.Dating(datingMode(context))
-        for (plan in plans) {
-            if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups, dating)
-            val r = writeGroup(context, root, plan, cancel) {
-                done++
-                onProgress?.invoke(done, total, plan.name)
-            }
-            when (r) {
-                is Result.Ok -> {
-                    written += r.filesCopied
-                    unchanged += r.unchanged
-                    failed += r.failed
-                    pages += r.validated
-                    groups++
-                    dating = dating.plus(r.dating)
+        val mode = datingMode(context)
+        var dating = ExportDating.Dating(mode)
+        // Une SEULE lecture de l'OCR et du mode de datage pour tout l'export : avant, chaque groupe
+        // relisait `ocr_selection.json` en entier et re-testait le droit SAF.
+        val texts = OcrSelectionStore.allTexts(context)
+        val index = ExportDirIndex(stats)
+        val result = run {
+            for (plan in plans) {
+                if (cancel.isCancelled) return@run Result.Cancelled(written, unchanged, failed, groups, dating)
+                val snap = stats.snapshot()
+                val groupStart = System.nanoTime()
+                progress.label = plan.name
+                val r = writeGroup(context, root, plan, cancel, stats, index, texts, mode) {
+                    progress.tick()
                 }
-                is Result.Cancelled ->
-                    return Result.Cancelled(written + r.filesCopied, unchanged + r.unchanged, failed + r.failed, groups,
-                        dating.plus(r.dating))
-                is Result.NeedFolder -> return Result.NeedFolder
-                is Result.Error -> return r
+                val groupFiles = when (r) {
+                    is Result.Ok -> r.filesCopied + r.unchanged
+                    is Result.Cancelled -> r.filesCopied + r.unchanged
+                    else -> 0
+                }
+                ExportPerf.log(
+                    stats.line(
+                        "groupe=\"${plan.name}\"", snap, groupFiles,
+                        stats.safBytes.get() - snap.safBytes, ExportPerf.elapsedMs(groupStart),
+                    )
+                )
+                when (r) {
+                    is Result.Ok -> {
+                        written += r.filesCopied
+                        unchanged += r.unchanged
+                        failed += r.failed
+                        pages += r.validated
+                        groups++
+                        dating = dating.plus(r.dating)
+                    }
+                    is Result.Cancelled ->
+                        return@run Result.Cancelled(written + r.filesCopied, unchanged + r.unchanged, failed + r.failed, groups,
+                            dating.plus(r.dating))
+                    is Result.NeedFolder -> return@run Result.NeedFolder
+                    is Result.Error -> return@run r
+                }
             }
+            onProgress?.invoke(total, total, "Terminé")
+            Result.Ok(
+                filesCopied = written,
+                groups = groups,
+                validated = pages,
+                unchanged = unchanged,
+                failed = failed,
+                dating = dating,
+            )
         }
-        onProgress?.invoke(total, total, "Terminé")
-        return Result.Ok(
-            filesCopied = written,
-            groups = groups,
-            validated = pages,
-            unchanged = unchanged,
-            failed = failed,
-            dating = dating,
+        val filesTotal = when (result) {
+            is Result.Ok -> result.filesCopied + result.unchanged
+            is Result.Cancelled -> result.filesCopied + result.unchanged
+            else -> 0
+        }
+        val groupsTotal = when (result) {
+            is Result.Ok -> result.groups
+            is Result.Cancelled -> result.groups
+            else -> 0
+        }
+        ExportPerf.log(
+            stats.line("TOTAL groupes=$groupsTotal", null, filesTotal, stats.safBytes.get(), ExportPerf.elapsedMs(startedAll))
         )
+        return result
     }
 
     /**
@@ -217,97 +279,144 @@ object ExportOneDrive {
      *
      * Groupe sans capture : le dossier est créé puis on s'arrête — aucun PDF ni HTML vide inventé.
      */
-    private fun writeGroup(
+    private suspend fun writeGroup(
         context: Context,
         root: DocumentFile,
         plan: ExportGroupPlan,
         cancel: ExportCancelToken,
+        stats: ExportStats = ExportStats(),
+        index: ExportDirIndex = ExportDirIndex(stats),
+        texts: Map<String, String> = OcrSelectionStore.allTexts(context),
+        mode: ExportDating.Mode = datingMode(context),
         emit: () -> Unit,
-    ): Result {
-        val mode = datingMode(context)
+    ): Result = coroutineScope {
         val sink = ExportDatingSink(mode)
-        var tally = ExportDating.Tally()
-        val dir = ensureDir(root, plan.crumbs)
-            ?: return Result.Error("Création du dossier « ${plan.name} » impossible")
+        val tDir = System.nanoTime()
+        val dir = ensureDir(root, plan.crumbs, index, stats)
+            ?: return@coroutineScope Result.Error("Création du dossier « ${plan.name} » impossible")
+        stats.dirMs.addAndGet(ExportPerf.elapsedMs(tDir))
         if (plan.isEmpty) {
             emit()
-            return Result.Ok(filesCopied = 0, groups = 1, validated = 0, dating = ExportDating.Dating(mode))
+            return@coroutineScope Result.Ok(filesCopied = 0, groups = 1, validated = 0, dating = ExportDating.Dating(mode))
         }
-        val texts = OcrSelectionStore.allTexts(context)
         val originals = CapturesStore.scansDir(context)
         val optDir = CapturesStore.optDir(context)
-        val staging = File(context.cacheDir, "export_stage").apply { deleteRecursively(); mkdirs() }
         // Date de prise de vue de chaque capture, calculée UNE fois : EXIF d'abord, mtime source
         // ensuite (`CapturesStore.exifTime`, mis en cache), `null` si aucune — jamais inventée.
         // Elle sert aux DEUX fichiers déposés pour cette capture : l'original et sa version `_c`
         // (une version compressée n'a pas d'EXIF propre : sa date de prise est celle de la capture).
+        val tDates = System.nanoTime()
         val captureDates = plan.pages.associateWith { captureDateFor(File(originals, it)) }
-        val dateByCopy = HashMap<String, Long?>(plan.pages.size * 2)
-        for ((page, t) in captureDates) {
-            dateByCopy[PublishShare.flatName(page)] = t
-            dateByCopy[PublishShare.flatName(PublishShare.compressedName(page))] = t
+        stats.datesMs.addAndGet(ExportPerf.elapsedMs(tDates))
+        // Liste des copies : la SOURCE réelle et le nom déposé. Plus de staging (`export_stage`) :
+        // le flux va directement de `scans/`/`scans_opt/` vers l'OutputStream SAF, une seule
+        // écriture au lieu de deux (cacheDir puis SAF). L'ordre et les règles sont inchangés :
+        // original d'abord, `_c` ensuite, capture absente = rien d'écrit.
+        val copies = ArrayList<ExportCopy>(plan.pages.size * 2)
+        for (page in plan.pages) {
+            val original = File(originals, page)
+            if (!original.isFile || !original.canRead()) continue
+            val date = captureDates[page]
+            copies += ExportCopy(original, PublishShare.flatName(page), date)
+            val opt = File(optDir, page)
+            if (opt.isFile && opt.canRead()) {
+                copies += ExportCopy(opt, PublishShare.flatName(PublishShare.compressedName(page)), date)
+            }
         }
+        val fallback = plan.pages.count { p -> !File(optDir, p).isFile && File(originals, p).isFile }
+        val validated = validatedPages(plan.pages, texts)
+
+        // Copies parallèles bornées (COPY_PARALLELISM) : chaque volet consulte le jeton
+        // d'annulation AVANT d'écrire, donc un arrêt reste effectif entre deux fichiers.
+        val copyJobs = copies.map { copy ->
+            async(copyDispatcher) {
+                if (cancel.isCancelled) return@async null
+                val tWrite = System.nanoTime()
+                // Seules les IMAGES sont datées ; les documents générés gardent la date de l'export.
+                val r = if (PublishShare.isImage(copy.name)) {
+                    writeFile(context, dir, copy.name, copy.src, copy.dateMs, sink, index, stats)
+                } else {
+                    writeFile(context, dir, copy.name, copy.src, index = index, stats = stats)
+                }
+                stats.recordWrite(copy.name, ExportPerf.elapsedMs(tWrite), copy.src.length())
+                emit()
+                r
+            }
+        }
+        // Le texte OCR de chaque capture, même nom que l'image (une capture sans OCR n'écrit rien).
+        val txtJobs = plan.pages.mapNotNull { page ->
+            val txt = texts[page]?.trim()
+            if (txt.isNullOrEmpty()) return@mapNotNull null
+            val stem = page.substringBeforeLast('.', page)
+            async(copyDispatcher) {
+                if (cancel.isCancelled) return@async null
+                val tTxt = System.nanoTime()
+                val outcome = writeBytes(context, dir, "$stem.txt", "text/plain", txt.toByteArray(), index = index, stats = stats)
+                stats.txtMs.addAndGet(ExportPerf.elapsedMs(tTxt))
+                stats.txtFiles.incrementAndGet()
+                emit()
+                outcome
+            }
+        }
+        // La synthèse du groupe, celle que produit l'app — horodatée (« Généré le … »).
+        val htmlJob = async(copyDispatcher) {
+            if (cancel.isCancelled) return@async null
+            val tHtml = System.nanoTime()
+            val html = buildShareHtml(context, plan.pages.map { File(originals, it) }, plan.name)
+            var outcome: WriteOutcome? = null
+            if (html != null && html.isFile) {
+                // Horodaté à chaque génération : toujours réécrit (même taille, date différente).
+                outcome = writeBytes(context, dir, html.name, "text/html", html.readBytes(), alwaysRewrite = true, index = index, stats = stats)
+                emit()
+            }
+            stats.htmlMs.addAndGet(ExportPerf.elapsedMs(tHtml))
+            outcome
+        }
+        // La fiche PDF du groupe (captures validées uniquement : sans OCR, pas de fiche).
+        val pdfJob = if (validated.isEmpty()) null else async(copyDispatcher) {
+            if (cancel.isCancelled) return@async null
+            val tPdf = System.nanoTime()
+            val fiche = buildFichePdf(
+                context,
+                listOf(GroupExport(plan.crumbs.joinToString("/"), validated.map { File(originals, it) }, plan.notes, plan.id)),
+            )
+            var outcome: WriteOutcome? = null
+            if (fiche != null) {
+                val pdfName = PublishShare.fileName(plan.crumbs)
+                // Fiche regénérée (elle porte « Générée le … ») : toujours réécrite.
+                outcome = writeBytes(context, dir, pdfName, "application/pdf", fiche, alwaysRewrite = true, index = index, stats = stats)
+                emit()
+            }
+            stats.pdfMs.addAndGet(ExportPerf.elapsedMs(tPdf))
+            outcome
+        }
+
+        // Agrégation déterministe, hors des volets : aucun compteur partagé mutable.
         var written = 0
         var unchanged = 0
         var failed = 0
-        var fallback = 0
-
-        fun account(outcome: WriteOutcome, datingOutcome: ExportDating.Outcome? = null) {
+        var tally = ExportDating.Tally()
+        fun account(outcome: WriteOutcome?) {
             when (outcome) {
                 WriteOutcome.WRITTEN -> written++
                 WriteOutcome.UNCHANGED -> unchanged++
                 WriteOutcome.FAILED -> failed++
+                null -> Unit
             }
-            if (datingOutcome != null) tally = tally.with(datingOutcome)
-            emit()
         }
+        for (r in copyJobs.awaitAll()) {
+            if (r == null) continue
+            account(r.outcome)
+            r.dating?.let { tally = tally.with(it) }
+        }
+        for (o in txtJobs.awaitAll()) account(o)
+        account(htmlJob.await())
+        account(pdfJob?.await())
 
-        try {
-            val copies = PublishShare.stageCaptures(plan.pages, originals, optDir, staging)
-            fallback = plan.pages.count { p -> !File(optDir, p).isFile && File(originals, p).isFile }
-            for (copy in copies) {
-                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0, dating = ExportDating.Dating(mode, tally))
-                // Seules les IMAGES sont datées ; les documents générés gardent la date de l'export.
-                if (PublishShare.isImage(copy.name)) {
-                    val r = writeFile(context, dir, copy.name, copy, dateByCopy[copy.name], sink)
-                    account(r.outcome, r.dating)
-                } else {
-                    account(writeFile(context, dir, copy.name, copy).outcome)
-                }
-            }
-            // Le texte OCR de chaque capture, même nom que l'image (une capture sans OCR n'écrit rien).
-            for (page in plan.pages) {
-                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0, dating = ExportDating.Dating(mode, tally))
-                val txt = texts[page]?.trim()
-                if (txt.isNullOrEmpty()) continue
-                val stem = page.substringBeforeLast('.', page)
-                account(writeBytes(context, dir, "$stem.txt", "text/plain", txt.toByteArray()))
-            }
-            // La synthèse du groupe, celle que produit l'app — horodatée (« Généré le … »).
-            if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0, dating = ExportDating.Dating(mode, tally))
-            val html = buildShareHtml(context, plan.pages.map { File(originals, it) }, plan.name)
-            if (html != null && html.isFile) {
-                // Horodaté à chaque génération : toujours réécrit (même taille, date différente).
-                account(writeBytes(context, dir, html.name, "text/html", html.readBytes(), alwaysRewrite = true))
-            }
-            // La fiche PDF du groupe (captures validées uniquement : sans OCR, pas de fiche).
-            val validated = validatedPages(plan.pages, texts)
-            if (validated.isNotEmpty()) {
-                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0, dating = ExportDating.Dating(mode, tally))
-                val fiche = buildFichePdf(
-                    context,
-                    listOf(GroupExport(plan.crumbs.joinToString("/"), validated.map { File(originals, it) }, plan.notes, plan.id)),
-                )
-                if (fiche != null) {
-                    val pdfName = PublishShare.fileName(plan.crumbs)
-                    // Fiche regénérée (elle porte « Générée le … ») : toujours réécrite.
-                    account(writeBytes(context, dir, pdfName, "application/pdf", fiche, alwaysRewrite = true))
-                }
-            }
-        } finally {
-            runCatching { staging.deleteRecursively() }
+        if (cancel.isCancelled) {
+            return@coroutineScope Result.Cancelled(written, unchanged, failed, groups = 0, dating = ExportDating.Dating(mode, tally))
         }
-        return Result.Ok(
+        Result.Ok(
             filesCopied = written,
             groups = 1,
             validated = plan.pages.size,
@@ -316,6 +425,38 @@ object ExportOneDrive {
             failed = failed,
             dating = ExportDating.Dating(mode, tally),
         )
+    }
+
+    /** Une copie à déposer : la source réelle (jamais une copie staging) et son nom cible. */
+    private data class ExportCopy(val src: File, val name: String, val dateMs: Long?)
+
+    /**
+     * Progression PUBLIÉE de façon monotone, même quand les copies sont parallèles.
+     *
+     * Pourquoi : depuis que les écritures partent sur plusieurs volets, deux copies peuvent
+     * terminer dans le désordre ; sans garde, l'écran verrait « 41/1317 » puis « 39/1317 » et la
+     * barre reculerait. Le compteur avance atomiquement, seule la PUBLICATION est ordonnée.
+     * [label] est mutable : l'export « tous les groupes » change de groupe à chaque tour.
+     */
+    private class ExportProgress(
+        private val cb: ((Int, Int, String) -> Unit)?,
+        private val total: Int,
+        @Volatile var label: String?,
+    ) {
+        private val done = AtomicInteger(0)
+        private val lastPublished = AtomicInteger(0)
+
+        fun tick() {
+            val n = done.incrementAndGet()
+            val callback = cb ?: return
+            val name = label ?: return
+            synchronized(lastPublished) {
+                if (n > lastPublished.get()) {
+                    lastPublished.set(n)
+                    callback(n, total, name)
+                }
+            }
+        }
     }
 
     /**
@@ -360,13 +501,24 @@ object ExportOneDrive {
         return cleaned.ifBlank { "_" }
     }
 
-    /** Crée (si besoin) l'arborescence de segments sous root. */
-    private fun ensureDir(root: DocumentFile, segments: List<String>): DocumentFile? {
+    /** Crée (si besoin) l'arborescence de segments sous root, en s'appuyant sur l'index de dossiers. */
+    private fun ensureDir(
+        root: DocumentFile,
+        segments: List<String>,
+        index: ExportDirIndex,
+        stats: ExportStats? = null,
+    ): DocumentFile? {
         var current = root
         for (raw in segments) {
             val name = sanitizeSegment(raw)
-            val existing = current.listFiles().firstOrNull { it.isDirectory && it.name == name }
-            current = existing ?: current.createDirectory(name) ?: return null
+            val existing = index.childDir(current, name)
+            if (existing != null) {
+                current = existing
+                continue
+            }
+            val created = current.createDirectory(name) ?: return null
+            index.put(current, created)
+            current = created
         }
         return current
     }
@@ -378,12 +530,21 @@ object ExportOneDrive {
     private data class WriteResult(val outcome: WriteOutcome, val dating: ExportDating.Outcome? = null)
 
     /** Fichier existant de ce nom (non récursif), ou null. */
-    private fun existingFile(dir: DocumentFile, name: String): DocumentFile? =
-        runCatching { dir.listFiles().firstOrNull { !it.isDirectory && it.name == name } }.getOrNull()
+    private fun existingFile(dir: DocumentFile, name: String, stats: ExportStats? = null): DocumentFile? {
+        val tList = System.nanoTime()
+        val found = runCatching { dir.listFiles().firstOrNull { !it.isDirectory && it.name == name } }.getOrNull()
+        stats?.listCount(ExportPerf.elapsedMs(tList))
+        return found
+    }
 
     /**
      * Écrit/écrase un fichier dans dir. Un fichier déjà à jour (même nom, même taille) est
      * laissé tel quel : c'est la reprise simple — seules les différences sont réécrites.
+     *
+     * [index] : quand il est fourni, l'existence d'un fichier est lue dans l'index du dossier
+     * (une seule énumération SAF par dossier pour tout l'export) au lieu d'un `listFiles()` par
+     * fichier — c'était 74 % du temps d'export mesuré. Tout fichier créé est réinséré dans
+     * l'index, tout fichier supprimé en est retiré : aucune chance de servir une vue périmée.
      *
      * Datage (spec Ric 18/12) : quand [date] est fourni (images uniquement), la date de prise de
      * vue est posée APRÈS l'écriture — et aussi sur un fichier laissé inchangé, sinon un export
@@ -397,17 +558,21 @@ object ExportOneDrive {
         src: File,
         date: Long? = null,
         sink: ExportDatingSink? = null,
+        index: ExportDirIndex? = null,
+        stats: ExportStats? = null,
     ): WriteResult =
         runCatching {
             val safe = sanitizeSegment(name)
-            val existing = existingFile(dir, safe)
+            val existing = index?.childFile(dir, safe) ?: existingFile(dir, safe, stats)
             if (shouldSkipWrite(existing?.length(), src.length())) {
                 return@runCatching WriteResult(WriteOutcome.UNCHANGED, sink?.date(existing?.uri?.toString(), date))
             }
             // supprime l'existant (écrasement)
             existing?.delete()
+            index?.remove(dir, safe)
             val mime = mimeOf(safe)
             val target = dir.createFile(mime, safe) ?: return@runCatching WriteResult(WriteOutcome.FAILED)
+            index?.put(dir, target)
             context.contentResolver.openOutputStream(target.uri, "w")?.use { out ->
                 FileInputStream(src).use { it.copyTo(out) }
             } ?: return@runCatching WriteResult(WriteOutcome.FAILED)
@@ -422,12 +587,16 @@ object ExportOneDrive {
         mime: String,
         bytes: ByteArray,
         alwaysRewrite: Boolean = false,
+        index: ExportDirIndex? = null,
+        stats: ExportStats? = null,
     ): WriteOutcome =
         runCatching {
-            val existing = existingFile(dir, name)
+            val existing = index?.childFile(dir, name) ?: existingFile(dir, name, stats)
             if (shouldSkipWrite(existing?.length(), bytes.size.toLong(), alwaysRewrite)) return@runCatching WriteOutcome.UNCHANGED
             existing?.delete()
+            index?.remove(dir, name)
             val target = dir.createFile(mime, name) ?: return@runCatching WriteOutcome.FAILED
+            index?.put(dir, target)
             context.contentResolver.openOutputStream(target.uri, "w")?.use { it.write(bytes) }
                 ?: return@runCatching WriteOutcome.FAILED
             WriteOutcome.WRITTEN
@@ -571,5 +740,74 @@ object ExportOneDrive {
         val out = java.io.ByteArrayOutputStream()
         doc.writeTo(out); doc.close()
         return out.toByteArray()
+    }
+}
+
+/**
+ * Index des enfants d'un dossier SAF pour UN export — la correction du coût dominant mesuré.
+ *
+ * Pourquoi : sur le S22, un `DocumentFile.listFiles()` coûte ~170 ms (le provider est
+ * re-interrogé pour chaque enfant quand on demande `name`/`isDirectory`), et l'export en faisait
+ * un PAR FICHIER écrit (`existingFile`) plus un par niveau de dossier : 1446 appels = 250 s sur
+ * 337 s. L'index liste chaque dossier UNE fois (54 dossiers) et sert ensuite les noms depuis la
+ * carte mémoire — les 1446 appels deviennent 54.
+ *
+ * Exactitude : toute création ou suppression passe par [put]/[remove], donc jamais de vue
+ * périmée à l'intérieur d'un export. L'index vit le temps d'un export seulement : au run suivant
+ * l'état distant est relu, et c'est lui la source de vérité (reprise incrémentale).
+ * Aucune comparaison de contenu : la règle « même nom + même taille ⇒ on saute » ne change pas.
+ */
+internal class ExportDirIndex(private val stats: ExportStats? = null) {
+
+    private val dirs = HashMap<String, LinkedHashMap<String, DocumentFile>>()
+
+    private fun key(dir: DocumentFile): String? = runCatching { dir.uri.toString() }.getOrNull()
+
+    @Synchronized
+    private fun listing(dir: DocumentFile): LinkedHashMap<String, DocumentFile>? {
+        val k = key(dir) ?: return null
+        dirs[k]?.let { return it }
+        val started = System.nanoTime()
+        val map = LinkedHashMap<String, DocumentFile>()
+        runCatching { dir.listFiles() }.getOrDefault(emptyArray()).forEach { child ->
+            val name = runCatching { child.name }.getOrNull()
+            if (name != null) map[name] = child
+        }
+        stats?.listCount(ExportPerf.elapsedMs(started))
+        dirs[k] = map
+        return map
+    }
+
+    /** Fichier de ce nom (non récursif), ou `null` s'il n'existe pas. */
+    @Synchronized
+    fun childFile(dir: DocumentFile, name: String): DocumentFile? {
+        val child = listing(dir)?.get(name) ?: return null
+        return if (runCatching { child.isDirectory }.getOrDefault(false)) null else child
+    }
+
+    /** Sous-dossier de ce nom, ou `null`. */
+    @Synchronized
+    fun childDir(dir: DocumentFile, name: String): DocumentFile? {
+        val child = listing(dir)?.get(name) ?: return null
+        return if (runCatching { child.isDirectory }.getOrDefault(true)) child else null
+    }
+
+    /**
+     * Enregistre un enfant qu'on vient de créer. Ne touche JAMAIS à un dossier non encore listé
+     * (on ne fabrique pas une vue partielle qui ferait passer les fichiers existants pour absents).
+     */
+    @Synchronized
+    fun put(dir: DocumentFile, child: DocumentFile) {
+        val k = key(dir) ?: return
+        val map = dirs[k] ?: return
+        val name = runCatching { child.name }.getOrNull() ?: return
+        map[name] = child
+    }
+
+    /** Retire un enfant qu'on vient de supprimer (écrasement). */
+    @Synchronized
+    fun remove(dir: DocumentFile, name: String) {
+        val k = key(dir) ?: return
+        dirs[k]?.remove(name)
     }
 }
