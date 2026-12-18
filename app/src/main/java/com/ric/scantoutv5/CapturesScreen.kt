@@ -399,7 +399,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
     val captionH = 16f
     val usableH = gridBottom - gridTop
 
-    val sectionList = sections ?: listOf(ShareSection(null, null, files))
+    val sectionList = sections ?: buildShareSections(context, files)
     for (sec in sectionList) {
         if (sec.title != null) drawSectionHeader(sec)
         for (chunk in sec.files.chunked(layout.perPage)) {
@@ -531,7 +531,7 @@ internal fun buildShareHtml(
         }.getOrNull(),
     )
 
-    val htmlSections = (sections ?: listOf(ShareSection(null, null, files))).map { sec ->
+    val htmlSections = (sections ?: buildShareSections(context, files)).map { sec ->
         com.ric.scantoutv5.receipt.HtmlSection(
             titre = sec.title,
             notes = sec.notes,

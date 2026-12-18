@@ -98,7 +98,161 @@ object RecapHtml {
         return out
     }
 
-    private const val CSS = """
+    /**
+     * Styles et script partagés par les deux rendus : bouton de copie à côté de chaque OCR et
+     * visionneuse d'image (plein écran, glisser d'une capture à l'autre, pincer ou double-taper
+     * pour zoomer, enregistrer). Aucune ressource externe : le fichier reste autonome.
+     */
+    private const val CSS_UI = """
+    .ocrbloc { position: relative; }
+    .ocrbloc .copy { position: absolute; top: 6px; right: 6px; border: 1px solid #d1d5db; background: #fff;
+                     color: #374151; border-radius: 6px; padding: 3px 9px; font-size: 11px; line-height: 1.4;
+                     cursor: pointer; }
+    .ocrbloc .copy.ok { background: #dcfce7; border-color: #86efac; color: #166534; }
+    .ocrbloc pre.ocr { padding-right: 80px; }
+    img.zoomable { cursor: zoom-in; }
+    #ov { position: fixed; inset: 0; z-index: 999; display: none; flex-direction: column;
+          background: rgba(9, 11, 16, .97); color: #e5e7eb; }
+    #ov.on { display: flex; }
+    #ovbar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; font-size: 12px; }
+    #ovbar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #ovbar button { border: 0; border-radius: 8px; padding: 9px 13px; font-size: 12px; background: #1f2937;
+                    color: #e5e7eb; cursor: pointer; }
+    #ovzone { flex: 1; overflow: hidden; touch-action: none; display: flex; align-items: center;
+              justify-content: center; }
+    #ovimg { max-width: 100%; max-height: 100%; transform-origin: center center; user-select: none;
+             -webkit-user-drag: none; }
+    """
+
+    private const val JS_UI = """
+    (function () {
+      function texteDe(b) {
+        var bl = b.closest ? b.closest('.ocrbloc') : null;
+        var p = bl ? bl.querySelector('.ocr') : null;
+        return p ? (p.textContent || '') : '';
+      }
+      function fini(b, ok) {
+        b.textContent = ok ? 'Copié' : 'Réessayer';
+        b.className = 'copy' + (ok ? ' ok' : '');
+        setTimeout(function () { b.textContent = 'Copier'; b.className = 'copy'; }, 1400);
+      }
+      function copieAncienne(t, b) {
+        var ta = document.createElement('textarea');
+        ta.value = t; ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed'; ta.style.top = '-2000px';
+        document.body.appendChild(ta); ta.select();
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+        document.body.removeChild(ta); fini(b, ok);
+      }
+      window.sCopier = function (b) {
+        var t = texteDe(b);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(t).then(function () { fini(b, true); },
+                                               function () { copieAncienne(t, b); });
+        } else { copieAncienne(t, b); }
+      };
+
+      var imgs = [], cur = 0, sc = 1, ox = 0, oy = 0, d0 = 0, x0 = 0, y0 = 0;
+      function el(id) { return document.getElementById(id); }
+      function pose() {
+        el('ovimg').style.transform = 'translate(' + ox + 'px,' + oy + 'px) scale(' + sc + ')';
+      }
+      function montre() {
+        var i = imgs[cur];
+        if (!i) return;
+        var im = el('ovimg');
+        im.src = i.getAttribute('src');
+        im.alt = i.getAttribute('data-nom') || '';
+        el('ovn').textContent = (cur + 1) + ' / ' + imgs.length + '  ·  ' + (i.getAttribute('data-nom') || '');
+        sc = 1; ox = 0; oy = 0; pose();
+      }
+      function ouvrir(i) { cur = i; el('ov').className = 'on'; montre(); }
+      window.sFermer = function () { el('ov').className = ''; };
+      window.sBouge = function (d) {
+        if (!imgs.length) return;
+        cur = (cur + d + imgs.length) % imgs.length;
+        montre();
+      };
+      window.sZoom = function () { sc = sc > 1 ? 1 : 2.5; ox = 0; oy = 0; pose(); };
+      window.sDl = function () {
+        var i = imgs[cur];
+        if (!i) return;
+        var nom = i.getAttribute('data-nom') || 'image.jpg';
+        var a = document.createElement('a');
+        a.download = nom;
+        var src = i.getAttribute('src');
+        if (window.fetch) {
+          fetch(src).then(function (r) { return r.blob(); }).then(function (b) {
+            a.href = URL.createObjectURL(b);
+            document.body.appendChild(a); a.click();
+            setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 5000);
+          }).catch(function () { a.href = src; a.click(); });
+        } else { a.href = src; a.click(); }
+      };
+
+      document.addEventListener('click', function (e) {
+        var i = e.target;
+        if (i && i.tagName === 'IMG' && i.className.indexOf('zoomable') >= 0) {
+          e.preventDefault();
+          imgs = [].slice.call(document.querySelectorAll('img.zoomable'));
+          ouvrir(imgs.indexOf(i));
+        }
+      });
+      document.addEventListener('keydown', function (e) {
+        if (el('ov').className !== 'on') return;
+        if (e.key === 'Escape') window.sFermer();
+        if (e.key === 'ArrowRight') window.sBouge(1);
+        if (e.key === 'ArrowLeft') window.sBouge(-1);
+      });
+      document.addEventListener('DOMContentLoaded', function () {
+        var z = el('ovzone');
+        if (!z) return;
+        var pts = {};
+        function deux() { return Object.keys(pts).length >= 2; }
+        function ecart() {
+          var k = Object.keys(pts), a = pts[k[0]], b = pts[k[1]];
+          return Math.hypot(a.x - b.x, a.y - b.y);
+        }
+        z.addEventListener('pointerdown', function (e) {
+          pts[e.pointerId] = { x: e.clientX, y: e.clientY };
+          x0 = e.clientX; y0 = e.clientY;
+          if (deux()) d0 = ecart();
+          z.setPointerCapture && z.setPointerCapture(e.pointerId);
+        });
+        z.addEventListener('pointermove', function (e) {
+          if (!pts[e.pointerId]) return;
+          pts[e.pointerId] = { x: e.clientX, y: e.clientY };
+          if (deux() && d0 > 0) {
+            sc = Math.min(6, Math.max(1, sc * (ecart() / d0)));
+            d0 = ecart(); pose();
+          } else if (sc > 1) {
+            ox += e.movementX || 0; oy += e.movementY || 0; pose();
+          }
+        });
+        function fin(e) {
+          if (!deux() && sc === 1) {
+            var dx = e.clientX - x0;
+            if (Math.abs(dx) > 60) window.sBouge(dx < 0 ? 1 : -1);
+          }
+          delete pts[e.pointerId];
+        }
+        z.addEventListener('pointerup', fin);
+        z.addEventListener('pointercancel', fin);
+        z.addEventListener('wheel', function (e) {
+          e.preventDefault();
+          sc = Math.min(6, Math.max(1, sc * (e.deltaY < 0 ? 1.15 : 0.87))); pose();
+        }, { passive: false });
+        z.addEventListener('dblclick', function () { window.sZoom(); });
+      });
+    })();
+    """
+
+    private const val OVERLAY = """
+    <div id="ov"><div id="ovbar"><span id="ovn"></span><button type="button" onclick="sDl()">Enregistrer</button><button type="button" onclick="sFermer()">Fermer</button></div><div id="ovzone"><img id="ovimg" alt=""></div></div>
+    """
+
+    private val CSS = """
     :root { color-scheme: light dark; }
     * { box-sizing: border-box; }
     body { margin: 0; padding: 24px; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
@@ -126,15 +280,13 @@ object RecapHtml {
     .notes { margin: 8px 0 0; font-size: 13px; }
     .notes li { margin: 2px 0; }
     .alerte { color: #b91c1c; font-size: 13px; margin-top: 6px; }
-    .ocrtitre { font-size: 11px; font-weight: 700; color: #6b7280; text-transform: uppercase;
-                letter-spacing: .08em; margin-top: 8px; }
     pre.ocr { white-space: pre-wrap; word-break: break-word; margin: 4px 0 0; max-height: 280px; overflow: auto;
           background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; font-size: 12px; }
     @media print { body { background: #fff; padding: 0; } .carte, .totaux { break-inside: avoid; } }
-    """
+    """ + CSS_UI
 
 
-    private const val CSS_CAPTURE = """
+    private val CSS_CAPTURE = """
     :root { color-scheme: light dark; }
     * { box-sizing: border-box; }
     body { margin: 0; padding: 24px; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
@@ -156,11 +308,10 @@ object RecapHtml {
     .cap span { color: #6b7280; white-space: nowrap; }
     .notes { margin: 0; font-size: 12px; padding-left: 18px; }
     .notes li { margin: 2px 0; }
-    .ocrtitre { font-size: 10px; font-weight: 700; color: #6b7280; text-transform: uppercase; letter-spacing: .08em; }
     pre.ocr { white-space: pre-wrap; word-break: break-word; margin: 2px 0 0; max-height: 240px; overflow: auto;
               background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; font-size: 11px; }
     @media print { body { background: #fff; padding: 0; } .cell, .band { break-inside: avoid; } }
-    """
+    """ + CSS_UI
 
     /**
      * Format « capture » (défaut) : mise en page proche du PDF — un bandeau par groupe (chemin,
@@ -179,21 +330,24 @@ object RecapHtml {
             append("<div class=\"meta\">").append(echapper(genereLe)).append(" · ")
                 .append(captures.size).append(" capture(s)</div>\n")
             sections.forEach { sec ->
-                if (!sec.titre.isNullOrBlank()) {
-                    append("<div class=\"band\"><div class=\"path\">").append(echapper(sec.titre)).append("</div>\n")
+                val titre = sec.titre?.takeIf { it.isNotBlank() }
+                val gnotes = sec.notes?.takeIf { it.isNotBlank() }
+                // Les notes du groupe s'affichent même sans chemin : une section sans titre n'est
+                // pas une raison pour perdre ce que l'utilisateur a écrit.
+                if (titre != null || gnotes != null) {
+                    append("<div class=\"band\">")
+                    if (titre != null) append("<div class=\"path\">").append(echapper(titre)).append("</div>\n")
                     append("<div class=\"count\">").append(sec.captures.size).append(" capture(s)</div>\n")
-                    sec.notes?.takeIf { it.isNotBlank() }?.let {
-                        append("<div class=\"gnotes\">").append(echapper(it)).append("</div>\n")
-                    }
+                    if (gnotes != null) append("<div class=\"gnotes\">").append(echapper(gnotes)).append("</div>\n")
                     append("</div>\n")
                 }
                 append("<div class=\"grid\">\n")
                 sec.captures.forEach { c ->
                     append("<div class=\"cell\">\n")
                     c.imageDataUri?.takeIf { it.isNotBlank() }?.let { uri ->
-                        append("<a href=\"").append(echapper(uri)).append("\" download=\"").append(echapper(c.nom))
-                            .append("\" title=\"Télécharger l'image\"><img alt=\"").append(echapper(c.nom))
-                            .append("\" src=\"").append(echapper(uri)).append("\"></a>\n")
+                        append("<img class=\"zoomable\" alt=\"").append(echapper(c.nom))
+                            .append("\" data-nom=\"").append(echapper(c.nom))
+                            .append("\" src=\"").append(echapper(uri)).append("\">\n")
                     }
                     append("<div class=\"cap\"><b>").append(echapper(c.nom)).append("</b>")
                     c.dateLabel?.takeIf { it.isNotBlank() }?.let { append("<span>").append(echapper(it)).append("</span>") }
@@ -204,13 +358,13 @@ object RecapHtml {
                         notes.forEach { append("<li>").append(echapper(it)).append("</li>\n") }
                         append("</ul>\n")
                     }
-                    c.ocr?.takeIf { it.isNotBlank() }?.let {
-                        append("<div class=\"ocrtitre\">Texte OCR</div><pre class=\"ocr\">").append(echapper(it)).append("</pre>\n")
-                    }
+                    appendOcr(c.ocr)
                     append("</div>\n")
                 }
                 append("</div>\n")
             }
+            append(OVERLAY)
+            append("<script>").append(JS_UI).append("</script>\n")
             append("</div>\n</body>\n</html>\n")
         }
     }
@@ -256,11 +410,14 @@ object RecapHtml {
             }
             sections.forEach { sec ->
                 val blocs = if (fiches.isEmpty()) listOf(HtmlMois("", sec.captures)) else grouperParMois(sec.captures)
-                if (multiSection && !sec.titre.isNullOrBlank()) {
-                    append("<h2 class=\"mois\">").append(echapper(sec.titre)).append("</h2>\n")
-                    sec.notes?.takeIf { it.isNotBlank() }?.let {
-                        append("<p class=\"groupe-notes\">").append(echapper(it)).append("</p>\n")
-                    }
+                val titre = sec.titre?.takeIf { it.isNotBlank() }
+                val gnotes = sec.notes?.takeIf { it.isNotBlank() }
+                if (titre != null) {
+                    append("<h2 class=\"mois\">").append(echapper(titre)).append("</h2>\n")
+                }
+                // Les notes du groupe restent visibles même quand la section n'a pas de titre.
+                if (gnotes != null) {
+                    append("<p class=\"groupe-notes\">").append(echapper(gnotes)).append("</p>\n")
                 }
                 blocs.forEach { mois ->
                     if (fiches.isNotEmpty() && mois.libelle.isNotBlank()) {
@@ -269,6 +426,8 @@ object RecapHtml {
                     mois.captures.forEach { c -> append(carteHtml(c)) }
                 }
             }
+            append(OVERLAY)
+            append("<script>").append(JS_UI).append("</script>\n")
             append("</div>\n</body>\n</html>\n")
         }
     }
@@ -277,9 +436,9 @@ object RecapHtml {
     private fun carteHtml(c: HtmlCapture): String = buildString {
         append("<article class=\"carte\">\n")
         c.imageDataUri?.takeIf { it.isNotBlank() }?.let { uri ->
-            append("<a href=\"").append(echapper(uri)).append("\" download=\"").append(echapper(c.nom))
-                .append("\" title=\"Télécharger l'image\"><img alt=\"").append(echapper(c.nom))
-                .append("\" src=\"").append(echapper(uri)).append("\"></a>\n")
+            append("<img class=\"zoomable\" alt=\"").append(echapper(c.nom))
+                .append("\" data-nom=\"").append(echapper(c.nom))
+                .append("\" src=\"").append(echapper(uri)).append("\">\n")
         }
         append("<div class=\"infos\">\n<div class=\"nom\">").append(echapper(c.nom)).append("</div>\n")
         val f = c.fiche
@@ -305,9 +464,19 @@ object RecapHtml {
             append("<div class=\"alerte\">⚠ ").append(echapper(it)).append("</div>\n")
         }
         c.ocr?.takeIf { it.isNotBlank() }?.let {
-            append("<div class=\"ocrtitre\">Texte OCR</div><pre class=\"ocr\">").append(echapper(it)).append("</pre>\n")
+            appendOcr(it)
         }
         append("</div>\n</article>\n")
+    }
+
+    /**
+     * Bloc OCR : le texte brut et, en face, un bouton qui le met dans le presse-papiers tel quel —
+     * un appui suffit, pas de sélection au doigt ni de libellé à effacer ensuite.
+     */
+    private fun StringBuilder.appendOcr(ocr: String?) {
+        if (ocr.isNullOrBlank()) return
+        append("<div class=\"ocrbloc\"><button class=\"copy\" type=\"button\" onclick=\"sCopier(this)\">Copier</button>")
+        append("<pre class=\"ocr\">").append(echapper(ocr)).append("</pre></div>\n")
     }
 
     private fun StringBuilder.ligne(label: String, valeur: String) {

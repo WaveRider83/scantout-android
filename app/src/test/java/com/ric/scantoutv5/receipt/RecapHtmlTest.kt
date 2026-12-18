@@ -70,12 +70,17 @@ class RecapHtmlTest {
         assertTrue(html.contains("Projet : Client A"))
         assertTrue(html.contains("à refacturer"))
         assertTrue(html.contains("Décembre 2026"))
-        assertTrue(html.contains("Texte OCR"))
+        // Le texte OCR est là, sans libellé à effacer avant de coller, et copiable d'un appui.
+        assertTrue(html.contains("ESSO GROUPE"))
+        assertTrue(html.contains("sCopier"))
+        assertTrue(html.contains("class=\"ocr\""))
         assertTrue(html.contains("Généré le 11/12/2026 à 01:30"))
         // Aucune ressource externe : le document doit rester autonome.
         assertFalse(html.contains("http://"))
         assertFalse(html.contains("https://"))
-        assertFalse(html.contains("<script"))
+        assertFalse(html.contains("<script src"))
+        // La visionneuse est un script inclus, pas une ressource distante.
+        assertTrue(html.contains("<script>"))
     }
 
     @Test
@@ -94,6 +99,16 @@ class RecapHtmlTest {
         assertTrue(html.contains("<td>TTC</td><td>15,50 €</td>"))
         assertTrue(html.contains("<td>TVA 20 %</td><td>2,59 €</td>"))
         assertTrue(html.contains("notes de groupe"))
+    }
+
+    @Test
+    fun lesNotesDeGroupeSontAfficheesMemeSansTitreDeSection() {
+        val html = RecapHtml.renderCapture(
+            titre = "t",
+            sections = listOf(HtmlSection(null, "à refacturer au client", listOf(HtmlCapture("a.jpg")))),
+            genereLe = "g",
+        )
+        assertTrue(html.contains("à refacturer au client"))
     }
 
     @Test
@@ -119,6 +134,6 @@ class RecapHtmlTest {
         assertTrue(html.contains("sans_ocr.jpg"))
         assertFalse(html.contains("class=\"totaux\""))
         assertFalse(html.contains("TVA"))
-        assertFalse(html.contains("Texte OCR"))
+        assertFalse(html.contains("class=\"ocr\""))
     }
 }
