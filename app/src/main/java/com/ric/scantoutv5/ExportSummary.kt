@@ -36,9 +36,19 @@ internal fun exportTallyLabel(written: Int, unchanged: Int, failed: Int = 0): St
 /** Libellé final d'un export, identique dans tous les écrans et dans le statut mémorisé. */
 internal fun exportResultMessage(result: ExportOneDrive.Result): String = when (result) {
     is ExportOneDrive.Result.Ok ->
-        "${result.groups} groupe(s) : " + exportTallyLabel(result.filesCopied, result.unchanged, result.failed)
+        "${result.groups} groupe(s) : " + exportTallyLabel(result.filesCopied, result.unchanged, result.failed) +
+            datingSuffix(result.dating)
     is ExportOneDrive.Result.Cancelled ->
-        "Export annulé — " + exportTallyLabel(result.filesCopied, result.unchanged, result.failed)
+        "Export annulé — " + exportTallyLabel(result.filesCopied, result.unchanged, result.failed) +
+            datingSuffix(result.dating)
     ExportOneDrive.Result.NeedFolder -> "Dossier local non configuré"
     is ExportOneDrive.Result.Error -> "Échec de l'export : ${result.message}"
 }
+
+/**
+ * Bilan du datage ajouté au message final quand des images ont été traitées : « · 42/43 images
+ * datées (date de prise de vue) » — ou l'explication de son inactivité. Vide s'il n'y a aucune
+ * image (rien à dater, le message reste exactement celui d'avant).
+ */
+internal fun datingSuffix(dating: ExportDating.Dating): String =
+    dating.label.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""

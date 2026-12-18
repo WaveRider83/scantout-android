@@ -3,6 +3,7 @@ package com.ric.scantoutv5
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -292,6 +293,50 @@ fun PublishFolderSection() {
         ) { Text("Arrêter") }
     }
 
+    Spacer(Modifier.height(12.dp))
+
+    // --- Datage des fichiers : état VISIBLE, jamais une condition de l'export (spec Ric 18/12) ---
+    var datingMode by remember { mutableStateOf(ExportOneDrive.datingMode(context)) }
+    val allFilesAccess = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        // Retour de l'écran système : on relit l'état RÉEL (permission + cible), jamais l'intention.
+        datingMode = ExportOneDrive.datingMode(context)
+        message = when (datingMode) {
+            ExportDating.Mode.ACTIVE -> "Dates des fichiers : date de prise de vue"
+            else -> "Dates des fichiers : la date de l'export"
+        }
+    }
+    Row(
+        verticalAlignment = Alignment.Top,
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = "Dates des fichiers exportés" },
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Dates des fichiers = date de prise de vue", style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                datingHint(datingMode),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    if (datingMode != ExportDating.Mode.ACTIVE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(
+            onClick = { openAllFilesSettings(context) { allFilesAccess.launch(it) } },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .semantics { contentDescription = "Autoriser l'accès à tous les fichiers pour dater les images" },
+        ) {
+            Text(
+                if (datingMode == ExportDating.Mode.NO_PERMISSION) "Autoriser l'accès aux fichiers…"
+                else "Modifier l'accès aux fichiers…"
+            )
+        }
+    }
+
     Spacer(Modifier.height(10.dp))
     val stampFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE) }
     Text(
@@ -370,6 +415,37 @@ internal fun hasPersistedWrite(context: Context, uri: String?): Boolean {
             it.uri.toString() == uri && it.isWritePermission
         }
     }.getOrDefault(false)
+}
+
+/**
+ * Texte d'état du datage, pour CETTE cible : il ne promet jamais plus que ce qui est vrai
+ * (permission accordée sur une carte SD ne date rien).
+ */
+internal fun datingHint(mode: ExportDating.Mode): String = when (mode) {
+    ExportDating.Mode.ACTIVE ->
+        "Activé : chaque image exportée (originale et version _c) porte sa date de prise de vue " +
+            "(EXIF, à défaut la date du fichier source). Les .txt, HTML et fiches PDF gardent la date de l'export."
+    ExportDating.Mode.NO_PERMISSION ->
+        "Nécessite l'accès à tous les fichiers. Sans cet accès — ou s'il est refusé — l'export se " +
+            "fait normalement et les fichiers portent la date de l'export."
+    ExportDating.Mode.UNRESOLVED ->
+        "Accès accordé, mais ce dossier n'est pas résoluble en chemin de fichier (carte SD ou USB) : " +
+            "les fichiers y gardent la date de l'export."
+}
+
+/**
+ * Ouvre l'écran système « Accès à tous les fichiers » de Scantout. `MANAGE_EXTERNAL_STORAGE` ne
+ * s'obtient pas par un dialogue runtime : c'est le seul chemin d'accord.
+ */
+internal fun openAllFilesSettings(context: Context, launch: (Intent) -> Unit) {
+    // `Settings` est le nôtre (préférences Scantout) : l'écran système est nommé en toutes lettres.
+    val perApp = Intent(
+        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+        Uri.parse("package:${context.packageName}"),
+    )
+    if (runCatching { launch(perApp) }.isSuccess) return
+    // Repli (certains appareils n'exposent que la liste générale) : jamais d'écran d'erreur.
+    runCatching { launch(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
 }
 
 /** Sous-titre de section (« Dossier local »). */

@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.*
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import androidx.documentfile.provider.DocumentFile
 import com.ric.scantoutv5.receipt.NotesCapture
 import java.io.File
@@ -28,7 +30,13 @@ object ExportOneDrive {
         /** Aucun dossier configuré (ou permission perdue) : il faut (re)lancer le picker. */
         object NeedFolder : Result()
         /** Arrêt demandé : compte honnête de ce qui a déjà été écrit / sauté. */
-        data class Cancelled(val filesCopied: Int = 0, val unchanged: Int = 0, val failed: Int = 0, val groups: Int = 0) : Result()
+        data class Cancelled(
+            val filesCopied: Int = 0,
+            val unchanged: Int = 0,
+            val failed: Int = 0,
+            val groups: Int = 0,
+            val dating: ExportDating.Dating = ExportDating.Dating(),
+        ) : Result()
         data class Ok(
             val filesCopied: Int,
             val groups: Int,
@@ -36,6 +44,7 @@ object ExportOneDrive {
             val originalsFallback: Int = 0,
             val unchanged: Int = 0,
             val failed: Int = 0,
+            val dating: ExportDating.Dating = ExportDating.Dating(),
         ) : Result()
         data class Error(val message: String) : Result()
     }
@@ -75,6 +84,18 @@ object ExportOneDrive {
         if (!root.isDirectory || !root.canWrite()) return null
         return root
     }
+
+    /**
+     * Datage actif pour CETTE cible et CETTE installation (spec Ric 18/12) : `MANAGE_EXTERNAL_STORAGE`
+     * accordé **et** dossier cible traduisible en chemin réel. Jamais une exception : en cas de
+     * doute on répond « non accordé », donc l'export se fait comme avant.
+     *
+     * C'est aussi ce que lit l'écran « Export local » pour expliquer l'état à Ric.
+     */
+    internal fun datingMode(context: Context): ExportDating.Mode = runCatching {
+        val granted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+        ExportDating.mode(granted, ExportDating.treeUriToPath(configuredTree(context)?.toString()))
+    }.getOrDefault(ExportDating.Mode.NO_PERMISSION)
 
     // ---------- Export ----------
 
@@ -156,8 +177,9 @@ object ExportOneDrive {
         var failed = 0
         var pages = 0
         var groups = 0
+        var dating = ExportDating.Dating(datingMode(context))
         for (plan in plans) {
-            if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups)
+            if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups, dating)
             val r = writeGroup(context, root, plan, cancel) {
                 done++
                 onProgress?.invoke(done, total, plan.name)
@@ -169,15 +191,24 @@ object ExportOneDrive {
                     failed += r.failed
                     pages += r.validated
                     groups++
+                    dating = dating.plus(r.dating)
                 }
                 is Result.Cancelled ->
-                    return Result.Cancelled(written + r.filesCopied, unchanged + r.unchanged, failed + r.failed, groups)
+                    return Result.Cancelled(written + r.filesCopied, unchanged + r.unchanged, failed + r.failed, groups,
+                        dating.plus(r.dating))
                 is Result.NeedFolder -> return Result.NeedFolder
                 is Result.Error -> return r
             }
         }
         onProgress?.invoke(total, total, "Terminé")
-        return Result.Ok(filesCopied = written, groups = groups, validated = pages, unchanged = unchanged, failed = failed)
+        return Result.Ok(
+            filesCopied = written,
+            groups = groups,
+            validated = pages,
+            unchanged = unchanged,
+            failed = failed,
+            dating = dating,
+        )
     }
 
     /**
@@ -193,26 +224,41 @@ object ExportOneDrive {
         cancel: ExportCancelToken,
         emit: () -> Unit,
     ): Result {
-        val dir = ensureDir(root, plan.crumbs) ?: return Result.Error("Création du dossier « ${plan.name} » impossible")
+        val mode = datingMode(context)
+        val sink = ExportDatingSink(mode)
+        var tally = ExportDating.Tally()
+        val dir = ensureDir(root, plan.crumbs)
+            ?: return Result.Error("Création du dossier « ${plan.name} » impossible")
         if (plan.isEmpty) {
             emit()
-            return Result.Ok(filesCopied = 0, groups = 1, validated = 0)
+            return Result.Ok(filesCopied = 0, groups = 1, validated = 0, dating = ExportDating.Dating(mode))
         }
         val texts = OcrSelectionStore.allTexts(context)
         val originals = CapturesStore.scansDir(context)
         val optDir = CapturesStore.optDir(context)
         val staging = File(context.cacheDir, "export_stage").apply { deleteRecursively(); mkdirs() }
+        // Date de prise de vue de chaque capture, calculée UNE fois : EXIF d'abord, mtime source
+        // ensuite (`CapturesStore.exifTime`, mis en cache), `null` si aucune — jamais inventée.
+        // Elle sert aux DEUX fichiers déposés pour cette capture : l'original et sa version `_c`
+        // (une version compressée n'a pas d'EXIF propre : sa date de prise est celle de la capture).
+        val captureDates = plan.pages.associateWith { captureDateFor(File(originals, it)) }
+        val dateByCopy = HashMap<String, Long?>(plan.pages.size * 2)
+        for ((page, t) in captureDates) {
+            dateByCopy[PublishShare.flatName(page)] = t
+            dateByCopy[PublishShare.flatName(PublishShare.compressedName(page))] = t
+        }
         var written = 0
         var unchanged = 0
         var failed = 0
         var fallback = 0
 
-        fun account(outcome: WriteOutcome) {
+        fun account(outcome: WriteOutcome, datingOutcome: ExportDating.Outcome? = null) {
             when (outcome) {
                 WriteOutcome.WRITTEN -> written++
                 WriteOutcome.UNCHANGED -> unchanged++
                 WriteOutcome.FAILED -> failed++
             }
+            if (datingOutcome != null) tally = tally.with(datingOutcome)
             emit()
         }
 
@@ -220,19 +266,25 @@ object ExportOneDrive {
             val copies = PublishShare.stageCaptures(plan.pages, originals, optDir, staging)
             fallback = plan.pages.count { p -> !File(optDir, p).isFile && File(originals, p).isFile }
             for (copy in copies) {
-                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0)
-                account(writeFile(context, dir, copy.name, copy))
+                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0, dating = ExportDating.Dating(mode, tally))
+                // Seules les IMAGES sont datées ; les documents générés gardent la date de l'export.
+                if (PublishShare.isImage(copy.name)) {
+                    val r = writeFile(context, dir, copy.name, copy, dateByCopy[copy.name], sink)
+                    account(r.outcome, r.dating)
+                } else {
+                    account(writeFile(context, dir, copy.name, copy).outcome)
+                }
             }
             // Le texte OCR de chaque capture, même nom que l'image (une capture sans OCR n'écrit rien).
             for (page in plan.pages) {
-                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0)
+                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0, dating = ExportDating.Dating(mode, tally))
                 val txt = texts[page]?.trim()
                 if (txt.isNullOrEmpty()) continue
                 val stem = page.substringBeforeLast('.', page)
                 account(writeBytes(context, dir, "$stem.txt", "text/plain", txt.toByteArray()))
             }
             // La synthèse du groupe, celle que produit l'app — horodatée (« Généré le … »).
-            if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0)
+            if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0, dating = ExportDating.Dating(mode, tally))
             val html = buildShareHtml(context, plan.pages.map { File(originals, it) }, plan.name)
             if (html != null && html.isFile) {
                 // Horodaté à chaque génération : toujours réécrit (même taille, date différente).
@@ -241,7 +293,7 @@ object ExportOneDrive {
             // La fiche PDF du groupe (captures validées uniquement : sans OCR, pas de fiche).
             val validated = validatedPages(plan.pages, texts)
             if (validated.isNotEmpty()) {
-                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0)
+                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0, dating = ExportDating.Dating(mode, tally))
                 val fiche = buildFichePdf(
                     context,
                     listOf(GroupExport(plan.crumbs.joinToString("/"), validated.map { File(originals, it) }, plan.notes, plan.id)),
@@ -262,8 +314,20 @@ object ExportOneDrive {
             originalsFallback = fallback,
             unchanged = unchanged,
             failed = failed,
+            dating = ExportDating.Dating(mode, tally),
         )
     }
+
+    /**
+     * Date de prise de vue d'une capture source, pour le datage de l'export.
+     *
+     * Même chaîne que l'affichage ([CapturesStore.photoTime]) : EXIF (mis en cache) d'abord, mtime
+     * du fichier source ensuite — mais `null` quand aucune des deux n'existe, pour ne JAMAIS
+     * écrire une date inventée (1970) sur un fichier exporté.
+     */
+    private fun captureDateFor(file: File): Long? = runCatching {
+        ExportDating.captureDate(CapturesStore.exifTime(file), file.lastModified())
+    }.getOrNull()
 
     /** Fiche PDF en mémoire + le groupe dont elle vient (identifiant et fil d'Ariane). */
     internal data class FichePdf(val groupId: String?, val path: String, val bytes: ByteArray)
@@ -310,6 +374,9 @@ object ExportOneDrive {
     /** Résultat d'une écriture de fichier dans le dossier cible. */
     private enum class WriteOutcome { WRITTEN, UNCHANGED, FAILED }
 
+    /** Écriture + issue du datage (null quand le fichier n'est pas une image à dater). */
+    private data class WriteResult(val outcome: WriteOutcome, val dating: ExportDating.Outcome? = null)
+
     /** Fichier existant de ce nom (non récursif), ou null. */
     private fun existingFile(dir: DocumentFile, name: String): DocumentFile? =
         runCatching { dir.listFiles().firstOrNull { !it.isDirectory && it.name == name } }.getOrNull()
@@ -317,21 +384,36 @@ object ExportOneDrive {
     /**
      * Écrit/écrase un fichier dans dir. Un fichier déjà à jour (même nom, même taille) est
      * laissé tel quel : c'est la reprise simple — seules les différences sont réécrites.
+     *
+     * Datage (spec Ric 18/12) : quand [date] est fourni (images uniquement), la date de prise de
+     * vue est posée APRÈS l'écriture — et aussi sur un fichier laissé inchangé, sinon un export
+     * fait avant l'accord de la permission garderait sa date d'export pour toujours.
+     * Aucune issue de datage ne change l'issue de l'écriture : le datage ne bloque jamais l'export.
      */
-    private fun writeFile(context: Context, dir: DocumentFile, name: String, src: File): WriteOutcome =
+    private fun writeFile(
+        context: Context,
+        dir: DocumentFile,
+        name: String,
+        src: File,
+        date: Long? = null,
+        sink: ExportDatingSink? = null,
+    ): WriteResult =
         runCatching {
             val safe = sanitizeSegment(name)
             val existing = existingFile(dir, safe)
-            if (shouldSkipWrite(existing?.length(), src.length())) return@runCatching WriteOutcome.UNCHANGED
+            if (shouldSkipWrite(existing?.length(), src.length())) {
+                return@runCatching WriteResult(WriteOutcome.UNCHANGED, sink?.date(existing?.uri?.toString(), date))
+            }
             // supprime l'existant (écrasement)
             existing?.delete()
             val mime = mimeOf(safe)
-            val target = dir.createFile(mime, safe) ?: return@runCatching WriteOutcome.FAILED
+            val target = dir.createFile(mime, safe) ?: return@runCatching WriteResult(WriteOutcome.FAILED)
             context.contentResolver.openOutputStream(target.uri, "w")?.use { out ->
                 FileInputStream(src).use { it.copyTo(out) }
-            } ?: return@runCatching WriteOutcome.FAILED
-            WriteOutcome.WRITTEN
-        }.getOrDefault(WriteOutcome.FAILED)
+            } ?: return@runCatching WriteResult(WriteOutcome.FAILED)
+            // Le flux est refermé : le fichier existe, sa date peut être posée.
+            WriteResult(WriteOutcome.WRITTEN, sink?.date(target.uri.toString(), date))
+        }.getOrDefault(WriteResult(WriteOutcome.FAILED))
 
     private fun writeBytes(
         context: Context,
