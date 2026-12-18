@@ -136,4 +136,42 @@ class RecapHtmlTest {
         assertFalse(html.contains("TVA"))
         assertFalse(html.contains("class=\"ocr\""))
     }
+
+    @Test
+    fun chaqueImagePorteUnLienDeTelechargementSansDupliquerSonPoids() {
+        val uri = "data:image/jpeg;base64,AAAA"
+        val html = RecapHtml.render(
+            titre = "x",
+            sections = listOf(HtmlSection(null, null, listOf(HtmlCapture("a.jpg", imageDataUri = uri)))),
+            genereLe = "g",
+        )
+        // Un lien par image, et un seul : le data URI n'est écrit qu'une fois (src de l'image).
+        assertEquals(1, html.split("sEnr(this)").size - 1)
+        assertEquals(1, html.split(uri).size - 1)
+    }
+
+    @Test
+    fun laBarreProposeLeTelechargementDeToutesLesImagesDuGroupe() {
+        val html = RecapHtml.render(
+            titre = "x",
+            sections = listOf(HtmlSection(null, null, listOf(
+                HtmlCapture("a.jpg", imageDataUri = "data:image/jpeg;base64,AA"),
+                HtmlCapture("b.jpg", imageDataUri = "data:image/jpeg;base64,BB"),
+                HtmlCapture("texte_seul.jpg"),
+            ))),
+            genereLe = "g",
+        )
+        assertTrue(html.contains("sTout(this)"))
+        assertTrue(html.contains("Télécharger les 2 image(s) du groupe"))
+    }
+
+    @Test
+    fun sansImagePasDeBarreDeTelechargement() {
+        val html = RecapHtml.render(
+            titre = "x",
+            sections = listOf(HtmlSection(null, null, listOf(HtmlCapture("sans.jpg")))),
+            genereLe = "g",
+        )
+        assertFalse(html.contains("class=\"dlbar\""))
+    }
 }

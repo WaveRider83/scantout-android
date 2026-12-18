@@ -111,6 +111,12 @@ object RecapHtml {
     .ocrbloc .copy.ok { background: #dcfce7; border-color: #86efac; color: #166534; }
     .ocrbloc pre.ocr { padding-right: 80px; }
     img.zoomable { cursor: zoom-in; }
+    .dl { display: inline-block; margin: 4px 0 0; padding: 3px 9px; font-size: 11px; line-height: 1.4;
+          color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 6px;
+          text-decoration: none; }
+    .dl:hover { background: #ccfbf1; }
+    .dlbar { margin: 0 0 14px; font-size: 12px; }
+    .dlbar a { font-weight: 600; }
     #ov { position: fixed; inset: 0; z-index: 999; display: none; flex-direction: column;
           background: rgba(9, 11, 16, .97); color: #e5e7eb; }
     #ov.on { display: flex; }
@@ -175,13 +181,11 @@ object RecapHtml {
         montre();
       };
       window.sZoom = function () { sc = sc > 1 ? 1 : 2.5; ox = 0; oy = 0; pose(); };
-      window.sDl = function () {
-        var i = imgs[cur];
-        if (!i) return;
-        var nom = i.getAttribute('data-nom') || 'image.jpg';
+      // Un seul chemin pour enregistrer une image : le data URI est converti en blob pour que le
+      // nom du fichier soit respecté (un lien direct le ferait parfois nommer « download »).
+      function enregistre(src, nom) {
         var a = document.createElement('a');
-        a.download = nom;
-        var src = i.getAttribute('src');
+        a.download = nom || 'image.jpg';
         if (window.fetch) {
           fetch(src).then(function (r) { return r.blob(); }).then(function (b) {
             a.href = URL.createObjectURL(b);
@@ -189,6 +193,32 @@ object RecapHtml {
             setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 5000);
           }).catch(function () { a.href = src; a.click(); });
         } else { a.href = src; a.click(); }
+      }
+      window.sDl = function () {
+        var i = imgs[cur];
+        if (!i) return;
+        enregistre(i.getAttribute('src'), i.getAttribute('data-nom'));
+      };
+      // Le lien « Télécharger » posé sous une image : il enregistre CETTE image, pas celle de la
+      // visionneuse (qui peut être fermée).
+      window.sEnr = function (a) {
+        var cell = a.parentNode, i = null;
+        while (cell && !i) { i = cell.querySelector && cell.querySelector('img.zoomable'); cell = cell.parentNode; }
+        if (i) enregistre(i.getAttribute('src'), i.getAttribute('data-nom'));
+      };
+      // Toutes les images du document, une par une : une rafale de clics simultanés est bloquée
+      // par le navigateur, un léger décalage laisse chaque téléchargement s'ouvrir.
+      window.sTout = function (a) {
+        var l = [].slice.call(document.querySelectorAll('img.zoomable'));
+        if (!l.length) return;
+        var lib = a.textContent, n = 0;
+        (function suivant() {
+          if (n >= l.length) { setTimeout(function () { a.textContent = lib; }, 1500); return; }
+          var i = l[n++];
+          enregistre(i.getAttribute('src'), i.getAttribute('data-nom'));
+          setTimeout(suivant, 600);
+        })();
+        a.textContent = l.length + ' image(s) en téléchargement…';
       };
 
       document.addEventListener('click', function (e) {
@@ -329,6 +359,7 @@ object RecapHtml {
             append("<h1>").append(echapper(titre)).append("</h1>\n")
             append("<div class=\"meta\">").append(echapper(genereLe)).append(" · ")
                 .append(captures.size).append(" capture(s)</div>\n")
+            appendDlBar(captures)
             sections.forEach { sec ->
                 val titre = sec.titre?.takeIf { it.isNotBlank() }
                 val gnotes = sec.notes?.takeIf { it.isNotBlank() }
@@ -344,11 +375,7 @@ object RecapHtml {
                 append("<div class=\"grid\">\n")
                 sec.captures.forEach { c ->
                     append("<div class=\"cell\">\n")
-                    c.imageDataUri?.takeIf { it.isNotBlank() }?.let { uri ->
-                        append("<img class=\"zoomable\" alt=\"").append(echapper(c.nom))
-                            .append("\" data-nom=\"").append(echapper(c.nom))
-                            .append("\" src=\"").append(echapper(uri)).append("\">\n")
-                    }
+                    appendImage(c)
                     append("<div class=\"cap\"><b>").append(echapper(c.nom)).append("</b>")
                     c.dateLabel?.takeIf { it.isNotBlank() }?.let { append("<span>").append(echapper(it)).append("</span>") }
                     append("</div>\n")
@@ -392,6 +419,7 @@ object RecapHtml {
                 .append(captures.size).append(" capture(s)")
             if (totaux.nb > 0) append(" · ").append(totaux.nb).append(" fiche(s) NDF")
             append("</div>\n")
+            appendDlBar(captures)
             if (totaux.nb > 0) {
                 append("<div class=\"totaux\"><h2>Totaux</h2><table>\n")
                 append("<tr><td>Tickets</td><td>").append(totaux.nb).append("</td></tr>\n")
@@ -435,11 +463,7 @@ object RecapHtml {
     /** Une carte du récap (image + informations + notes + OCR replié). */
     private fun carteHtml(c: HtmlCapture): String = buildString {
         append("<article class=\"carte\">\n")
-        c.imageDataUri?.takeIf { it.isNotBlank() }?.let { uri ->
-            append("<img class=\"zoomable\" alt=\"").append(echapper(c.nom))
-                .append("\" data-nom=\"").append(echapper(c.nom))
-                .append("\" src=\"").append(echapper(uri)).append("\">\n")
-        }
+        appendImage(c)
         append("<div class=\"infos\">\n<div class=\"nom\">").append(echapper(c.nom)).append("</div>\n")
         val f = c.fiche
         if (f != null) {
@@ -467,6 +491,30 @@ object RecapHtml {
             appendOcr(it)
         }
         append("</div>\n</article>\n")
+    }
+
+    /**
+     * Barre de téléchargement du document : enregistre toutes les images du groupe d'un geste,
+     * dans l'ordre. Le navigateur demande une fois l'autorisation « plusieurs téléchargements ».
+     */
+    private fun StringBuilder.appendDlBar(captures: List<HtmlCapture>) {
+        val n = captures.count { !it.imageDataUri.isNullOrBlank() }
+        if (n == 0) return
+        append("<div class=\"dlbar\"><a class=\"dl\" href=\"#\" onclick=\"sTout(this);return false\">")
+            .append("⤓ Télécharger les ").append(n).append(" image(s) du groupe</a></div>\n")
+    }
+
+    /**
+     * Image cliquable (visionneuse) suivie du lien qui l'enregistre sur l'appareil. Le lien
+     * n'embarque pas de copie de l'image : le fichier HTML reste autonome, et un `href` en data
+     * URI doublerait son poids pour un document qui en contient déjà dix-sept.
+     */
+    private fun StringBuilder.appendImage(c: HtmlCapture) {
+        val uri = c.imageDataUri?.takeIf { it.isNotBlank() } ?: return
+        append("<img class=\"zoomable\" alt=\"").append(echapper(c.nom))
+            .append("\" data-nom=\"").append(echapper(c.nom))
+            .append("\" src=\"").append(echapper(uri)).append("\">\n")
+        append("<a class=\"dl\" href=\"#\" onclick=\"sEnr(this);return false\">⤓ Télécharger</a>\n")
     }
 
     /**
