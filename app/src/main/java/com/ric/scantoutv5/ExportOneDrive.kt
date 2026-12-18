@@ -563,7 +563,9 @@ object ExportOneDrive {
     ): WriteResult =
         runCatching {
             val safe = sanitizeSegment(name)
-            val existing = index?.childFile(dir, safe) ?: existingFile(dir, safe, stats)
+            // `index` fourni ⇒ la réponse de l'index est la réponse (présent ou absent) : un
+            // `listFiles()` de repli par fichier NOUVEAU était exactement le coût qu'on supprime.
+            val existing = if (index != null) index.childFile(dir, safe) else existingFile(dir, safe, stats)
             if (shouldSkipWrite(existing?.length(), src.length())) {
                 return@runCatching WriteResult(WriteOutcome.UNCHANGED, sink?.date(existing?.uri?.toString(), date))
             }
@@ -591,7 +593,7 @@ object ExportOneDrive {
         stats: ExportStats? = null,
     ): WriteOutcome =
         runCatching {
-            val existing = index?.childFile(dir, name) ?: existingFile(dir, name, stats)
+            val existing = if (index != null) index.childFile(dir, name) else existingFile(dir, name, stats)
             if (shouldSkipWrite(existing?.length(), bytes.size.toLong(), alwaysRewrite)) return@runCatching WriteOutcome.UNCHANGED
             existing?.delete()
             index?.remove(dir, name)
