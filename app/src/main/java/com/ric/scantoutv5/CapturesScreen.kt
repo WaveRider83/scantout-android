@@ -1652,17 +1652,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         // Le Manager refuse un second export : l'écran observe alors celui qui tourne déjà.
         ExportManager.start(context, ExportTarget.All) { msg -> toast(context, msg) }
     }
-    val oneDrivePicker = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            if (ExportOneDrive.persistTreePermission(context, uri)) {
-                runLocalExport()
-            } else {
-                toast(context, "Dossier choisi, mais l'accès en écriture n'a pas été conservé — ancien dossier gardé")
-            }
-        }
-    }
     fun refreshGroups() {
         groups = GroupsStore.list(context)
         val ids = groups.map { it.id }.toSet()
@@ -2421,7 +2410,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     if (exportInFlight) {
                         ExportManager.stop()
                         toast(context, "Annulation de l'export…")
-                    } else if (Settings.publishTargetUri(context) != null) runLocalExport() else oneDrivePicker.launch(null)
+                    } else if (Settings.publishTargetUri(context) != null) runLocalExport()
+                    else toast(context, "Aucun dossier d'export — à choisir dans Réglages › Export local")
                 }) {
                     Icon(Icons.Default.Sync, modifier = Modifier.size(20.dp),
                         contentDescription = if (exportInFlight) "Arrêter l'export local" else "Lancer l'export local (tous les groupes)",
@@ -2470,11 +2460,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             leadingIcon = { Icon(Icons.Default.Sync, modifier = Modifier.size(20.dp), contentDescription = null) },
                             enabled = false,
                             onClick = {}
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Dossier de l'export local…") },
-                            leadingIcon = { Icon(Icons.Default.Sync, modifier = Modifier.size(20.dp), contentDescription = null) },
-                            onClick = { viewMenuOpen = false; oneDrivePicker.launch(null) }
                         )
                     }
                 }
