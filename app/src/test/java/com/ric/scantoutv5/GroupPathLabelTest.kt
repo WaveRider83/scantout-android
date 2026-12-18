@@ -15,8 +15,8 @@ class GroupPathLabelTest {
 
     @Test
     fun chemin_racine_vers_feuille() {
-        val groups = listOf(g("a", "SITE ALPHA"), g("b", "Service 1", "a"), g("c", "GROUPE", "b"))
-        assertEquals("SITE ALPHA › Service 1 › GROUPE", groupPathLabel(groups, "c"))
+        val groups = listOf(g("a", "SITE ALPHA"), g("b", "Service 1", "a"), g("c", "Service 2", "b"))
+        assertEquals("SITE ALPHA › Service 1 › Service 2", groupPathLabel(groups, "c"))
         assertEquals("SITE ALPHA › Service 1", groupPathLabel(groups, "b"))
         assertEquals("SITE ALPHA", groupPathLabel(groups, "a"))
     }

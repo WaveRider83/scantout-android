@@ -131,12 +131,12 @@ class PublishScopeTest {
     @Test
     fun deux_freres_de_meme_nom_ont_le_meme_chemin_et_sont_signales() {
         val refs = listOf(
-            GroupRef("id1", "GROUPE", null),
-            GroupRef("id2", "GROUPE", null),
+            GroupRef("id1", "SITE ALPHA", null),
+            GroupRef("id2", "SITE ALPHA", null),
         )
         val collisions = PublishShare.siblingCollisions(refs)
         assertEquals(setOf("id1", "id2"), collisions.keys)
-        assertEquals("GROUPE", collisions.getValue("id1").segment)
+        assertEquals("SITE ALPHA", collisions.getValue("id1").segment)
         assertEquals("id2", collisions.getValue("id1").otherId)
     }
 
@@ -154,8 +154,8 @@ class PublishScopeTest {
         val refs = listOf(
             GroupRef("p1", "Parent 1", null),
             GroupRef("p2", "Parent 2", null),
-            GroupRef("c1", "GROUPE", "p1"),
-            GroupRef("c2", "GROUPE", "p2"),
+            GroupRef("c1", "SITE ALPHA", "p1"),
+            GroupRef("c2", "SITE ALPHA", "p2"),
         )
         assertTrue(PublishShare.siblingCollisions(refs).isEmpty())
         // … et leurs chemins, eux, diffèrent.
@@ -208,7 +208,7 @@ class PublishScopeTest {
         val items = listOf(
             item(dir, "SITE ALPHA.pdf", "idA", "SITE ALPHA", listOf("SITE ALPHA")),
             item(dir, "scan_1.jpg", "idA", "SITE ALPHA", listOf("SITE ALPHA")),
-            item(dir, "GROUPE.pdf", "idB", "GROUPE", listOf("GROUPE")),
+            item(dir, "SITE ALPHA.pdf", "idB", "SITE ALPHA", listOf("SITE ALPHA")),
         )
         // Un lot de partage = un seul groupe : tous ses fichiers portent le même identifiant.
         val lotA = items.filter { it.groupId == "idA" }

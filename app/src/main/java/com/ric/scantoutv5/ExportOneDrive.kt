@@ -233,8 +233,8 @@ object ExportOneDrive {
         set: ImageSet = Settings.exportImageSet(context),
         onProgress: ((done: Int, total: Int, etape: String) -> Unit)? = null,
     ): ZipLot = withContext(Dispatchers.IO) {
-        // Portée = la sélection, pas sa racine : l'utilisateur qui ne coche que « GROUPE » n'expédie
-        // pas « GROUPE » en entier. Chaque groupe coche emmène ses sous-groupes, comme la synchro.
+        // Portée = la sélection, pas sa racine : l'utilisateur qui ne coche que le sous-groupe « B » n'expédie
+        // pas la racine « A » en entier. Chaque groupe coche emmène ses sous-groupes, comme la synchro.
         val plans = plansFor(planGroups(context), groupIds)
         if (plans.isEmpty()) return@withContext ZipLot(null, 0, 0, 0, 0)
         val texts = OcrSelectionStore.allTexts(context)

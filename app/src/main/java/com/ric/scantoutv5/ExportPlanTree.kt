@@ -66,7 +66,7 @@ internal fun subtreePlans(plans: List<ExportGroupPlan>, groupId: String): List<E
 
 /**
  * Union des sous-arbres d'une sélection de groupes, dans l'ordre du plan (parents avant enfants),
- * sans doublon : choisir « GROUPE » et son parent ne doit pas produire deux fois les mêmes pièces.
+ * sans doublon : choisir « B » et son parent ne doit pas produire deux fois les mêmes pièces.
  * Un groupe sélectionné emmène ses descendants — c'est la portée de la synchro locale.
  * Liste vide si aucun identifiant ne correspond.
  */
