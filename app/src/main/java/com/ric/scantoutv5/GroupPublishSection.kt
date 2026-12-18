@@ -8,28 +8,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,11 +32,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * Export local d'UN groupe, depuis la FICHE DU GROUPE.
@@ -56,8 +45,8 @@ import java.util.Locale
  *    et l'AFFICHE ; il ne l'enregistre jamais en préférence (R2) et ne le devine pas ;
  *  - « Synchroniser ce groupe » écrit ce groupe (images originales + `_c`, `.txt` OCR, HTML et
  *    fiche PDF) dans le dossier local choisi ;
- *  - « Partager ce groupe… » prépare le MÊME lot et ouvre le sélecteur système, pour les
- *    destinations qu'aucune écriture directe ne peut atteindre ;
+ *  - le partage classique (icône Share de la barre d'actions) est l'unique porte d'envoi ; cette
+ *    section ne fait que l'export local ;
  *  - il REFUSE l'export d'un groupe dont le nom replié entre en collision avec un frère (jamais de
  *    fusion silencieuse) ;
  *  - il n'envoie qu'UN groupe : un lot ne mélange jamais deux groupes ;
@@ -66,14 +55,8 @@ import java.util.Locale
 @Composable
 fun GroupPublishSection(groupId: String) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     var refs by remember { mutableStateOf<List<GroupRef>>(emptyList()) }
-    var preparing by remember { mutableStateOf(false) }
-    var pending by remember { mutableStateOf<PublishToCloud.Plan?>(null) }
-    var sent by remember { mutableStateOf<PublishToCloud.Plan?>(null) }
-    var sentAt by remember { mutableStateOf<Long?>(null) }
-    var message by remember { mutableStateOf<String?>(null) }
     // L'export est porté par le Manager process-wide : cet écran l'observe, il ne le possède pas.
     val exportState by ExportManager.state.collectAsState()
     val running = exportState as? ExportUiState.Running
@@ -90,24 +73,6 @@ fun GroupPublishSection(groupId: String) {
     val collision = PublishShare.siblingCollisions(refs)[groupId]
     val blocked = breadcrumb.isEmpty() || collision != null
     val rootName = PublishFolder.displayName(Settings.publishTargetUri(context))
-
-    fun prepare() {
-        if (preparing || blocked) return
-        preparing = true
-        message = null
-        scope.launch(Dispatchers.IO) {
-            val plan = PublishToCloud.prepare(context, groupId)
-            withContext(Dispatchers.Main) {
-                preparing = false
-                if (plan.items.isEmpty()) {
-                    message = "Rien à partager pour ce groupe : aucune capture validée (l'OCR doit avoir " +
-                        "produit du texte). Aucun envoi vide."
-                } else {
-                    pending = plan
-                }
-            }
-        }
-    }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -197,109 +162,6 @@ fun GroupPublishSection(groupId: String) {
                     Text(msg, style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = { prepare() },
-                enabled = !preparing && !blocked,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Partager ce groupe" },
-            ) {
-                Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.size(8.dp))
-                Text(if (preparing) "Préparation…" else "Partager ce groupe…")
-            }
-            if (preparing) {
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-            message?.let { msg ->
-                Spacer(Modifier.height(8.dp))
-                Text(msg, style = MaterialTheme.typography.bodyMedium)
-            }
-            sent?.let { plan ->
-                Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Parti le " + SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE)
-                        .format(Date(sentAt ?: System.currentTimeMillis())) + " → " +
-                        PublishShare.targetPath(plan.folder),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(4.dp))
-                plan.items.forEach { item ->
-                    Text(
-                        PublishShare.describe(item),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Les fichiers locaux sont toujours là (rien n'est supprimé, renommé ni déplacé).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
-    }
-
-    pending?.let { plan ->
-        AlertDialog(
-            onDismissRequest = { pending = null },
-            title = { Text("Partager ce groupe…") },
-            text = {
-                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                    Text("Groupe : ${plan.groupName ?: "?"}", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Dossier visé : " + PublishShare.targetPath(plan.folder),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    val t = PublishShare.tally(plan.items)
-                    Text(
-                        "Ce qui part — ${t.originals} original(aux)" +
-                            (if (t.compressed < t.originals) " + ${t.compressed} compressé(s) (certains manquent)" else " + ${t.compressed} compressé(s)") +
-                            (if (t.documents > 0) " + ${t.documents} fichier(s) texte/HTML/PDF" else "") +
-                            ", ${formatBytes(t.bytes)} :",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    plan.items.forEach { item ->
-                        Text(
-                            PublishShare.describe(item),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "Le sélecteur système s'ouvre : choisissez la destination (l'app de destination " +
-                            "range les fichiers elle-même). Un seul groupe part : les autres ne sont pas " +
-                            "touchés, et rien n'est supprimé, renommé ni déplacé sur le téléphone.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val toSend = plan
-                    pending = null
-                    if (PublishToCloud.send(context, toSend.items)) {
-                        sent = toSend
-                        sentAt = System.currentTimeMillis()
-                    } else {
-                        message = "Aucune application n'a pu recevoir ces fichiers (aucun sélecteur disponible)."
-                    }
-                }) { Text("Envoyer") }
-            },
-            dismissButton = { TextButton(onClick = { pending = null }) { Text("Annuler") } },
-        )
     }
 }
