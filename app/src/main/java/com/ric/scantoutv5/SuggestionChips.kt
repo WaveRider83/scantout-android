@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -79,7 +80,12 @@ fun SuggestionChips(
             else -> suggestions
         }
     }
-    val collapsedMax = 8
+    // Compact : tuiles de 32 dp, gouttière de 4 dp → deux rangées tiennent en 68 dp. Le flux est
+    // borné à cette hauteur et découpé proprement : les suggestions ne prennent jamais la moitié
+    // du dialogue (demande Ric 18/12). « +N » déplie pour voir la suite.
+    val collapsedMax = 4
+    val tileHeight = 32.dp
+    val gap = 4.dp
     val cells: List<Cell> = when {
         expanded && shown.size > collapsedMax ->
             // « réduire » reste à la place de la tuile « +N » : second tap = repli, sans défiler
@@ -91,7 +97,7 @@ fun SuggestionChips(
         else -> shown.map { Cell.Item(it) }
     }
 
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text(
                 "SUGGESTIONS",
@@ -118,16 +124,20 @@ fun SuggestionChips(
                 val maxTileWidth = maxWidth
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(gap),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (expanded) Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()) else Modifier),
+                        .then(
+                            if (expanded) Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())
+                            // Replié : DEUX rangées au maximum, le reste passe par « +N ».
+                            else Modifier.heightIn(max = tileHeight * 2 + gap).clipToBounds()
+                        ),
                 ) {
                     cells.forEach { cell ->
                         when (cell) {
-                            is Cell.Item -> SuggestionTile(cell.value, onPick, maxTileWidth)
-                            is Cell.More -> MoreTile("+${cell.count}", maxTileWidth) { expanded = true }
-                            Cell.Less -> MoreTile("réduire ▴", maxTileWidth) { expanded = false }
+                            is Cell.Item -> SuggestionTile(cell.value, onPick, maxTileWidth, tileHeight)
+                            is Cell.More -> MoreTile("+${cell.count}", maxTileWidth, tileHeight) { expanded = true }
+                            Cell.Less -> MoreTile("réduire ▴", maxTileWidth, tileHeight) { expanded = false }
                         }
                     }
                 }
@@ -159,7 +169,7 @@ private sealed interface Cell {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SuggestionTile(s: Suggestion, onPick: (String) -> Unit, maxWidth: Dp) {
+private fun SuggestionTile(s: Suggestion, onPick: (String) -> Unit, maxWidth: Dp, tileHeight: Dp) {
     val context = LocalContext.current
     val tint = when (s.source) {
         SuggestionSource.OCR -> MaterialTheme.colorScheme.primary
@@ -170,7 +180,7 @@ private fun SuggestionTile(s: Suggestion, onPick: (String) -> Unit, maxWidth: Dp
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .widthIn(min = 44.dp, max = maxWidth)
-            .height(38.dp)
+            .height(tileHeight)
             .clip(RoundedCornerShape(9.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .combinedClickable(
@@ -220,12 +230,12 @@ private fun SuggestionTile(s: Suggestion, onPick: (String) -> Unit, maxWidth: Dp
 }
 
 @Composable
-private fun MoreTile(label: String, maxWidth: Dp, onClick: () -> Unit) {
+private fun MoreTile(label: String, maxWidth: Dp, tileHeight: Dp, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .widthIn(min = 44.dp, max = maxWidth)
-            .height(38.dp)
+            .height(tileHeight)
             .clip(RoundedCornerShape(9.dp))
             .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)

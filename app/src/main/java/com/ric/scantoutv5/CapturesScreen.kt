@@ -931,16 +931,15 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                 // ou source des images intégrées au PDF et au HTML.
                 Spacer(Modifier.height(8.dp))
                 Text("Images", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                // Flux sans poids : chaque pastille garde la largeur de son libellé et passe à la
+                // ligne suivante plutôt que d'être tronquée (« Les deux » coupé = hors sujet).
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ImageSet.entries.forEach { s ->
                         FilterChip(
                             selected = images == s,
-                            // Libellés courts : les trois choix doivent tenir sur une ligne du dialogue.
                             onClick = { images = s; Settings.setShareImageSet(context, s) },
-                            label = { Text(s.label.split(" ").first().let { if (it == "Originales") "Orig." else it }) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .semantics { contentDescription = "Images : ${s.label}" },
+                            label = { Text(s.label, fontSize = 12.sp, maxLines = 1) },
+                            modifier = Modifier.semantics { contentDescription = "Images : ${s.label}" },
                         )
                     }
                 }
