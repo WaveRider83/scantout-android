@@ -11,7 +11,7 @@ package com.ric.scantoutv5.receipt
  * @param motCle mot-clé recherché en mot entier (tel qu'il apparaît sur un ticket, apostrophes et
  *   traits d'union conservés : `MCDONALD`, `Q-PARK`).
  * @param categorie catégorie attribuée au ticket quand ce mot-clé gagne le scoring.
- * @param nom nom normalisé du lieu tel qu'affiché (« CHU Nîmes »). `null` = enseigne générique
+ * @param nom nom normalisé du lieu tel qu'affiché (« CHU »). `null` = enseigne générique
  *   (une station Total de n'importe quelle ville) : la catégorie est fiable, le libellé non.
  * @param ville ville associée au libellé normalisé, quand elle est certaine (aucun ticket CHU ne
  *   porte de code postal). `null` = à déduire de la ligne « code postal + ville ».
@@ -28,7 +28,7 @@ object LieuxTable {
     /** Ordre = ordre de priorité en cas d'égalité de score (le premier gagne). */
     val entrees: List<Lieu> = listOf(
         // Carburant — une station sur autoroute reste du carburant (bonus de catégorie dans le parser).
-        Lieu("ESSO", Categorie.STATION_SERVICE, "La Ciotat"),
+        Lieu("ESSO", Categorie.STATION_SERVICE),
         // « TOTAL » seul n'est PAS un mot-clé : c'est le mot de la ligne de total de n'importe quel
         // ticket, et son bonus carburant (+6) ferait passer tout ticket pour une station-service.
         // On ne garde que les formes qui ne peuvent pas être un libellé de total.
@@ -40,7 +40,7 @@ object LieuxTable {
         Lieu("BP", Categorie.STATION_SERVICE),
         Lieu("AVIA", Categorie.STATION_SERVICE),
         // Stationnement.
-        Lieu("CHU", Categorie.PARKING, "CHU Nîmes", "Nîmes"),
+        Lieu("CHU", Categorie.PARKING),
         Lieu("HOPITAL", Categorie.PARKING),
         Lieu("PARC DE STATIONNEMENT", Categorie.PARKING),
         Lieu("FIN DE STATIONNEMENT", Categorie.PARKING, "Horodateur"),

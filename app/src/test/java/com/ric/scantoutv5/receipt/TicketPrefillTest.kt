@@ -16,8 +16,8 @@ import java.time.YearMonth
 class TicketPrefillTest {
 
     private fun record(
-        lieu: String? = "Esso La Ciotat",
-        ville: String? = "La Ciotat",
+        lieu: String? = "Esso Ville",
+        ville: String? = "Ville",
         paiement: Paiement? = Paiement.CB,
         categorie: Categorie = Categorie.STATION_SERVICE,
         tva: List<TvaLigne> = listOf(TvaLigne(20.0, 1.40)),
@@ -50,8 +50,8 @@ class TicketPrefillTest {
         val f = ticketFromRecord(record())
         assertEquals(LocalDate.of(2026, 12, 10), f.date)
         assertEquals(LocalTime.of(14, 32), f.heure)
-        assertEquals("Esso La Ciotat", f.lieu)
-        assertEquals("La Ciotat", f.ville)
+        assertEquals("Esso Ville", f.lieu)
+        assertEquals("Ville", f.ville)
         assertEquals("Carburant", f.type)
         assertEquals(8.58, f.ttc!!, 1e-9)
         assertEquals(listOf(TicketsTva(20.0, 1.40)), f.tvaParTaux)

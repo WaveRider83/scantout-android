@@ -31,7 +31,7 @@ class NdfDetectStoreTest {
 
     private fun fiche() = TicketFiche(
         date = LocalDate.of(2026, 12, 10),
-        lieu = "Esso La Ciotat",
+        lieu = "Esso Ville",
         ttc = 8.58,
         tvaParTaux = listOf(TicketsTva(20.0, 1.40)),
     )
@@ -48,7 +48,7 @@ class NdfDetectStoreTest {
         val etat = NdfDetectStore.readFile(file)["2026-12-10_ESSO.jpg"]!!
         assertEquals(StatutNdf.PROPOSITION, etat.statut)
         assertEquals(11, etat.score)
-        assertEquals("Esso La Ciotat", etat.fiche?.lieu)
+        assertEquals("Esso Ville", etat.fiche?.lieu)
         assertEquals(8.58, etat.fiche!!.ttc!!, 1e-9)
         assertEquals(listOf(TicketsTva(20.0, 1.40)), etat.fiche!!.tvaParTaux)
     }

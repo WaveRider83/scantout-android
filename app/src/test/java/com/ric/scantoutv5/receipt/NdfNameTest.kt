@@ -60,7 +60,7 @@ class NdfNameTest {
 
     @Test
     fun `slug retire accents et ponctuation`() {
-        assertEquals("CHU-GROUPE", NdfName.slug("CHU Nîmes"))
+        assertEquals("SITE-ALPHA", NdfName.slug("Site Alpha"))
         assertEquals("Q-PARK", NdfName.slug("Q-PARK"))
         assertEquals("ESSO", NdfName.slug("  ESSO  "))
     }
@@ -69,16 +69,15 @@ class NdfNameTest {
 
     @Test
     fun `proposition station service depuis la table des lieux`() {
-        // La table normalise ESSO → « La Ciotat » (enseigne identifiée par sa ville) : le nom
-        // proposé est donc la ville, pas la marque.
+        // La table ne fournit plus de nom de ville : le nom retombe sur le mot-clé de l'enseigne.
         val texte = "ESSO LA CIOTAT\n13600 LA CIOTAT\n04/11/2026 12:32\nTOTAL TTC 8,58\nTVA 20% 1,40"
-        assertEquals("2026-11-04_LA-CIOTAT", NdfName.proposer(texte))
+        assertEquals("2026-11-04_ESSO", NdfName.proposer(texte))
     }
 
     @Test
     fun `proposition prend le nom normalise de la table quand il existe`() {
-        val texte = "GROUPE\nPARC DE STATIONNEMENT\n2026-11-04\nTOTAL 6,50"
-        assertEquals("2026-11-04_CHU-GROUPE", NdfName.proposer(texte))
+        val texte = "FIN DE STATIONNEMENT\n2026-11-04\nTOTAL 1,50"
+        assertEquals("2026-11-04_HORODATEUR", NdfName.proposer(texte))
     }
 
     @Test
@@ -96,7 +95,7 @@ class NdfNameTest {
     @Test
     fun `date de la capture utilisee quand l'OCR n'en porte pas`() {
         val nom = NdfName.proposer("ESSO LA CIOTAT", LocalDate.of(2026, 12, 1))
-        assertEquals("2026-12-01_LA-CIOTAT", nom)
+        assertEquals("2026-12-01_ESSO", nom)
     }
 
     @Test
@@ -112,7 +111,7 @@ class NdfNameTest {
     fun `nom au format accepte`() {
         assertTrue(NdfName.estNomNdf("2026-11-04_ESSO"))
         assertTrue(NdfName.estNomNdf("2026-11-04_ESSO.jpg"))
-        assertTrue(NdfName.estNomNdf("2026-11-04_CHU-GROUPE"))
+        assertTrue(NdfName.estNomNdf("2026-11-04_CHU"))
         assertTrue(NdfName.estNomNdf("2026-11-04_ESSO_2")) // suffixe de collision
         assertTrue(NdfName.estNomNdf("2026-11-04_esso"))   // casse libre, structure correcte
     }
@@ -130,7 +129,7 @@ class NdfNameTest {
 
     @Test
     fun `controle du groupe liste les noms hors format, trie et en lecture seule`() {
-        val noms = listOf("2026-11-04_ESSO.jpg", "scan_1.jpg", "2026-11-04_CHU-GROUPE.jpg", "IMG_42.jpg")
+        val noms = listOf("2026-11-04_ESSO.jpg", "scan_1.jpg", "2026-11-04_CHU.jpg", "IMG_42.jpg")
         assertEquals(listOf("IMG_42.jpg", "scan_1.jpg"), NdfName.horsFormat(noms))
         // l'entrée n'est pas modifiée
         assertEquals(4, noms.size)

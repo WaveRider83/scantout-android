@@ -47,7 +47,7 @@ class PublishScopeTest {
 
     @Test
     fun les_accents_sont_replies_en_ascii() {
-        assertEquals("Chu Nimes", PublishShare.asciiFold("Chu Nîmes"))
+        assertEquals("Zone Alpha", PublishShare.asciiFold("Zône Alpha"))
         assertEquals("Restaurant Hotel de Ville", PublishShare.asciiFold("Restaurant Hôtel de Ville"))
         assertEquals("aeiou", PublishShare.asciiFold("àéîõü"))
         assertEquals("Ane", PublishShare.asciiFold("Âne"))
@@ -55,7 +55,7 @@ class PublishScopeTest {
 
     @Test
     fun un_nom_deja_ascii_n_est_pas_modifie() {
-        assertEquals("GROUPE", PublishShare.asciiFold("GROUPE"))
+        assertEquals("SITE ALPHA", PublishShare.asciiFold("SITE ALPHA"))
         assertEquals("Clients 2026 - Site 5", PublishShare.asciiFold("Clients 2026 - Site 5"))
     }
 
@@ -69,7 +69,7 @@ class PublishScopeTest {
 
     @Test
     fun les_espaces_sont_compactes_et_les_points_finaux_retires() {
-        assertEquals("GROUPE", PublishShare.segment("  CHU   GROUPE  "))
+        assertEquals("SITE ALPHA", PublishShare.segment("  SITE   ALPHA  "))
         assertEquals("Groupe", PublishShare.segment("Groupe..."))
         assertEquals("Groupe", PublishShare.segment("Groupe . "))
     }
@@ -98,11 +98,11 @@ class PublishScopeTest {
 
     @Test
     fun un_groupe_racine_publie_dans_son_propre_dossier() {
-        val refs = listOf(GroupRef("id-a", "GROUPE", null))
+        val refs = listOf(GroupRef("id-a", "SITE ALPHA", null))
         val crumb = PublishShare.breadcrumb(refs, "id-a")
-        assertEquals(listOf("GROUPE"), crumb)
-        assertEquals(listOf("GROUPE"), PublishShare.segments(crumb))
-        assertEquals("…/GROUPE", PublishShare.targetPath(PublishShare.segments(crumb)))
+        assertEquals(listOf("SITE ALPHA"), crumb)
+        assertEquals(listOf("SITE ALPHA"), PublishShare.segments(crumb))
+        assertEquals("…/SITE ALPHA", PublishShare.targetPath(PublishShare.segments(crumb)))
     }
 
     @Test
@@ -122,7 +122,7 @@ class PublishScopeTest {
 
     @Test
     fun le_chemin_est_stable_entre_deux_appels() {
-        val refs = listOf(GroupRef("x", "GROUPE", null))
+        val refs = listOf(GroupRef("x", "SITE ALPHA", null))
         val a = PublishShare.targetPath(PublishShare.segments(PublishShare.breadcrumb(refs, "x")))
         val b = PublishShare.targetPath(PublishShare.segments(PublishShare.breadcrumb(refs, "x")))
         assertEquals(a, b)
@@ -143,8 +143,8 @@ class PublishScopeTest {
     @Test
     fun deux_noms_qui_se_replient_identiquement_sont_une_collision() {
         val refs = listOf(
-            GroupRef("id1", "Secteur Nîmes", null),
-            GroupRef("id2", "Secteur Nimes", null),
+            GroupRef("id1", "Cité Alpha", null),
+            GroupRef("id2", "Cite Alpha", null),
         )
         assertEquals(setOf("id1", "id2"), PublishShare.siblingCollisions(refs).keys)
     }
@@ -188,16 +188,16 @@ class PublishScopeTest {
 
     @Test
     fun le_fichier_porte_le_prefixe_du_groupe() {
-        assertEquals("GROUPE.pdf", PublishShare.fileName(listOf("GROUPE")))
+        assertEquals("SITE ALPHA.pdf", PublishShare.fileName(listOf("SITE ALPHA")))
         assertEquals("Clients - Hotel de Ville.pdf", PublishShare.fileName(listOf("Clients", "Hôtel de Ville")))
     }
 
     @Test
     fun le_nom_de_fichier_ne_depend_ni_du_nombre_de_groupes_ni_du_perimetre() {
-        val mono = PublishShare.fileName(listOf("GROUPE"))
-        val flat = PublishShare.fileName("GROUPE".split('/'))
+        val mono = PublishShare.fileName(listOf("SITE ALPHA"))
+        val flat = PublishShare.fileName("SITE ALPHA".split('/'))
         assertEquals(mono, flat)
-        assertEquals("GROUPE.pdf", mono)
+        assertEquals("SITE ALPHA.pdf", mono)
     }
 
     // ---- lot d'un groupe : aucun mélange, aucun fichier à plat ----
@@ -206,14 +206,14 @@ class PublishScopeTest {
     fun chaque_fichier_reste_dans_son_groupe() {
         val dir = tempDir()
         val items = listOf(
-            item(dir, "GROUPE.pdf", "idA", "GROUPE", listOf("GROUPE")),
-            item(dir, "scan_1.jpg", "idA", "GROUPE", listOf("GROUPE")),
+            item(dir, "SITE ALPHA.pdf", "idA", "SITE ALPHA", listOf("SITE ALPHA")),
+            item(dir, "scan_1.jpg", "idA", "SITE ALPHA", listOf("SITE ALPHA")),
             item(dir, "GROUPE.pdf", "idB", "GROUPE", listOf("GROUPE")),
         )
         // Un lot de partage = un seul groupe : tous ses fichiers portent le même identifiant.
         val lotA = items.filter { it.groupId == "idA" }
         assertEquals(2, lotA.size)
-        assertTrue(lotA.all { it.groupFolder == listOf("GROUPE") })
+        assertTrue(lotA.all { it.groupFolder == listOf("SITE ALPHA") })
         // Aucun fichier ne part « à plat » : l'export local écrit tout sous un dossier de groupe.
         assertTrue(items.all { it.groupId != null && !it.groupFolder.isNullOrEmpty() })
     }

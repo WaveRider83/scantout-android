@@ -34,7 +34,7 @@ class TicketsStoreTest {
         dir.deleteRecursively()
     }
 
-    private fun fiche(lieu: String = "Esso La Ciotat", ttc: Double? = 42.10, carte: Boolean? = true) = TicketFiche(
+    private fun fiche(lieu: String = "Esso Ville", ttc: Double? = 42.10, carte: Boolean? = true) = TicketFiche(
         date = LocalDate.of(2026, 12, 10),
         heure = LocalTime.of(14, 32),
         lieu = lieu,
@@ -147,11 +147,11 @@ class TicketsStoreTest {
     @Test
     fun renameKey_deplaceLaFicheEtLibereLAncienneCle() {
         TicketsStore.writeFile(file, mapOf("2026-12-10_ESSO.jpg" to fiche(), "autre.jpg" to fiche(lieu = "Parking")))
-        assertTrue(TicketsStore.renameKey(file, "2026-12-10_ESSO.jpg", "2026-12-10_ESSO LA CIOTAT.jpg"))
+        assertTrue(TicketsStore.renameKey(file, "2026-12-10_ESSO.jpg", "2026-12-10_ESSO VILLE.jpg"))
         val relu = TicketsStore.readFile(file)
         assertFalse(relu.containsKey("2026-12-10_ESSO.jpg"))
-        assertEquals("Esso La Ciotat", relu["2026-12-10_ESSO LA CIOTAT.jpg"]!!.lieu)
-        assertEquals(setOf("2026-12-10_ESSO LA CIOTAT.jpg", "autre.jpg"), relu.keys)
+        assertEquals("Esso Ville", relu["2026-12-10_ESSO VILLE.jpg"]!!.lieu)
+        assertEquals(setOf("2026-12-10_ESSO VILLE.jpg", "autre.jpg"), relu.keys)
     }
 
     @Test

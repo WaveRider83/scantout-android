@@ -85,7 +85,7 @@ object NdfName {
     // ---------------------------------------------------------------- proposition
 
     /**
-     * Nom proposé pour une capture NDF : `2026-11-04_CHU-GROUPE`.
+     * Nom proposé pour une capture NDF : `2026-11-04_CHU`.
      *
      * @param texteOcr texte OCR de la capture (peut être `null` : rien à lire).
      * @param dateDefaut date de repli quand l'OCR n'en porte pas (date EXIF/mtime de la capture).

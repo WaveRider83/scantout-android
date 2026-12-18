@@ -73,7 +73,7 @@ class ExportBackgroundTest {
     fun le_html_genere_porte_l_horodatage_de_generation() {
         val label = generatedStampLabel(date(2026, 12, 18, 14, 5))
         val html = com.ric.scantoutv5.receipt.RecapHtml.renderCapture(
-            titre = "CHU Nimes",
+            titre = "SITE ALPHA",
             sections = emptyList(),
             genereLe = label,
         )

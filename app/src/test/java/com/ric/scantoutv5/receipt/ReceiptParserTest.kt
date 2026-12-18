@@ -12,8 +12,8 @@ import java.time.LocalTime
 import java.time.YearMonth
 
 /**
- * Verrouille le parseur sur les 3 tickets réels du prototype validé (Esso La Ciotat,
- * 2 parkings CHU Nîmes) + les règles qui ont chacune corrigé un échec réel.
+ * Verrouille le parseur sur les 3 tickets réels du prototype validé (station-service,
+ * 2 parkings) + les règles qui ont chacune corrigé un échec réel.
  *
  * Fixtures = textes OCR réels, versionnés dans `qa/ndf-fixtures/` (extraits du prototype, pas
  * retapés). Le parseur est du Kotlin pur : ces tests tournent en JVM, sans Android.
@@ -37,7 +37,7 @@ class ReceiptParserTest {
     fun esso_LaCiotat() {
         val r = ReceiptParser.parse(fixture("esso.txt"))
 
-        assertEquals("La Ciotat", r.lieu)
+        assertEquals("ESSO", r.lieu)
         assertEquals("STATION ESSO des FRERES LUMIERES", r.lieuBrut)
         assertEquals("La Ciotat", r.ville)          // déduite de « 13600 LA CIOTAT »
         assertEquals(Categorie.STATION_SERVICE, r.categorie)
@@ -61,11 +61,11 @@ class ReceiptParserTest {
     fun chu_440() {
         val r = ReceiptParser.parse(fixture("chu_440.txt"))
 
-        assertEquals("CHU Nîmes", r.lieu)
+        assertEquals("CHU", r.lieu)
         assertEquals("GROUPE CHU P4 P7", r.lieuBrut)
         assertEquals(Categorie.PARKING, r.categorie)
         assertEquals("Parking", r.type)
-        assertEquals("Nîmes", r.ville)              // certaine via la table (aucun code postal sur ces tickets)
+        assertNull(r.ville)                        // plus de table de villes : aucune déduction possible
         assertEquals(LocalDate.of(2026, 12, 4), r.date)
         assertEquals(YearMonth.of(2026, 12), r.mois)
         // Date d'entrée, pas la date de paiement.
@@ -81,7 +81,7 @@ class ReceiptParserTest {
     fun chu_1000() {
         val r = ReceiptParser.parse(fixture("chu_1000.txt"))
 
-        assertEquals("CHU Nîmes", r.lieu)
+        assertEquals("CHU", r.lieu)
         assertEquals(Categorie.PARKING, r.categorie)
         assertEquals(LocalDate.of(2026, 12, 1), r.date)
         assertEquals(LocalTime.of(9, 25), r.heure)
@@ -157,7 +157,7 @@ class ReceiptParserTest {
     @Test
     fun tvaAvecPourcent_produitTauxEtMontant() {
         val texte = """
-            GROUPE
+            PARKING ALPHA
             Montant Transaction EUR 12,00
             (dont TVA 20% EUR 2,00)
             (dont TVA 5,5% EUR 0,55)
@@ -243,7 +243,7 @@ class ReceiptParserTest {
     fun montantJamaisLePlusGrandNombre() {
         // Un ticket avec un montant de pénalité plus élevé que le total payé.
         val texte = """
-            GROUPE
+            PARKING ALPHA
             Park de stationnement
             Forfait depassement 25,00
             Montant Transaction EUR 4,40

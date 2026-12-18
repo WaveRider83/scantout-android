@@ -46,7 +46,7 @@ class NdfGroupeTest {
     @Test
     fun propositions_dejaAuFormat_neSontJamaisProposees() {
         val p = NdfGroupe.propositions(
-            listOf(CaptureNdfGroupe("2026-11-04_LA-CIOTAT.jpg", texteEsso)),
+            listOf(CaptureNdfGroupe("2026-11-04_ESSO.jpg", texteEsso)),
         )
         assertEquals(1, p.size)
         assertNull(p[0].nomPropose)
@@ -56,7 +56,7 @@ class NdfGroupeTest {
     @Test
     fun propositions_horsFormat_dateEtLieuDepuisOcr() {
         val p = NdfGroupe.propositions(listOf(CaptureNdfGroupe("IMG_0421.jpg", texteEsso)))
-        assertEquals("2026-11-04_LA-CIOTAT", p[0].nomPropose)
+        assertEquals("2026-11-04_ESSO", p[0].nomPropose)
         assertTrue(p[0].aAppliquer)
     }
 
@@ -65,7 +65,7 @@ class NdfGroupeTest {
         val p = NdfGroupe.propositions(
             listOf(CaptureNdfGroupe("scan_1.jpg", "ESSO LA CIOTAT\nTOTAL TTC 8,58", LocalDate.of(2026, 12, 1))),
         )
-        assertEquals("2026-12-01_LA-CIOTAT", p[0].nomPropose)
+        assertEquals("2026-12-01_ESSO", p[0].nomPropose)
     }
 
     @Test
@@ -89,17 +89,17 @@ class NdfGroupeTest {
                 CaptureNdfGroupe("IMG_2.jpg", texteEsso),
             ),
         )
-        assertEquals("2026-11-04_LA-CIOTAT", p[0].nomPropose)
-        assertEquals("2026-11-04_LA-CIOTAT_2", p[1].nomPropose)
+        assertEquals("2026-11-04_ESSO", p[0].nomPropose)
+        assertEquals("2026-11-04_ESSO_2", p[1].nomPropose)
     }
 
     @Test
     fun propositions_collisionAvecNomExistant_suffixe_2() {
         val p = NdfGroupe.propositions(
             listOf(CaptureNdfGroupe("IMG_1.jpg", texteEsso)),
-            nomsPris = listOf("2026-11-04_LA-CIOTAT.jpg"),
+            nomsPris = listOf("2026-11-04_ESSO.jpg"),
         )
-        assertEquals("2026-11-04_LA-CIOTAT_2", p[0].nomPropose)
+        assertEquals("2026-11-04_ESSO_2", p[0].nomPropose)
     }
 
     @Test

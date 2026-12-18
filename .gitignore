@@ -25,3 +25,14 @@ qa/
 
 # Captures d'écran de test : peuvent contenir des données réelles (SN, clients)
 docs/tests/captures/
+
+# Rapports de test : nomment les groupes réels (clients, lieux, personnes) — jamais sur GitHub
+docs/tests/
+
+# Pièces produites par l'app (plans, lots, exports) — ne sortent jamais du téléphone
+*.zip
+*.pdf
+scans/
+exports/
+publish/
+

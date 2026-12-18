@@ -19,7 +19,7 @@ class RecapHtmlTest {
         lieu: String? = "ESSO",
         ttc: Double? = 42.5,
         tva: List<TicketsTva> = listOf(TicketsTva(20.0, 7.08), TicketsTva(5.5, 0.42)),
-    ) = TicketFiche(date = date, heure = heure, lieu = lieu, ville = "Nîmes", type = "Carburant",
+    ) = TicketFiche(date = date, heure = heure, lieu = lieu, ville = "Ville", type = "Carburant",
         ttc = ttc, tvaParTaux = tva, carte = true, refExterne = "T-001")
 
     @Test
@@ -43,7 +43,7 @@ class RecapHtmlTest {
     @Test
     fun rendu_inclutImageMontantTvaEtNotes() {
         val html = RecapHtml.render(
-            titre = "Nîmes décembre",
+            titre = "Décembre",
             sections = listOf(
                 HtmlSection(
                     titre = null,

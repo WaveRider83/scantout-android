@@ -25,9 +25,9 @@ class ExportPlanTreeTest {
 
     @Test
     fun un_groupe_vide_donne_quand_meme_un_dossier() {
-        val plans = planExportTree(listOf(group("a", "CHU Nimes")))
+        val plans = planExportTree(listOf(group("a", "SITE ALPHA")))
         assertEquals(listOf("a"), plans.map { it.id })
-        assertEquals(listOf(listOf("CHU Nimes")), plans.map { it.crumbs })
+        assertEquals(listOf(listOf("SITE ALPHA")), plans.map { it.crumbs })
         assertTrue(plans.first().isEmpty)
     }
 
