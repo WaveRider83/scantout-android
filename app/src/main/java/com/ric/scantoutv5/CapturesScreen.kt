@@ -931,15 +931,26 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                 // ou source des images intégrées au PDF et au HTML.
                 Spacer(Modifier.height(8.dp))
                 Text("Images", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                // Flux sans poids : chaque pastille garde la largeur de son libellé et passe à la
-                // ligne suivante plutôt que d'être tronquée (« Les deux » coupé = hors sujet).
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Pastilles compactes (padding 8 dp au lieu des 24 dp d'un FilterChip) : les trois
+                // choix tiennent sur UNE ligne du dialogue, aucun libellé tronqué.
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     ImageSet.entries.forEach { s ->
-                        FilterChip(
-                            selected = images == s,
-                            onClick = { images = s; Settings.setShareImageSet(context, s) },
-                            label = { Text(s.label, fontSize = 12.sp, maxLines = 1) },
-                            modifier = Modifier.semantics { contentDescription = "Images : ${s.label}" },
+                        val on = images == s
+                        Text(
+                            s.label,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            fontWeight = if (on) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
+                            color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    else MaterialTheme.colorScheme.surfaceVariant
+                                )
+                                .clickable { images = s; Settings.setShareImageSet(context, s) }
+                                .padding(horizontal = 8.dp, vertical = 7.dp)
+                                .semantics { contentDescription = "Images : ${s.label}" },
                         )
                     }
                 }
