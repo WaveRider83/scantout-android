@@ -273,41 +273,6 @@ private enum class PdfLayout(val key: String, val cols: Int, val rows: Int) {
 }
 
 /**
- * Format de partage (carte NDF 11). Le dernier choix est mémorisé dans [Settings.shareFormat] et
- * pré-sélectionné à la réouverture du dialogue.
- *
- * [requiresFiles] : format impossible sans capture (Image). [usesOcr] : le texte OCR entre dans le
- * livrable, donc l'analyse des captures sans OCR est proposée avant l'export.
- */
-internal enum class ShareFormat(
-    val key: String,
-    val label: String,
-    val aide: String,
-    val requiresFiles: Boolean = false,
-    val usesOcr: Boolean = false,
-    val requiresGroupBranch: Boolean = false,
-) {
-    IMAGE("image", "Image", "Captures en JPEG ; texte OCR et notes dans le corps du message.", requiresFiles = true),
-    PDF("pdf", "PDF", "Une page par capture : image, texte OCR et notes."),
-    TEXTE("texte", "Texte", "Texte seul : OCR et notes, aucune pièce jointe.", usesOcr = true),
-    HTML("html", "HTML", "Récapitulatif autonome : images, montants, TVA et notes.", usesOcr = true),
-    FICHIERS(
-        "fichiers", "Fichiers du groupe",
-        "Un envoi : les images originales, le texte OCR (.txt) de chaque capture et le récap HTML.",
-        usesOcr = true, requiresGroupBranch = true,
-    ),
-    ZIP(
-        "zip", "ZIP",
-        "Une archive : le lot du groupe avec ses dossiers, pour un stockage qui ne reçoit qu'un fichier.",
-        usesOcr = true, requiresGroupBranch = true,
-    );
-
-    companion object {
-        fun fromKey(k: String?): ShareFormat = entries.firstOrNull { it.key == k } ?: PDF
-    }
-}
-
-/**
  * Style HTML effectif : préférence explicite respectée (date de l'incohérence « ndf sans fiche » -> capture),
  * sinon auto : « ndf » seulement si la sélection contient au moins une fiche NDF.
  */

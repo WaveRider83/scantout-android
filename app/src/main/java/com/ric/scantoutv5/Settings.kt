@@ -353,13 +353,15 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_PDF_QUALITY, value).apply()
 
     /**
-     * Dernier format de partage choisi (carte NDF 11) : "image", "pdf", "texte" ou "html".
-     * Défaut "pdf" (l'ancien bouton principal). Une valeur inconnue retombe sur le défaut.
+     * Dernier format de partage choisi (carte NDF 11) : la clé d'un [ShareFormat].
+     *
+     * La validation passe par [ShareFormat.fromKey] : il n'y a **pas** de liste de clés en double
+     * ici, donc un format ajouté (Fichiers du groupe, ZIP… ) se mémorise sans autre changement.
      */
-    fun shareFormat(context: Context): String {
-        val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SHARE_FORMAT, "pdf")
-        return if (v in setOf("image", "pdf", "texte", "html")) v!! else "pdf"
-    }
+    fun shareFormat(context: Context): String =
+        ShareFormat.fromKey(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SHARE_FORMAT, null),
+        ).key
 
     /**
      * Style d'export HTML : « capture » (mise en page façon PDF), « ndf » (récap notes de frais),
