@@ -18,7 +18,7 @@ import java.util.Locale
  * Ce fichier contient la logique PURE de ce partage : liste des fichiers réellement présents,
  * type MIME réel, action (`ACTION_SEND` ou `ACTION_SEND_MULTIPLE`), URI `FileProvider` et poids
  * total. Aucun import Android : tout est vérifiable en JVM (PublishShareTest).
- * Le rendu Compose (GroupPublishSection.kt) et l'`Intent` (PublishToCloud.kt) ne font que brancher
+ * Le rendu Compose et l'`Intent` (PublishToCloud.kt) ne font que brancher
  * ces décisions.
  */
 /**
