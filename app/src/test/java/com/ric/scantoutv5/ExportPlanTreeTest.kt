@@ -183,7 +183,7 @@ class ExportPlanTreeTest {
     // ---- archive : le groupe coché est la racine, ses parents n'existent pas ----
 
     @Test
-    fun l_archive_demarre_au_groupe_coche_et_non_a_sa_racine() {
+    fun un_seul_groupe_donne_son_contenu_a_la_racine_sans_dossier_a_son_nom() {
         val plans = planExportTree(
             listOf(
                 group("s", "secteur A", createdAt = 1),
@@ -193,7 +193,8 @@ class ExportPlanTreeTest {
             ),
         )
         val rel = plansRelatifs(plans, listOf("g"))
-        assertEquals(listOf(listOf("secteur B")), rel.map { it.crumbs })
+        // Ni « secteur A », ni « secteur B » : l'archive s'appelle déjà comme le groupe.
+        assertEquals(listOf(emptyList<String>()), rel.map { it.crumbs })
         assertEquals(listOf("g"), rel.map { it.id })
     }
 
@@ -208,9 +209,9 @@ class ExportPlanTreeTest {
             ),
         )
         val rel = plansRelatifs(plans, listOf("g"))
-        assertEquals(listOf(listOf("Groupe"), listOf("Groupe", "Enfant")), rel.map { it.crumbs })
-        // Les ancêtres ne sont plus des dossiers de l'archive, même en préfixe.
-        assertTrue(rel.none { it.crumbs.firstOrNull() == "Racine" })
+        // Le sous-groupe garde son nom, sans le groupe coché au-dessus ni les ancêtres.
+        assertEquals(listOf(emptyList<String>(), listOf("Enfant")), rel.map { it.crumbs })
+        assertTrue(rel.none { it.crumbs.contains("Racine") || it.crumbs.contains("Groupe") })
     }
 
     @Test

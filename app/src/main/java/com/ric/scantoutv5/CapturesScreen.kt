@@ -2332,7 +2332,10 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         val dir = CapturesStore.scansDir(context)
         val subs = subtreeGroups(g)
         val files = subs.flatMap { it.pages.map { p -> File(dir, p) } }.filter { it.exists() }
-        return files to subs.map { it.id }
+        // Une seule cible : le groupe demandé. Les sous-groupes sont déjà couverts par la portée
+        // (`plansFor`), et les énumérer ici ferait croire à un partage multi-groupes — d'où un
+        // dossier par groupe au lieu du contenu directement dans l'archive.
+        return files to listOf(g.id)
     }
 
     val current = selected

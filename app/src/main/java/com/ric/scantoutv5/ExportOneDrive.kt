@@ -214,10 +214,12 @@ object ExportOneDrive {
         }
 
     /**
-     * « Partager en ZIP » : le lot d'un groupe mis en archive — **exactement l'arborescence de la
-     * synchro locale**, parce que c'est le même plan (`subtreePlans`) et les mêmes règles :
+     * « Partager en ZIP » : le lot d'un groupe mis en archive, **sans les ancêtres** du groupe
+     * choisi — les parents n'ont pas été demandés.
      *
-     *  - un dossier par groupe, au chemin complet (`<Groupe>/<Sous-groupe>/…`) ;
+     *  - un seul groupe coché : son contenu est **directement à la racine** de l'archive (ses
+     *    sous-dossiers gardent leur nom), l'archive portant déjà le nom du groupe ;
+     *  - plusieurs groupes cochés : un dossier à leur nom, sinon les contenus se mélangeraient ;
      *  - pour chaque groupe : les images selon [set] (`flatName`, `_c` à côté de son original),
      *    le `.txt` OCR de chaque capture, le HTML de synthèse et la fiche PDF du groupe ;
      *  - noms **non datés** : la date de prise est portée par le fichier, pas par son nom
@@ -304,7 +306,7 @@ object ExportOneDrive {
                 if (bytes != null) {
                     val f = File(work, "${plan.id}.pdf")
                     if (runCatching { f.writeBytes(bytes) }.isSuccess) {
-                        val name = PublishShare.fileName(plan.crumbs)
+                        val name = PublishShare.fileName(plan.nomArchive())
                         items += PublishItem(f, name, "application/pdf", plan.id, plan.name, crumbs)
                     }
                 }
@@ -586,11 +588,11 @@ object ExportOneDrive {
             val tPdf = System.nanoTime()
             val fiche = buildFichePdf(
                 context,
-                listOf(GroupExport(plan.crumbs.joinToString("/"), validated.map { File(originals, it) }, plan.notes, plan.id)),
+                listOf(GroupExport(plan.nomArchive().joinToString(" - "), validated.map { File(originals, it) }, plan.notes, plan.id)),
             )
             var outcome: WriteOutcome? = null
             if (fiche != null) {
-                val pdfName = PublishShare.fileName(plan.crumbs)
+                val pdfName = PublishShare.fileName(plan.nomArchive())
                 // Fiche regénérée (elle porte « Générée le … ») : toujours réécrite.
                 outcome = writeBytes(context, dir, pdfName, "application/pdf", fiche, alwaysRewrite = true, index = index, stats = stats)
                 emit()
@@ -686,13 +688,21 @@ object ExportOneDrive {
      * emporte les mêmes contenus que l'export local). `null` = aucune capture validée, on n'invente
      * pas de fiche.
      */
+    /**
+     * Nom du groupe dans l'archive : son chemin relatif, ou son nom seul quand il est coché
+     * seul (le chemin est alors vide : son contenu part à la racine du zip, mais le PDF et la
+     * fiche doivent quand même porter son nom).
+     */
+    private fun ExportGroupPlan.nomArchive(): List<String> =
+        crumbs.filter { it.isNotBlank() }.ifEmpty { listOf(name) }
+
     internal fun fichePdfForGroup(context: Context, groupId: String): FichePdf? {
         val plan = planGroups(context).firstOrNull { it.id == groupId } ?: return null
         val texts = OcrSelectionStore.allTexts(context)
         val originals = CapturesStore.scansDir(context)
         val validated = validatedPages(plan.pages, texts).map { File(originals, it) }.filter { it.isFile }
         if (validated.isEmpty()) return null
-        val path = plan.crumbs.joinToString("/")
+        val path = plan.nomArchive().joinToString(" - ")
         val bytes = buildFichePdf(context, listOf(GroupExport(path, validated, plan.notes, plan.id))) ?: return null
         return FichePdf(plan.id, path, bytes)
     }

@@ -526,7 +526,10 @@ fun GroupEditScreen(
             val sub = GroupsStore.subtree(context, group.id).map { it.second }
             val tree = listOf(group) + sub
             val files = tree.flatMap { it.pages.map { p -> File(scansDir, p) } }.filter { it.exists() }
-            ShareFormatDialog(files, tree.map { it.id }) { showShare = false }
+            // Une seule cible : ce groupe. `plansFor` étend déjà la portée à ses sous-groupes ;
+            // les énumérer ferait passer le partage pour un lot multi-groupes, donc un dossier
+            // par groupe dans l'archive au lieu du contenu du groupe à sa racine.
+            ShareFormatDialog(files, listOf(group.id)) { showShare = false }
         }
     }
 }

@@ -83,25 +83,34 @@ internal fun plansFor(plans: List<ExportGroupPlan>, groupIds: Collection<String>
 }
 
 /**
- * Même sélection, mais **sans les ancêtres** : le chemin de chaque groupe devient relatif au
- * groupe coché dont il descend. Choisir « secteur B » donne `secteur B/…`, pas
- * `secteur A/client/etablissement/secteur B/…` — les parents n'ont pas été demandés, ils
- * n'ont rien à faire dans l'archive.
+ * Même sélection, mais **sans le chemin de l'arbre** : les ancêtres du groupe coché n'ont rien à
+ * faire dans l'archive — ils n'ont pas été demandés.
  *
- * Le groupe le plus proche l'emporte, donc cocher un parent et son enfant ne recrée pas de
- * chemin en double. Deux groupes homonymes de branches différentes gardent chacun leur nom :
- * l'écriture ajoutera un suffixe plutôt que de fusionner deux contenus distincts.
+ * - un seul groupe coché : son contenu part directement à la racine de l'archive (ses
+ *   sous-dossiers gardent leur nom, lui-même n'apparaît pas) — l'archive s'appelle déjà comme
+ *   lui, un dossier du même nom ne ferait que doubler le répertoire au dézippage ;
+ * - plusieurs groupes cochés : chacun garde un dossier à son nom, sinon leurs contenus se
+ *   mélangeraient à la racine.
+ *
+ * Le groupe le plus haut l'emporte, donc cocher un parent et son enfant ne recrée pas de chemin
+ * en double.
  */
 internal fun plansRelatifs(plans: List<ExportGroupPlan>, groupIds: Collection<String>): List<ExportGroupPlan> {
     val choisis = plansFor(plans, groupIds).filter { it.id in groupIds }
     if (choisis.isEmpty()) return emptyList()
     val portee = plansFor(plans, groupIds)
+    val seul = choisis.size == 1
     return portee.map { p ->
         // Racine la moins profonde dont ce groupe descend : cocher un parent et son enfant garde
         // l'enfant à sa place sous le parent, au lieu d'en faire un second dossier de tête.
         val racine = choisis
             .filter { p.crumbs.size >= it.crumbs.size && p.crumbs.subList(0, it.crumbs.size) == it.crumbs }
             .minByOrNull { it.crumbs.size }
-        if (racine == null) p else p.copy(crumbs = p.crumbs.drop(racine.crumbs.size - 1))
+        val coupe = when {
+            racine == null -> 0
+            seul -> racine.crumbs.size
+            else -> racine.crumbs.size - 1
+        }
+        p.copy(crumbs = p.crumbs.drop(coupe))
     }
 }
