@@ -285,11 +285,17 @@ internal enum class ShareFormat(
     val aide: String,
     val requiresFiles: Boolean = false,
     val usesOcr: Boolean = false,
+    val requiresGroupBranch: Boolean = false,
 ) {
     IMAGE("image", "Image", "Captures en JPEG ; texte OCR et notes dans le corps du message.", requiresFiles = true),
     PDF("pdf", "PDF", "Une page par capture : image, texte OCR et notes."),
     TEXTE("texte", "Texte", "Texte seul : OCR et notes, aucune pièce jointe.", usesOcr = true),
-    HTML("html", "HTML", "Récapitulatif autonome : images, montants, TVA et notes.", usesOcr = true);
+    HTML("html", "HTML", "Récapitulatif autonome : images, montants, TVA et notes.", usesOcr = true),
+    FICHIERS(
+        "fichiers", "Fichiers du groupe",
+        "Un envoi : les images originales, le texte OCR (.txt) de chaque capture et le récap HTML.",
+        usesOcr = true, requiresGroupBranch = true,
+    );
 
     companion object {
         fun fromKey(k: String?): ShareFormat = entries.firstOrNull { it.key == k } ?: PDF
@@ -582,8 +588,24 @@ internal fun buildShareHtml(
     out
 }.getOrNull()
 
-private suspend fun shareCaptures(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280) {
+private suspend fun shareCaptures(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280, groupId: String? = null) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
+    // « Fichiers du groupe » : images originales + .txt OCR + HTML, préparés dans le staging de
+    // publication puis passés au sélecteur système (seule voie qui remplit un dossier cloud).
+    if (format == ShareFormat.FICHIERS) {
+        if (groupId == null) {
+            AppToast.post("Format réservé à un seul groupe")
+            return
+        }
+        val plan = withContext(Dispatchers.IO) { PublishToCloud.prepareFiles(context, groupId, files, baseName) }
+        if (plan.items.isEmpty()) {
+            AppToast.post("Aucun fichier à envoyer pour ce groupe")
+            return
+        }
+        AppToast.post("${plan.items.size} fichier(s) préparés — ${PublishShare.formatSize(PublishShare.totalBytes(plan.items))}")
+        if (!PublishToCloud.send(context, plan.items)) AppToast.post("Aucune application pour cet envoi")
+        return
+    }
     val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files, sections) }
     val safe = sanitizeFileName(baseName)
     if (format == ShareFormat.PDF) {
@@ -724,7 +746,7 @@ private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDis
     )
 }
 
-private suspend fun saveToPhone(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): Boolean = withContext(Dispatchers.IO) {
+private suspend fun saveToPhone(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280, groupId: String? = null): Boolean = withContext(Dispatchers.IO) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return@withContext false
     val safe = sanitizeFileName(baseName)
     fun putFile(displayName: String, mime: String, source: File): Boolean = runCatching {
@@ -777,6 +799,14 @@ private suspend fun saveToPhone(context: android.content.Context, files: List<Fi
                 ok
             }
         }
+        ShareFormat.FICHIERS -> {
+            // Même lot que le partage (images originales + .txt OCR + HTML), enregistré à plat
+            // dans Téléchargements/Scantout : la destination locale ne sait pas créer d'arborescence.
+            val gid = groupId ?: return@withContext false
+            val plan = PublishToCloud.prepareFiles(context, gid, files, safe)
+            if (plan.items.isEmpty()) return@withContext false
+            plan.items.all { putFile(it.name, it.mime, it.file) }
+        }
     }
 }
 
@@ -800,6 +830,15 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     // Format du partage (NDF 11) : menu déroulant, dernier choix mémorisé et pré-sélectionné.
     var format by remember { mutableStateOf(ShareFormat.fromKey(Settings.shareFormat(context))) }
     var formatOpen by remember { mutableStateOf(false) }
+    // Groupe d'accroche du format « Fichiers du groupe » : la racine de la branche sélectionnée
+    // (fiche d'un groupe = lui + ses sous-groupes). Calculé hors main thread : une sélection
+    // hétérogène n'a pas de dossier commun et le format reste indisponible.
+    var branchGroupId by remember(groupIds) { mutableStateOf(groupIds.singleOrNull()) }
+    LaunchedEffect(groupIds) {
+        branchGroupId = withContext(Dispatchers.IO) {
+            PublishShare.branchRoot(PublishToCloud.refs(GroupsStore.list(context)), groupIds)
+        }
+    }
     var pdfLayoutKey by remember { mutableStateOf(Settings.pdfLayout(context)) }
     var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
     // Le style « Note de frais » n'est proposé que si la sélection contient au moins un fichier avec fiche NDF.
@@ -832,9 +871,18 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                     )
                     ExposedDropdownMenu(expanded = formatOpen, onDismissRequest = { formatOpen = false }) {
                         ShareFormat.entries.forEach { f ->
-                            val indisponible = f.requiresFiles && files.isEmpty()
+                            val indisponible = (f.requiresFiles && files.isEmpty()) ||
+                                (f.requiresGroupBranch && branchGroupId == null)
                             DropdownMenuItem(
-                                text = { Text(if (indisponible) "${f.label} (captures requises)" else f.label) },
+                                text = {
+                                    Text(
+                                        when {
+                                            f.requiresGroupBranch && branchGroupId == null -> "${f.label} (un seul groupe)"
+                                            indisponible -> "${f.label} (captures requises)"
+                                            else -> f.label
+                                        }
+                                    )
+                                },
                                 enabled = !indisponible,
                                 onClick = {
                                     format = f
@@ -911,7 +959,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                         }
                     }
                 }
-                if (format == ShareFormat.PDF || format == ShareFormat.HTML) {
+                if (format == ShareFormat.PDF || format == ShareFormat.HTML || format == ShareFormat.FICHIERS) {
                     Spacer(Modifier.height(4.dp))
                     Text("Qualité", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -926,9 +974,10 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
             fun startExport(toPhone: Boolean) {
                 if (analyzing) return
                 val fmt = format
+                val gid = branchGroupId
                 analyzing = true
                 if (fmt == ShareFormat.PDF) AppToast.post("Génération du PDF…")
-                if (fmt == ShareFormat.HTML) AppToast.post("Génération du HTML…")
+                if (fmt == ShareFormat.HTML || fmt == ShareFormat.FICHIERS) AppToast.post("Génération du HTML…")
                 val needOcr = fmt.usesOcr && analyzeMissing && missingOcr > 0
                 if (!toPhone && !needOcr) onDismiss()
                 appShareScope.launch {
@@ -936,12 +985,12 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                         analyzeMissingOcr(context, files) { done, total -> analyzeProgress = done to total }
                     }
                     if (toPhone) {
-                        val ok = saveToPhone(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
+                        val ok = saveToPhone(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality, gid)
                         AppToast.post(if (ok) "Enregistré dans Téléchargements/Scantout" else "Échec de l'enregistrement")
                         if (ok) onDismiss() else analyzing = false
                     } else {
                         onDismiss()
-                        shareCaptures(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality)
+                        shareCaptures(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality, gid)
                     }
                 }
             }

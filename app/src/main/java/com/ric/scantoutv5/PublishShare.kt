@@ -272,10 +272,55 @@ object PublishShare {
         return out
     }
 
+    /**
+     * Copie dans [staging] les ORIGINAUX d'un lot — **sans** les versions compressées `_c`.
+     *
+     * C'est le contenu images du format de partage « Fichiers du groupe » : un seul jeu d'images
+     * (les originaux, copiés binairement donc EXIF intact), les `.txt` OCR et le HTML de synthèse
+     * venant à côté. Une capture absente de `scans/` est ignorée (aucune entrée inventée) et aucun
+     * fichier source n'est modifié ni déplacé.
+     */
+    fun stageOriginals(pages: List<String>, originals: File, staging: File): List<File> {
+        staging.mkdirs()
+        val out = mutableListOf<File>()
+        for (page in pages) {
+            val original = File(originals, page)
+            if (!original.isFile || !original.canRead()) continue
+            val dst = File(staging, flatName(page))
+            if (runCatching { original.copyTo(dst, overwrite = true) }.isSuccess) out += dst
+        }
+        return out
+    }
+
     /** Chemin visé tel qu'affiché ; `null`/vide = envoi à plat (sauvegarde complète). */
     fun targetPath(segments: List<String>?): String =
         if (segments.isNullOrEmpty()) "$ROOT_PLACEHOLDER (à plat)"
         else "$ROOT_PLACEHOLDER/" + segments.joinToString("/")
+
+    /**
+     * Groupe d'accroche d'un lot de partage : si [ids] forme une BRANCHE de l'arbre (un groupe et
+     * ses descendants, cas de la fiche d'un groupe), rend l'identifiant de la racine de cette
+     * branche. Une sélection hétérogène (plusieurs branches sans ancêtre commun) rend `null` :
+     * aucun dossier ne peut alors porter le lot, le format « Fichiers du groupe » est indisponible.
+     */
+    fun branchRoot(groups: List<GroupRef>, ids: List<String>): String? {
+        val byId = groups.associateBy { it.id }
+        val set = ids.filter { byId.containsKey(it) }.distinct()
+        if (set.isEmpty()) return null
+        fun ancestorsOf(id: String): Set<String> {
+            val out = mutableSetOf<String>()
+            var cur = byId[id]
+            var guard = 0
+            while (cur != null && guard++ < MAX_DEPTH) {
+                out += cur.id
+                cur = cur.parentId?.let { byId[it] }
+            }
+            return out
+        }
+        val ancestors = set.associateWith { ancestorsOf(it) }
+        val roots = set.filter { candidate -> set.all { ancestors[it]!!.contains(candidate) } }
+        return roots.singleOrNull()
+    }
 
     /** Fil d'Ariane d'un groupe, parents d'abord ; liste vide si l'identifiant est inconnu. */
     fun breadcrumb(groups: List<GroupRef>, id: String?): List<String> {

@@ -102,6 +102,52 @@ object PublishToCloud {
     }.getOrElse { Plan(null, null, emptyList()) }
 
     /**
+     * Prépare le lot du format de partage « Fichiers du groupe » : les images ORIGINALES des
+     * captures demandées (aucune version `_c`), le `.txt` du texte OCR de chaque capture et le
+     * HTML de synthèse. **Pas de fiche PDF** — dans le menu de partage, c'est le format « PDF »
+     * qui la porte.
+     *
+     * `files` est la sélection réelle (ordre affiché à l'écran) ; le groupe ne sert qu'au nom du
+     * HTML et au chemin annoncé. Une capture sans OCR n'écrit pas de `.txt` vide.
+     */
+    fun prepareFiles(context: Context, groupId: String, files: List<File>, baseName: String): Plan = runCatching {
+        val dir = File(context.filesDir, PublishShare.DIR).apply { mkdirs() }
+        // Le staging ne contient QUE le lot courant (copies générées par l'app, jamais les captures).
+        runCatching { dir.listFiles()?.forEach { it.delete() } }
+        val staged = mutableListOf<PublishItem>()
+
+        val groups = GroupsStore.list(context)
+        val breadcrumb = PublishShare.breadcrumb(refs(groups), groupId)
+        val folder = PublishShare.segments(breadcrumb)
+        val groupName = breadcrumb.lastOrNull()
+
+        val pages = files.map { it.name }
+        val copies = PublishShare.stageOriginals(pages, CapturesStore.scansDir(context), dir)
+        staged += PublishShare.plan(copies, groupId, groupName, folder)
+
+        val texts = OcrSelectionStore.allTexts(context)
+        for (page in pages) {
+            val txt = texts[page]?.trim()
+            if (txt.isNullOrEmpty()) continue
+            val stem = page.substringBeforeLast('.', page)
+            val out = File(dir, PublishShare.flatName("$stem.txt"))
+            if (runCatching { out.writeText(txt, Charsets.UTF_8) }.isSuccess) {
+                staged += PublishShare.plan(listOf(out), groupId, groupName, folder)
+            }
+        }
+
+        val html = buildShareHtml(context, files, baseName.ifBlank { groupName ?: "groupe" })
+        if (html != null) {
+            val out = File(dir, PublishShare.flatName(html.name))
+            if (runCatching { html.copyTo(out, overwrite = true) }.isSuccess) {
+                staged += PublishShare.plan(listOf(out), groupId, groupName, folder)
+            }
+        }
+
+        Plan(folder, groupName, staged)
+    }.getOrElse { Plan(null, null, emptyList()) }
+
+    /**
      * Intent de partage : `ACTION_SEND` pour un seul fichier, `ACTION_SEND_MULTIPLE` au-delà,
      * type réel du lot (commun, sinon le générique tous-types), URI `FileProvider` en lecture seule.
      *
