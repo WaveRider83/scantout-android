@@ -81,3 +81,27 @@ internal fun plansFor(plans: List<ExportGroupPlan>, groupIds: Collection<String>
     }
     return plans.filter { p -> garde.any { it.id == p.id } }
 }
+
+/**
+ * Même sélection, mais **sans les ancêtres** : le chemin de chaque groupe devient relatif au
+ * groupe coché dont il descend. Choisir « secteur B » donne `secteur B/…`, pas
+ * `secteur A/client/etablissement/secteur B/…` — les parents n'ont pas été demandés, ils
+ * n'ont rien à faire dans l'archive.
+ *
+ * Le groupe le plus proche l'emporte, donc cocher un parent et son enfant ne recrée pas de
+ * chemin en double. Deux groupes homonymes de branches différentes gardent chacun leur nom :
+ * l'écriture ajoutera un suffixe plutôt que de fusionner deux contenus distincts.
+ */
+internal fun plansRelatifs(plans: List<ExportGroupPlan>, groupIds: Collection<String>): List<ExportGroupPlan> {
+    val choisis = plansFor(plans, groupIds).filter { it.id in groupIds }
+    if (choisis.isEmpty()) return emptyList()
+    val portee = plansFor(plans, groupIds)
+    return portee.map { p ->
+        // Racine la moins profonde dont ce groupe descend : cocher un parent et son enfant garde
+        // l'enfant à sa place sous le parent, au lieu d'en faire un second dossier de tête.
+        val racine = choisis
+            .filter { p.crumbs.size >= it.crumbs.size && p.crumbs.subList(0, it.crumbs.size) == it.crumbs }
+            .minByOrNull { it.crumbs.size }
+        if (racine == null) p else p.copy(crumbs = p.crumbs.drop(racine.crumbs.size - 1))
+    }
+}

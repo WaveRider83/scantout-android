@@ -157,7 +157,7 @@ object ExportOneDrive {
     /** Poids du lot d'une sélection de groupes (chacun avec ses sous-groupes) pour [set]. */
     suspend fun lotSize(context: Context, groupIds: Collection<String>, set: ImageSet): LotSize =
         withContext(Dispatchers.IO) {
-            val plans = plansFor(planGroups(context), groupIds)
+            val plans = plansRelatifs(planGroups(context), groupIds)
             val texts = OcrSelectionStore.allTexts(context)
             val originals = CapturesStore.scansDir(context)
             val optDir = CapturesStore.optDir(context)
@@ -235,7 +235,7 @@ object ExportOneDrive {
     ): ZipLot = withContext(Dispatchers.IO) {
         // Portée = la sélection, pas sa racine : l'utilisateur qui ne coche que le sous-groupe « B » n'expédie
         // pas la racine « A » en entier. Chaque groupe coche emmène ses sous-groupes, comme la synchro.
-        val plans = plansFor(planGroups(context), groupIds)
+        val plans = plansRelatifs(planGroups(context), groupIds)
         if (plans.isEmpty()) return@withContext ZipLot(null, 0, 0, 0, 0)
         val texts = OcrSelectionStore.allTexts(context)
         val originals = CapturesStore.scansDir(context)

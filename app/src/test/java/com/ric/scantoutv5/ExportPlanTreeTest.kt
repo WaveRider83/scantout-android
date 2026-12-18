@@ -180,6 +180,66 @@ class ExportPlanTreeTest {
         assertEquals(listOf("b", "z"), plansFor(plans, listOf("z", "b")).map { it.id })
     }
 
+    // ---- archive : le groupe coché est la racine, ses parents n'existent pas ----
+
+    @Test
+    fun l_archive_demarre_au_groupe_coche_et_non_a_sa_racine() {
+        val plans = planExportTree(
+            listOf(
+                group("s", "secteur A", createdAt = 1),
+                group("a", "client", parent = "s", createdAt = 2),
+                group("c", "etablissement", parent = "a", createdAt = 3),
+                group("g", "secteur B", parent = "c", createdAt = 4),
+            ),
+        )
+        val rel = plansRelatifs(plans, listOf("g"))
+        assertEquals(listOf(listOf("secteur B")), rel.map { it.crumbs })
+        assertEquals(listOf("g"), rel.map { it.id })
+    }
+
+    @Test
+    fun les_descendants_gardent_leur_chemin_relatif_au_groupe_coche() {
+        val plans = planExportTree(
+            listOf(
+                group("r", "Racine", createdAt = 1),
+                group("p", "Parent", parent = "r", createdAt = 2),
+                group("g", "Groupe", parent = "p", createdAt = 3),
+                group("e", "Enfant", parent = "g", createdAt = 4),
+            ),
+        )
+        val rel = plansRelatifs(plans, listOf("g"))
+        assertEquals(listOf(listOf("Groupe"), listOf("Groupe", "Enfant")), rel.map { it.crumbs })
+        // Les ancêtres ne sont plus des dossiers de l'archive, même en préfixe.
+        assertTrue(rel.none { it.crumbs.firstOrNull() == "Racine" })
+    }
+
+    @Test
+    fun cocher_deux_groupes_garde_leurs_noms_a_chacun_sans_leurs_parents() {
+        val plans = planExportTree(
+            listOf(
+                group("r", "Racine", createdAt = 1),
+                group("x", "X", parent = "r", createdAt = 2),
+                group("y", "Y", parent = "r", createdAt = 3),
+            ),
+        )
+        val rel = plansRelatifs(plans, listOf("x", "y"))
+        assertEquals(listOf(listOf("X"), listOf("Y")), rel.map { it.crumbs })
+    }
+
+    @Test
+    fun cocher_un_parent_et_son_enfant_ne_double_pas_le_chemin() {
+        val plans = planExportTree(
+            listOf(
+                group("r", "Racine", createdAt = 1),
+                group("x", "X", parent = "r", createdAt = 2),
+                group("y", "Y", parent = "x", createdAt = 3),
+            ),
+        )
+        val rel = plansRelatifs(plans, listOf("x", "y"))
+        assertEquals(listOf(listOf("X"), listOf("X", "Y")), rel.map { it.crumbs })
+        assertEquals(listOf("x", "y"), rel.map { it.id })
+    }
+
     @Test
     fun un_sous_arbre_borne_le_chemin_et_ne_confond_pas_deux_freres_de_meme_nom() {
         // Deux « B » sous deux parents différents : le sous-arbre d'un seul ne doit pas emporter
