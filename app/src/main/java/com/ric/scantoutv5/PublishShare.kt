@@ -292,6 +292,35 @@ object PublishShare {
         return out
     }
 
+    /**
+     * Copie dans [staging] les images de [pages] selon [set] : fichiers de `scans/` (originaux),
+     * fichiers de `scans_opt/` déposés sous leur nom `_c`, ou les deux.
+     *
+     * Un original absent est ignoré ; un dérivé manquant ne remplace JAMAIS l'original (il n'y a
+     * pas de repli silencieux : le lot ne contient que ce qui existe réellement).
+     */
+    fun stageSet(pages: List<String>, originals: File, compressed: File, staging: File, set: ImageSet): List<File> {
+        staging.mkdirs()
+        val out = mutableListOf<File>()
+        for (page in pages) {
+            if (set.hasOriginals) {
+                val src = File(originals, page)
+                if (src.isFile && src.canRead()) {
+                    val dst = File(staging, flatName(page))
+                    if (runCatching { src.copyTo(dst, overwrite = true) }.isSuccess) out += dst
+                }
+            }
+            if (set.hasCompressed) {
+                val src = File(compressed, page)
+                if (src.isFile && src.canRead()) {
+                    val dst = File(staging, flatName(compressedName(page)))
+                    if (runCatching { src.copyTo(dst, overwrite = true) }.isSuccess) out += dst
+                }
+            }
+        }
+        return out
+    }
+
     /** Chemin visé tel qu'affiché ; `null`/vide = envoi à plat (sauvegarde complète). */
     fun targetPath(segments: List<String>?): String =
         if (segments.isNullOrEmpty()) "$ROOT_PLACEHOLDER (à plat)"

@@ -312,7 +312,7 @@ private fun resolveShareHtmlStyle(pref: String, ndfPresent: Boolean): String = w
     else -> if (ndfPresent) "ndf" else "capture"
 }
 
-private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280): File? = runCatching {
+private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280, images: ImageSet = ImageSet.ORIGINALES): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
     // recadrages mémorisés, lus une seule fois pour tout le document
     // Recadrages effectifs (NDF 7b) : `#crop` manuel, sinon quad `#quad` de la détection —
@@ -465,7 +465,7 @@ private fun buildSharePdf(context: android.content.Context, files: List<File>, b
                     val cellY = y
                     val ocrAll = cellOcr[j]
                     val cellImgH = imgH
-                    if (cellImgH > 0f) loadRotatedBitmap(context, f, renderDecodeMaxDim(crops[f.name], 0, qualityMaxDim))?.let { full ->
+                    if (cellImgH > 0f) loadRotatedBitmap(context, sourceImage(context, f, images), renderDecodeMaxDim(crops[f.name], 0, qualityMaxDim))?.let { full ->
                         val bmp = cropBitmap(full, crops[f.name])
                         val scale = minOf(cellW / bmp.width, cellImgH / bmp.height, 1f)
                         val w = bmp.width * scale; val h = bmp.height * scale
@@ -533,6 +533,7 @@ internal fun buildShareHtml(
     baseName: String,
     sections: List<ShareSection>? = null,
     qualityMaxDim: Int = 1280,
+    images: ImageSet = ImageSet.ORIGINALES,
 ): File? = runCatching {
     val safe = sanitizeFileName(baseName)
     val fiches = runCatching { TicketsStore.load(context) }.getOrDefault(emptyMap())
@@ -541,7 +542,7 @@ internal fun buildShareHtml(
     val rotations = OcrSelectionStore.loadAllRotations(context)
 
     fun imageDataUri(f: File): String? = runCatching {
-        val bmp = loadPdfBitmap(context, f, qualityMaxDim, crops[f.name]) ?: return@runCatching null
+        val bmp = loadPdfBitmap(context, sourceImage(context, f, images), qualityMaxDim, crops[f.name]) ?: return@runCatching null
         val bytes = java.io.ByteArrayOutputStream()
         bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bytes)
         bmp.recycle()
@@ -588,28 +589,30 @@ internal fun buildShareHtml(
     out
 }.getOrNull()
 
-private suspend fun shareCaptures(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280, groupId: String? = null) {
+private suspend fun shareCaptures(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280, groupId: String? = null, images: ImageSet = Settings.shareImageSet(context)) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
-    // « Fichiers du groupe » : images originales + .txt OCR + HTML, préparés dans le staging de
-    // publication puis passés au sélecteur système (seule voie qui remplit un dossier cloud).
+    // « Fichiers du groupe » : images selon le jeu choisi (compressées par défaut) + .txt OCR +
+    // HTML + tout fichier déjà rangé dans le groupe, préparés dans le staging de publication puis
+    // passés au sélecteur système (seule voie qui remplit un dossier cloud).
     if (format == ShareFormat.FICHIERS) {
         if (groupId == null) {
             AppToast.post("Format réservé à un seul groupe")
             return
         }
-        val plan = withContext(Dispatchers.IO) { PublishToCloud.prepareFiles(context, groupId, files, baseName) }
+        val plan = withContext(Dispatchers.IO) { PublishToCloud.prepareFiles(context, groupId, files, baseName, images) }
         if (plan.items.isEmpty()) {
             AppToast.post("Aucun fichier à envoyer pour ce groupe")
             return
         }
-        AppToast.post("${plan.items.size} fichier(s) préparés — ${PublishShare.formatSize(PublishShare.totalBytes(plan.items))}")
+        val manquantes = if (plan.missing > 0) " · ${plan.missing} capture(s) sans fichier" else ""
+        AppToast.post("${plan.items.size} fichier(s) préparés — ${PublishShare.formatSize(PublishShare.totalBytes(plan.items))}$manquantes")
         if (!PublishToCloud.send(context, plan.items)) AppToast.post("Aucune application pour cet envoi")
         return
     }
     val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files, sections) }
     val safe = sanitizeFileName(baseName)
     if (format == ShareFormat.PDF) {
-        val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections, layout, qualityMaxDim) }
+        val pdfFile = withContext(Dispatchers.IO) { buildSharePdf(context, files, safe, sections, layout, qualityMaxDim, images) }
         if (pdfFile != null) {
             val pdfUri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", pdfFile)
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -624,7 +627,7 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         }
     }
     if (format == ShareFormat.HTML) {
-        val htmlFile = withContext(Dispatchers.IO) { buildShareHtml(context, files, baseName, sections, qualityMaxDim) }
+        val htmlFile = withContext(Dispatchers.IO) { buildShareHtml(context, files, baseName, sections, qualityMaxDim, images) }
         if (htmlFile != null) {
             val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", htmlFile)
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -656,13 +659,30 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         // Recadrage effectif (NDF 7b) + rotations, lus une seule fois pour tout le lot.
         val crops = OcrSelectionStore.loadAllEffectiveCrops(context)
         val rotations = OcrSelectionStore.loadAllRotations(context)
-        files.mapIndexed { i, f ->
-            val name = if (files.size == 1) "$safe.jpg" else "${safe}_${i + 1}.jpg"
-            val dest = java.io.File(cacheDir, name)
-            // rotation + quad appliqués à une COPIE : le fichier source reste intact (réversible)
-            val rendu = renderCaptureJpeg(context, f, dest, crops[f.name], rotations[f.name] ?: 0)
-            FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", rendu ?: f)
+        val optDir = CapturesStore.optDir(context)
+        val out = mutableListOf<android.net.Uri>()
+        files.forEachIndexed { i, f ->
+            val name = if (files.size == 1) "$safe" else "${safe}_${i + 1}"
+            // Original : rendu avec recadrage + rotation sur une COPIE (le fichier source reste intact).
+            if (images.hasOriginals) {
+                val dest = java.io.File(cacheDir, "$name.jpg")
+                val rendu = renderCaptureJpeg(context, f, dest, crops[f.name], rotations[f.name] ?: 0)
+                out += FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", rendu ?: f)
+            }
+            // Compressé : le dérivé de `scans_opt/` s'il existe. Absent, on rend une version
+            // réduite plutôt que de perdre la capture — le lot ne ment jamais sur son contenu.
+            if (images.hasCompressed) {
+                val opt = java.io.File(optDir, f.name)
+                if (opt.isFile && opt.canRead()) {
+                    out += FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", opt)
+                } else {
+                    val dest = java.io.File(cacheDir, "${name}_c.jpg")
+                    val rendu = renderCaptureJpeg(context, f, dest, crops[f.name], rotations[f.name] ?: 0, maxDim = qualityMaxDim)
+                    out += FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", rendu ?: f)
+                }
+            }
         }
+        out
     })
     val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
         type = "image/jpeg"
@@ -674,7 +694,7 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         }
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(Intent.createChooser(intent, "Partager ${files.size} image(s)"))
+    context.startActivity(Intent.createChooser(intent, "Partager ${uris.size} image(s)"))
 }
 
 @Composable
@@ -777,6 +797,8 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     }
     var pdfLayoutKey by remember { mutableStateOf(Settings.pdfLayout(context)) }
     var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
+    // Jeu d'images de l'envoi : vaut pour TOUS les formats (compressées par défaut, mémorisé).
+    var images by remember { mutableStateOf(Settings.shareImageSet(context)) }
     // Le style « Note de frais » n'est proposé que si la sélection contient au moins un fichier avec fiche NDF.
     val ndfDispo = remember(files) {
         runCatching { TicketsStore.load(context).keys.any { nom -> files.any { it.name == nom } } }.getOrDefault(false)
@@ -904,6 +926,32 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                         }
                     }
                 }
+                // Compression : choix proposé POUR TOUS LES FORMATS. Il dit quelles images
+                // composent l'envoi — fichiers joints (Image), lot du groupe (Fichiers du groupe),
+                // ou source des images intégrées au PDF et au HTML.
+                Spacer(Modifier.height(8.dp))
+                Text("Images", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    ImageSet.entries.forEach { s ->
+                        FilterChip(
+                            selected = images == s,
+                            // Libellés courts : les trois choix doivent tenir sur une ligne du dialogue.
+                            onClick = { images = s; Settings.setShareImageSet(context, s) },
+                            label = { Text(s.label.split(" ").first().let { if (it == "Originales") "Orig." else it }) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { contentDescription = "Images : ${s.label}" },
+                        )
+                    }
+                }
+                Text(
+                    if (format == ShareFormat.FICHIERS) "Compressées = les fichiers _c ; le reste du lot (.txt OCR, HTML, fichiers du groupe) est toujours joint."
+                    else if (images == ImageSet.LES_DEUX) "Chaque capture part deux fois : originale et compressée."
+                    else "Source des images envoyées ou intégrées.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
             }
         },
         confirmButton = {
@@ -921,7 +969,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                         analyzeMissingOcr(context, files) { done, total -> analyzeProgress = done to total }
                     }
                     onDismiss()
-                    shareCaptures(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality, gid)
+                    shareCaptures(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality, gid, images)
                 }
             }
             TextButton(onClick = { startExport() }, enabled = !analyzing) { Text("Partager") }
@@ -977,6 +1025,17 @@ internal fun cropBitmap(src: android.graphics.Bitmap, crop: FloatArray?): androi
     val r = cropRectOf(src.width, src.height, crop)
     if (r.left == 0 && r.top == 0 && r.right >= src.width && r.bottom >= src.height) return src
     return runCatching { android.graphics.Bitmap.createBitmap(src, r.left, r.top, r.width(), r.height()) }.getOrDefault(src)
+}
+
+/**
+ * Fichier réellement lu pour une image intégrée (PDF, HTML) : le dérivé de `scans_opt/` quand on
+ * demande du compressé, sinon l'original. Un dérivé absent retombe sur l'original — l'image ne
+ * doit jamais manquer dans un document, seule sa définition change.
+ */
+internal fun sourceImage(context: android.content.Context, f: File, images: ImageSet): File {
+    if (images != ImageSet.COMPRESSEES) return f
+    val opt = File(CapturesStore.optDir(context), f.name)
+    return if (opt.isFile && opt.canRead()) opt else f
 }
 
 /** Bitmap pour les PDF : fichier réel (pas le dérivé), orientation EXIF + rotation mémorisée + recadrage. */
