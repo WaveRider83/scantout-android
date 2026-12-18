@@ -9,14 +9,6 @@ import com.ric.scantoutv5.receipt.NotesCapture
 import java.io.File
 import java.io.FileInputStream
 
-/** État partagé de l'export local (survit à la navigation ; process-death non couvert). */
-object ExportState {
-    val inFlight = androidx.compose.runtime.mutableStateOf(false)
-    val progress = androidx.compose.runtime.mutableFloatStateOf(-1f)
-    val label = androidx.compose.runtime.mutableStateOf("")
-    val cancelRequested = androidx.compose.runtime.mutableStateOf(false)
-}
-
 /**
  * Export local — la synchro interne de Scantout vers le dossier choisi par Ric (SAF,
  * `Settings.publishFolderUri`).
@@ -35,8 +27,16 @@ object ExportOneDrive {
     sealed class Result {
         /** Aucun dossier configuré (ou permission perdue) : il faut (re)lancer le picker. */
         object NeedFolder : Result()
-        object Cancelled : Result()
-        data class Ok(val filesCopied: Int, val groups: Int, val validated: Int, val originalsFallback: Int = 0, val skipped: Int = 0) : Result()
+        /** Arrêt demandé : compte honnête de ce qui a déjà été écrit / sauté. */
+        data class Cancelled(val filesCopied: Int = 0, val unchanged: Int = 0, val failed: Int = 0, val groups: Int = 0) : Result()
+        data class Ok(
+            val filesCopied: Int,
+            val groups: Int,
+            val validated: Int,
+            val originalsFallback: Int = 0,
+            val unchanged: Int = 0,
+            val failed: Int = 0,
+        ) : Result()
         data class Error(val message: String) : Result()
     }
 
@@ -101,6 +101,7 @@ object ExportOneDrive {
     fun exportGroupTree(
         context: Context,
         groupId: String,
+        cancel: ExportCancelToken = ExportCancelToken(),
         onProgress: ((Int, Int, String) -> Unit)? = null,
     ): Result {
         val root = targetRoot(context) ?: return Result.NeedFolder
@@ -115,10 +116,9 @@ object ExportOneDrive {
                 "« ${collision.segment} » est aussi le nom de « ${collision.otherName} » au même niveau — renommez l'un des deux"
             )
         }
-        ExportState.cancelRequested.value = false
         var done = 0
         val total = exportPlanWeight(plan)
-        val r = writeGroup(context, root, plan) {
+        val r = writeGroup(context, root, plan, cancel) {
             done++
             onProgress?.invoke(done, total, plan.name)
         }
@@ -134,6 +134,7 @@ object ExportOneDrive {
      */
     fun exportAllTree(
         context: Context,
+        cancel: ExportCancelToken = ExportCancelToken(),
         onProgress: ((Int, Int, String) -> Unit)? = null,
     ): Result {
         val root = targetRoot(context) ?: return Result.NeedFolder
@@ -148,33 +149,35 @@ object ExportOneDrive {
                 "Deux groupes visent le même dossier : « ${c.segment} » (dont « ${c.otherName} ») — renommez l'un des deux"
             )
         }
-        ExportState.cancelRequested.value = false
         val total = plans.sumOf { exportPlanWeight(it) }
         var done = 0
-        var copied = 0
-        var skipped = 0
+        var written = 0
+        var unchanged = 0
+        var failed = 0
         var pages = 0
         var groups = 0
         for (plan in plans) {
-            if (ExportState.cancelRequested.value) return Result.Cancelled
-            val r = writeGroup(context, root, plan) {
+            if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups)
+            val r = writeGroup(context, root, plan, cancel) {
                 done++
                 onProgress?.invoke(done, total, plan.name)
             }
             when (r) {
                 is Result.Ok -> {
-                    copied += r.filesCopied
-                    skipped += r.skipped
+                    written += r.filesCopied
+                    unchanged += r.unchanged
+                    failed += r.failed
                     pages += r.validated
                     groups++
                 }
-                is Result.Cancelled -> return Result.Cancelled
+                is Result.Cancelled ->
+                    return Result.Cancelled(written + r.filesCopied, unchanged + r.unchanged, failed + r.failed, groups)
                 is Result.NeedFolder -> return Result.NeedFolder
                 is Result.Error -> return r
             }
         }
         onProgress?.invoke(total, total, "Terminé")
-        return Result.Ok(filesCopied = copied, groups = groups, validated = pages, skipped = skipped)
+        return Result.Ok(filesCopied = written, groups = groups, validated = pages, unchanged = unchanged, failed = failed)
     }
 
     /**
@@ -187,6 +190,7 @@ object ExportOneDrive {
         context: Context,
         root: DocumentFile,
         plan: ExportGroupPlan,
+        cancel: ExportCancelToken,
         emit: () -> Unit,
     ): Result {
         val dir = ensureDir(root, plan.crumbs) ?: return Result.Error("Création du dossier « ${plan.name} » impossible")
@@ -198,54 +202,66 @@ object ExportOneDrive {
         val originals = CapturesStore.scansDir(context)
         val optDir = CapturesStore.optDir(context)
         val staging = File(context.cacheDir, "export_stage").apply { deleteRecursively(); mkdirs() }
-        var copied = 0
-        var skipped = 0
+        var written = 0
+        var unchanged = 0
+        var failed = 0
         var fallback = 0
+
+        fun account(outcome: WriteOutcome) {
+            when (outcome) {
+                WriteOutcome.WRITTEN -> written++
+                WriteOutcome.UNCHANGED -> unchanged++
+                WriteOutcome.FAILED -> failed++
+            }
+            emit()
+        }
+
         try {
             val copies = PublishShare.stageCaptures(plan.pages, originals, optDir, staging)
             fallback = plan.pages.count { p -> !File(optDir, p).isFile && File(originals, p).isFile }
             for (copy in copies) {
-                if (ExportState.cancelRequested.value) return Result.Cancelled
-                if (writeFile(context, dir, copy.name, copy)) copied++ else skipped++
-                emit()
+                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0)
+                account(writeFile(context, dir, copy.name, copy))
             }
             // Le texte OCR de chaque capture, même nom que l'image (une capture sans OCR n'écrit rien).
             for (page in plan.pages) {
-                if (ExportState.cancelRequested.value) return Result.Cancelled
+                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0)
                 val txt = texts[page]?.trim()
                 if (txt.isNullOrEmpty()) continue
                 val stem = page.substringBeforeLast('.', page)
-                if (writeBytes(context, dir, "$stem.txt", "text/plain", txt.toByteArray())) copied++ else skipped++
-                emit()
+                account(writeBytes(context, dir, "$stem.txt", "text/plain", txt.toByteArray()))
             }
-            // La synthèse du groupe, celle que produit l'app.
+            // La synthèse du groupe, celle que produit l'app — horodatée (« Généré le … »).
+            if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0)
             val html = buildShareHtml(context, plan.pages.map { File(originals, it) }, plan.name)
             if (html != null && html.isFile) {
-                if (writeBytes(context, dir, html.name, "text/html", html.readBytes())) copied++ else skipped++
-                emit()
+                // Horodaté à chaque génération : toujours réécrit (même taille, date différente).
+                account(writeBytes(context, dir, html.name, "text/html", html.readBytes(), alwaysRewrite = true))
             }
             // La fiche PDF du groupe (captures validées uniquement : sans OCR, pas de fiche).
             val validated = validatedPages(plan.pages, texts)
             if (validated.isNotEmpty()) {
+                if (cancel.isCancelled) return Result.Cancelled(written, unchanged, failed, groups = 0)
                 val fiche = buildFichePdf(
                     context,
                     listOf(GroupExport(plan.crumbs.joinToString("/"), validated.map { File(originals, it) }, plan.notes, plan.id)),
                 )
                 if (fiche != null) {
                     val pdfName = PublishShare.fileName(plan.crumbs)
-                    if (writeBytes(context, dir, pdfName, "application/pdf", fiche)) copied++ else skipped++
-                    emit()
+                    // Fiche regénérée (elle porte « Générée le … ») : toujours réécrite.
+                    account(writeBytes(context, dir, pdfName, "application/pdf", fiche, alwaysRewrite = true))
                 }
             }
         } finally {
             runCatching { staging.deleteRecursively() }
         }
         return Result.Ok(
-            filesCopied = copied,
+            filesCopied = written,
             groups = 1,
             validated = plan.pages.size,
             originalsFallback = fallback,
-            skipped = skipped,
+            unchanged = unchanged,
+            failed = failed,
         )
     }
 
@@ -291,27 +307,49 @@ object ExportOneDrive {
         return current
     }
 
-    /** Écrit/écrase un fichier dans dir. @return true si OK */
-    private fun writeFile(context: Context, dir: DocumentFile, name: String, src: File): Boolean =
+    /** Résultat d'une écriture de fichier dans le dossier cible. */
+    private enum class WriteOutcome { WRITTEN, UNCHANGED, FAILED }
+
+    /** Fichier existant de ce nom (non récursif), ou null. */
+    private fun existingFile(dir: DocumentFile, name: String): DocumentFile? =
+        runCatching { dir.listFiles().firstOrNull { !it.isDirectory && it.name == name } }.getOrNull()
+
+    /**
+     * Écrit/écrase un fichier dans dir. Un fichier déjà à jour (même nom, même taille) est
+     * laissé tel quel : c'est la reprise simple — seules les différences sont réécrites.
+     */
+    private fun writeFile(context: Context, dir: DocumentFile, name: String, src: File): WriteOutcome =
         runCatching {
             val safe = sanitizeSegment(name)
+            val existing = existingFile(dir, safe)
+            if (shouldSkipWrite(existing?.length(), src.length())) return@runCatching WriteOutcome.UNCHANGED
             // supprime l'existant (écrasement)
-            dir.listFiles().filter { !it.isDirectory && it.name == safe }.forEach { it.delete() }
+            existing?.delete()
             val mime = mimeOf(safe)
-            val target = dir.createFile(mime, safe) ?: return false
+            val target = dir.createFile(mime, safe) ?: return@runCatching WriteOutcome.FAILED
             context.contentResolver.openOutputStream(target.uri, "w")?.use { out ->
                 FileInputStream(src).use { it.copyTo(out) }
-            } ?: return false
-            true
-        }.getOrDefault(false)
+            } ?: return@runCatching WriteOutcome.FAILED
+            WriteOutcome.WRITTEN
+        }.getOrDefault(WriteOutcome.FAILED)
 
-    private fun writeBytes(context: Context, dir: DocumentFile, name: String, mime: String, bytes: ByteArray): Boolean =
+    private fun writeBytes(
+        context: Context,
+        dir: DocumentFile,
+        name: String,
+        mime: String,
+        bytes: ByteArray,
+        alwaysRewrite: Boolean = false,
+    ): WriteOutcome =
         runCatching {
-            dir.listFiles().filter { !it.isDirectory && it.name == name }.forEach { it.delete() }
-            val target = dir.createFile(mime, name) ?: return false
-            context.contentResolver.openOutputStream(target.uri, "w")?.use { it.write(bytes) } ?: return false
-            true
-        }.getOrDefault(false)
+            val existing = existingFile(dir, name)
+            if (shouldSkipWrite(existing?.length(), bytes.size.toLong(), alwaysRewrite)) return@runCatching WriteOutcome.UNCHANGED
+            existing?.delete()
+            val target = dir.createFile(mime, name) ?: return@runCatching WriteOutcome.FAILED
+            context.contentResolver.openOutputStream(target.uri, "w")?.use { it.write(bytes) }
+                ?: return@runCatching WriteOutcome.FAILED
+            WriteOutcome.WRITTEN
+        }.getOrDefault(WriteOutcome.FAILED)
 
     private fun mimeOf(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
         "jpg", "jpeg" -> "image/jpeg"

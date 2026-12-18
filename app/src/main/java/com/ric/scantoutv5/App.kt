@@ -73,21 +73,12 @@ fun App() {
         // caméra OU depuis Réglages ; revenir doit ramener d'où l'on vient.
         var subReturn by remember { mutableStateOf(Screen.Camera) }
         // Synchro automatique à l'ouverture : réglage VISIBLE (Réglages › Export local), OFF par défaut.
-        // Sans dossier défini, il ne se passe rien (règle R2 : jamais de dossier deviné).
+        // Sans dossier défini, il ne se passe rien (règle R2 : jamais de dossier deviné). Le moteur
+        // est process-wide : quitter cet écran n'arrête pas l'export.
         androidx.compose.runtime.LaunchedEffect(Unit) {
             val appCtx = context.applicationContext
             if (Settings.publishAutoOnOpen(appCtx) && Settings.publishTargetUri(appCtx) != null) {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val res = ExportOneDrive.exportAllTree(appCtx)
-                    val msg = when (res) {
-                        is ExportOneDrive.Result.Ok -> "Export auto ✓ — ${res.groups} groupe(s), ${res.filesCopied} fichier(s)"
-                        is ExportOneDrive.Result.Error -> "Export auto : ${res.message}"
-                        ExportOneDrive.Result.NeedFolder -> "Export auto : dossier non configuré"
-                        ExportOneDrive.Result.Cancelled -> "Export auto annulé"
-                    }
-                    if (res !is ExportOneDrive.Result.NeedFolder) Settings.setExportLastSync(appCtx, msg)
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { AppToast.post(msg) }
-                }
+                ExportManager.start(appCtx, ExportTarget.All) { msg -> AppToast.post(msg) }
             }
         }
         BackHandler(enabled = screen != Screen.Camera) { screen = Screen.Camera }

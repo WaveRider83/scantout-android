@@ -30,10 +30,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,9 +43,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,7 +76,6 @@ import java.util.Locale
 @Composable
 fun PublishFolderSection() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     // Dossier EFFECTIF (publish_folder_uri, puis clés héritées lues en repli) : même résolution
     // que celle lue par l'export, sinon l'écran ne pilote rien (revue C9).
@@ -88,12 +85,19 @@ fun PublishFolderSection() {
     var confirmForget by remember { mutableStateOf(false) }
     var autoOnOpen by remember { mutableStateOf(Settings.publishAutoOnOpen(context)) }
     var lastSync by remember { mutableStateOf(Settings.exportLastSync(context)) }
-    var exporting by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf(-1f) }
-    var progressLabel by remember { mutableStateOf("") }
+
+    // L'export appartient au Manager process-wide, pas à cet écran : on l'OBSERVE seulement.
+    val exportState by ExportManager.state.collectAsState()
+    val running = exportState as? ExportUiState.Running
+    val exporting = running != null
 
     fun refreshLastSync() {
         lastSync = Settings.exportLastSync(context)
+    }
+
+    // Fin d'export (même lancée depuis un autre écran) : le statut daté se rafraîchit ici.
+    LaunchedEffect(exportState) {
+        if (exportState is ExportUiState.Done || exportState is ExportUiState.Error) refreshLastSync()
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { picked ->
@@ -132,36 +136,10 @@ fun PublishFolderSection() {
 
     fun runExport() {
         if (exporting) return
-        exporting = true
-        ExportState.inFlight.value = true
-        ExportState.cancelRequested.value = false
-        progress = -1f
-        progressLabel = "Préparation…"
         message = null
-        scope.launch(Dispatchers.IO) {
-            val res = ExportOneDrive.exportAllTree(context) { done, total, label ->
-                progress = if (total > 0) done.toFloat() / total else -1f
-                progressLabel = if (total > 0) "$done/$total · $label" else label
-            }
-            val msg = when (res) {
-                is ExportOneDrive.Result.Ok ->
-                    "Export local ✓ — ${res.groups} groupe(s), ${res.filesCopied} fichier(s) écrit(s)" +
-                        (if (res.skipped > 0) ", ${res.skipped} ignoré(s)" else "")
-                is ExportOneDrive.Result.Error -> "Échec de l'export : ${res.message}"
-                ExportOneDrive.Result.NeedFolder -> "Dossier local non configuré"
-                ExportOneDrive.Result.Cancelled -> "Export annulé"
-            }
-            // Le statut daté n'est mémorisé que si un export a réellement été tenté.
-            if (res !is ExportOneDrive.Result.NeedFolder) Settings.setExportLastSync(context, msg)
-            withContext(Dispatchers.Main) {
-                exporting = false
-                ExportState.inFlight.value = false
-                progress = -1f
-                progressLabel = ""
-                message = msg
-                refreshLastSync()
-            }
-        }
+        // Un seul export à la fois : si un autre tourne déjà, le Manager refuse et l'écran
+        // affiche l'export réellement en cours (état partagé).
+        ExportManager.start(context, ExportTarget.All)
     }
 
     val state = PublishFolder.stateOf(current, writeGranted)
@@ -292,13 +270,26 @@ fun PublishFolderSection() {
         Spacer(Modifier.size(8.dp))
         Text(if (exporting) "Export en cours…" else "Synchroniser tous les groupes")
     }
-    if (exporting) {
+    if (running != null) {
         Spacer(Modifier.height(6.dp))
-        LinearProgressIndicator(
-            progress = { if (progress < 0f) 0f else progress },
-            modifier = Modifier.fillMaxWidth(),
+        if (running.known) {
+            LinearProgressIndicator(progress = { running.fraction }, modifier = Modifier.fillMaxWidth())
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+        Text(
+            if (running.known) "${running.done}/${running.total} · ${running.label}" else running.label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text(progressLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(
+            onClick = { ExportManager.stop() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .semantics { contentDescription = "Arrêter l'export local" },
+        ) { Text("Arrêter") }
     }
 
     Spacer(Modifier.height(10.dp))
@@ -309,7 +300,9 @@ fun PublishFolderSection() {
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    message?.let { msg ->
+    // Message final de l'export partagé (même lancé d'un autre écran), une fois terminé.
+    val exportMessage = if (running == null) exportState.terminalMessage() else null
+    (exportMessage ?: message)?.let { msg ->
         Spacer(Modifier.height(8.dp))
         Text(msg, style = MaterialTheme.typography.bodyMedium)
     }

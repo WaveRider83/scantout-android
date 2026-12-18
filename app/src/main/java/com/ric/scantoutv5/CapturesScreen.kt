@@ -561,20 +561,19 @@ internal fun buildShareHtml(
             captures = sec.files.map { captureOf(it) },
         )
     }
-    val horodatage = java.text.SimpleDateFormat("dd/MM/yyyy à HH:mm", java.util.Locale.FRANCE)
-        .format(java.util.Date())
+    val horodatage = generatedStampLabel(java.util.Date())
     val ndfPresent = files.any { fiches.containsKey(it.name) }
     val html = if (resolveShareHtmlStyle(Settings.shareHtmlStyle(context), ndfPresent) == "ndf") {
         com.ric.scantoutv5.receipt.RecapHtml.render(
             titre = baseName.trim().ifBlank { "Récapitulatif" },
             sections = htmlSections,
-            genereLe = "Généré le $horodatage",
+            genereLe = horodatage,
         )
     } else {
         com.ric.scantoutv5.receipt.RecapHtml.renderCapture(
             titre = baseName.trim().ifBlank { "Récapitulatif" },
             sections = htmlSections,
-            genereLe = "Généré le $horodatage",
+            genereLe = horodatage,
         )
     }
     val dir = java.io.File(context.cacheDir, "update").apply { mkdirs() }
@@ -1589,35 +1588,20 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var pickerParentId by remember { mutableStateOf<String?>(null) }
     val activeGroupForCreate = groups.firstOrNull { it.id == activeGroupId }
 
-    // --- Export local (partagé app-wide via ExportState) ---
-    var exportInFlight by ExportState.inFlight
-    var exportProgress by ExportState.progress
-    var exportLabel by ExportState.label
+    // --- Export local : état UNIQUE porté par ExportManager (process-wide) ---
+    val exportState by ExportManager.state.collectAsState()
+    val exportRunning = exportState as? ExportUiState.Running
+    val exportInFlight = exportRunning != null
+    val exportProgress = exportRunning?.fraction ?: -1f
+    val exportLabel = when {
+        exportRunning == null -> ""
+        exportRunning.known -> "Export local… ${exportRunning.done}/${exportRunning.total} · ${exportRunning.label}"
+        else -> exportRunning.label
+    }
     fun runLocalExport() {
         if (exportInFlight) return
-        exportInFlight = true
-        ExportState.cancelRequested.value = false
-        exportProgress = -1f
-        exportLabel = "Préparation…"
-        appShareScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val res = ExportOneDrive.exportAllTree(context) { done, total, phase ->
-                exportProgress = if (total > 0) done.toFloat() / total else -1f
-                exportLabel = if (total > 0) "Export local… $done/$total · $phase" else phase
-            }
-            val msg = when (res) {
-                is ExportOneDrive.Result.Ok -> "Export local ✓ — ${res.groups} groupe(s), ${res.filesCopied} fichier(s) écrit(s)" + (if (res.skipped > 0) ", ${res.skipped} ignoré(s)" else "")
-                is ExportOneDrive.Result.Error -> "Échec de l'export : ${res.message}"
-                ExportOneDrive.Result.NeedFolder -> "Dossier local non configuré"
-                ExportOneDrive.Result.Cancelled -> "Export local annulé"
-            }
-            if (res !is ExportOneDrive.Result.NeedFolder) Settings.setExportLastSync(context, msg)
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                exportInFlight = false
-                exportProgress = -1f
-                exportLabel = ""
-                toast(context, msg)
-            }
-        }
+        // Le Manager refuse un second export : l'écran observe alors celui qui tourne déjà.
+        ExportManager.start(context, ExportTarget.All) { msg -> toast(context, msg) }
     }
     val oneDrivePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
@@ -2386,7 +2370,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 // Le sélecteur de groupe actif vit dans le bandeau « Groupe actif » + le menu ⋮ (plus de bouton dédié).
                 IconButton(modifier = Modifier.size(48.dp), onClick = {
                     if (exportInFlight) {
-                        ExportState.cancelRequested.value = true
+                        ExportManager.stop()
                         toast(context, "Annulation de l'export…")
                     } else if (Settings.publishTargetUri(context) != null) runLocalExport() else oneDrivePicker.launch(null)
                 }) {
