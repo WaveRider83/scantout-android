@@ -7,6 +7,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,12 +33,17 @@ private val SyncStaleColor = Color(0xFFF9A825)
 
 /**
  * Icône d'état de synchronisation d'un groupe, dans la barre de la fiche groupe (décision Ric,
- * 18/12/2026 : plus de bouton « Synchroniser ce groupe », seulement l'état).
+ * 18/12/2026 : plus de bouton « Synchroniser ce groupe », seulement l'état — puis, même jour,
+ * l'icône elle-même devient le déclencheur de la synchro de ce groupe).
  *
- * Ce n'est pas un contrôle : aucun tap. La couleur ET la forme disent l'état — coche verte = à
- * jour, flèches ambre = modifié depuis l'export, nuage barré = jamais exporté, croix rouge =
- * dernière tentative en échec, flèches en couleur primaire = export en cours. Le détail daté vit
- * dans la description d'accessibilité, jamais dans un texte qui encombrerait la barre.
+ * La couleur ET la forme disent l'état — coche verte = à jour, flèches ambre = modifié depuis
+ * l'export, nuage barré = jamais exporté, croix rouge = dernière tentative en échec, flèches en
+ * couleur primaire = export en cours. Le détail daté vit dans la description d'accessibilité,
+ * jamais dans un texte qui encombrerait la barre.
+ *
+ * Tap = synchroniser CE groupe ; si une synchronisation tourne déjà (ce groupe ou tous), tap =
+ * arrêter. Le dossier de destination reste choisi dans Réglages › Export local : sans dossier,
+ * le tap explique où aller au lieu d'ouvrir un sélecteur.
  *
  * Le calcul de l'empreinte est hors du thread principal et débruité : la frappe dans « Nom » ou
  * « Notes » relance le calcul, on ne relit donc pas le disque à chaque caractère.
@@ -65,27 +71,49 @@ fun GroupSyncIcon(group: CaptureGroup, name: String, notes: String) {
     }
     val failed = (exportState as? ExportUiState.Error)?.target?.covers(group.id) ?: false
     val state = ExportSync.stateFor(running, failed, trace, current)
-
     val stamp = trace?.let {
         SimpleDateFormat("dd/MM HH:mm", Locale.FRANCE).format(Date(it.timestampMs))
     }
-    Icon(
-        imageVector = when (state) {
-            SyncState.A_JOUR -> Icons.Default.CheckCircle
-            SyncState.MODIFIE, SyncState.EN_COURS -> Icons.Default.Sync
-            SyncState.JAMAIS -> Icons.Default.CloudOff
-            SyncState.ECHEC -> Icons.Default.ErrorOutline
+    IconButton(
+        modifier = Modifier.size(48.dp),
+        onClick = onClick@{
+            if (running) {
+                ExportManager.stop()
+                AppToast.post("Annulation de la synchronisation…")
+                return@onClick
+            }
+            // Le dossier reste choisi dans Réglages › Export local, nulle part ailleurs.
+            if (Settings.publishTargetUri(context) == null) {
+                AppToast.post("Aucun dossier d'export — à choisir dans Réglages › Export local")
+                return@onClick
+            }
+            val started = ExportManager.start(context, ExportTarget.Group(group.id)) { msg ->
+                AppToast.post(msg.ifBlank { "Groupe synchronisé" })
+            }
+            if (!started) AppToast.post("Une synchronisation est déjà en cours")
         },
-        contentDescription = ExportSync.label(state, trace?.timestampMs, stamp),
-        tint = when (state) {
-            SyncState.A_JOUR -> SyncOkColor
-            SyncState.MODIFIE -> SyncStaleColor
-            SyncState.EN_COURS -> MaterialTheme.colorScheme.primary
-            SyncState.ECHEC -> MaterialTheme.colorScheme.error
-            SyncState.JAMAIS -> MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        modifier = Modifier.size(24.dp),
-    )
+    ) {
+        Icon(
+            imageVector = when (state) {
+                SyncState.A_JOUR -> Icons.Default.CheckCircle
+                SyncState.MODIFIE, SyncState.EN_COURS -> Icons.Default.Sync
+                SyncState.JAMAIS -> Icons.Default.CloudOff
+                SyncState.ECHEC -> Icons.Default.ErrorOutline
+            },
+            contentDescription = when (state) {
+                SyncState.EN_COURS -> "Arrêter la synchronisation — ${ExportSync.label(state)}"
+                else -> "Synchroniser ce groupe — ${ExportSync.label(state, trace?.timestampMs, stamp)}"
+            },
+            tint = when (state) {
+                SyncState.A_JOUR -> SyncOkColor
+                SyncState.MODIFIE -> SyncStaleColor
+                SyncState.EN_COURS -> MaterialTheme.colorScheme.primary
+                SyncState.ECHEC -> MaterialTheme.colorScheme.error
+                SyncState.JAMAIS -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.size(24.dp),
+        )
+    }
 }
 
 /** Vrai si une cible d'export concerne ce groupe (un seul groupe, ou tous). */
