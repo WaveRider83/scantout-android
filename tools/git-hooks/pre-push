@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Contrôle avant tout envoi vers GitHub. Un push qui publierait une donnée privée est refusé.
+# Le dépôt local reste intact : ce sont les octets envoyés qui sont contrôlés.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+if ! python3 tools/check_no_leak.py --all >/tmp/leak_all.txt 2>&1; then
+  echo "PUSH REFUSÉ — l'arbre contient une donnée privée :"
+  cat /tmp/leak_all.txt
+  exit 1
+fi
+
+# L'historique n'est contrôlé que s'il est court (publication initiale ou dépôt purgé) :
+# sur un historique long, le coût bloque le push sans rien apprendre de plus que --all.
+n=$(git rev-list --count HEAD)
+if [ "$n" -le 300 ]; then
+  if ! python3 tools/check_no_leak.py --history >/tmp/leak_hist.txt 2>&1; then
+    echo "PUSH REFUSÉ — l'historique contient une donnée privée :"
+    cat /tmp/leak_hist.txt
+    exit 1
+  fi
+fi
+exit 0
