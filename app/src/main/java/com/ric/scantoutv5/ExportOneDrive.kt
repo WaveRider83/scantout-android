@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Export local — la synchro interne de Scantout vers le dossier choisi par Ric (SAF,
- * `Settings.publishFolderUri`).
+ * `Settings.publishTargetUri`).
  *
  * Un groupe exporté = un dossier. Sous le dossier choisi — et dans LUI, sans sous-dossier
  * « Scantout » intermédiaire (décision Ric 18/12) — l'export reproduit l'arborescence des groupes

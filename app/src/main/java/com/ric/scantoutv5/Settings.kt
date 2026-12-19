@@ -21,8 +21,6 @@ object Settings {
     private const val KEY_HAPTICS = "haptics_enabled"
     private const val KEY_ONEDRIVE_URI = PublishFolder.KEY_ONEDRIVE_URI
     private const val KEY_PUBLISH_FOLDER = PublishFolder.KEY_PUBLISH_FOLDER
-    /** Ancienne cible des bons de travail (fiche WO) — PLUS JAMAIS écrite, lue pour migration. */
-    private const val KEY_OUT_DIR = PublishFolder.KEY_OUT_DIR
     private const val KEY_PUBLISH_AUTO_ON_OPEN = "publish_auto_on_open"
     private const val KEY_ONEDRIVE_LAST_TS = "onedrive_last_sync_ts"
     private const val KEY_ONEDRIVE_LAST_MSG = "onedrive_last_sync_msg"
@@ -59,7 +57,6 @@ object Settings {
     private const val KEY_SHARE_IMAGE_SET = "share_image_set"
     private const val KEY_EXPORT_IMAGE_SET = "export_image_set"
     private const val KEY_OVERLAY_RIGID = "overlay_rigid_prior"
-    private const val KEY_GYRO_CALIB = "gyro_calib_capture"
 
     /** Détection document : 0 = OFF (défaut), 1 = OpenCV, 2 = ML Kit. */
     const val DOC_DETECT_OFF = 0
@@ -197,20 +194,6 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_NDF_TOGGLE, NdfToggle.normaliser(value)).apply()
 
     /**
-     * Dossier d'export local (SAF, écriture) — section « Export local » de l'écran Réglages
-     * (`PublishFolderSection`). Clé courante depuis l'unification de `t_58fd9e4b` : c'est elle
-     * qui gagne, les anciennes clés ne servent que de repli en lecture (voir [publishTargetUri]).
-     */
-    fun publishFolderUri(context: Context): String? =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_PUBLISH_FOLDER, null)
-
-    fun setPublishFolderUri(context: Context, value: String?) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
-            if (value == null) remove(KEY_PUBLISH_FOLDER) else putString(KEY_PUBLISH_FOLDER, value)
-        }.apply()
-    }
-
-    /**
      * Dossier d'export EFFECTIF : une seule source de vérité pour l'écran Réglages ET l'export.
      *
      * Migration `t_58fd9e4b` — trois niveaux, dans cet ordre :
@@ -225,10 +208,6 @@ object Settings {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return PublishFolder.resolveFromPrefs { p.getString(it, null) }
     }
-
-    /** Ancienne cible des bons de travail (`out_dir_uri`) — lecture seule, migration en cours. */
-    fun legacyOutDirUri(context: Context): String? =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_OUT_DIR, null)
 
     /**
      * Synchro automatique à l'ouverture. Défaut OFF : aucun envoi ne doit surprendre au démarrage.
@@ -437,12 +416,6 @@ object Settings {
             .apply()
     }
 
-    /** Compat : la détection est-elle active (un des deux analyseurs) ? */
-    fun docDetectEnabled(context: Context): Boolean = docDetectMode(context) != DOC_DETECT_OFF
-
-    fun setDocDetectEnabled(context: Context, value: Boolean) =
-        setDocDetectMode(context, if (value) DOC_DETECT_OPENCV else DOC_DETECT_OFF)
-
     /** Sensibilité de détection de contours OCV : 0 = Faible, 1 = Normale (défaut), 2 = Élevée. */
     /**
      * Prior de forme rigide de l'overlay (P3) — **flag de terrain, OFF par défaut** : le tracker
@@ -454,17 +427,6 @@ object Settings {
 
     fun setOverlayRigidPrior(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_OVERLAY_RIGID, value).apply()
-
-    /**
-     * Capture « shake » de calibration gyro (P4.2) — **outil de terrain, OFF par défaut**. Tant
-     * qu'aucune capture n'a été faite pour un modèle, `ImuCalibration.byModel` reste vide et le
-     * repli identité s'applique (aucune constante inventée).
-     */
-    fun gyroCalibCapture(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_GYRO_CALIB, false)
-
-    fun setGyroCalibCapture(context: Context, value: Boolean) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_GYRO_CALIB, value).apply()
 
     fun barcodesEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARCODES, true)

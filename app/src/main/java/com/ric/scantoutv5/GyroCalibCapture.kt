@@ -67,7 +67,7 @@ object GyroCalibCsv {
 /**
  * Outillage de capture « shake » de la calibration rotation-seule (P4.2).
  *
- * Armé depuis le menu de l'écran caméra ([Settings.gyroCalibCapture]), il écrit en continu dans
+ * Armé depuis le menu de l'écran caméra (préférence retirée le 19/12 : plus aucun appelant), il écrivait en continu dans
  * `filesDir/gyro_calib/calib_<MODEL>_<ms>.csv` :
  *  - chaque échantillon gyro brut (`ImuSource`, repère CAPTEUR `SensorManager`, rad/s) ;
  *  - chaque quad publié, AVEC sa confiance par coin et la géométrie de la frame.
