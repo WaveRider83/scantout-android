@@ -40,3 +40,9 @@ scans/
 exports/
 publish/
 
+
+# Signature et artefacts de release
+*.jks
+*.keystore
+!debug.keystore
+*.aab
