@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Person
@@ -2518,6 +2519,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     DropdownMenuItem(
                         leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
                         text = { Text("À propos") },
+                        trailingIcon = if (AvailableUpdate.info != null) {
+                            {
+                                Icon(
+                                    Icons.Default.SystemUpdate,
+                                    contentDescription = "Mise à jour disponible",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        } else null,
                         onClick = { menuOpen = false; showAbout = true }
                     )
                     }

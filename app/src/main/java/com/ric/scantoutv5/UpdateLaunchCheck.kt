@@ -16,9 +16,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
- * Vérifie à chaque lancement si une release GitHub plus récente existe.
- * Silencieux en cas d'échec réseau. « Plus tard » mémorise la version refusée :
- * pas de rappel pour CETTE version, mais une version plus récente re-proposera.
+ * Vérifie à chaque lancement si une release GitHub plus récente existe (pas de throttle :
+ * un lancement = au plus un appel, et une release publiée peu après un lancement doit être
+ * vue au suivant). Silencieux en cas d'échec réseau. « Plus tard » mémorise la version
+ * refusée : pas de rappel pour CETTE version, mais une version plus récente re-proposera.
+ * Le résultat est partagé via [AvailableUpdate] pour l'icône des menus.
  */
 @Composable
 fun UpdateLaunchCheck() {
@@ -29,20 +31,13 @@ fun UpdateLaunchCheck() {
     var installError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        val now = System.currentTimeMillis()
-        // Une vérification par 24 h au plus : lancer l'app plusieurs fois par jour ne doit pas
-        // multiplier les appels à l'API GitHub.
-        if (!UpdateThrottle.shouldCheck(now, Settings.updateLastCheckAt(context))) return@LaunchedEffect
         val dismissed = Settings.updateDismissedVersion(context)
         val found = try {
-            val r = checkForUpdate(context)
-            // Le relevé compte comme fait dès que l'appel aboutit, qu'il y ait une release ou non ;
-            // un échec réseau n'est pas mémorisé, sinon la prochaine tentative attendrait 24 h.
-            Settings.setUpdateLastCheckAt(context, now)
-            r
+            checkForUpdate(context)
         } catch (_: Exception) {
             null
         }
+        AvailableUpdate.info = found
         // Ne pas reproposer une version que l'utilisateur a déjà refusée.
         info = if (found != null && found.version == dismissed) null else found
     }

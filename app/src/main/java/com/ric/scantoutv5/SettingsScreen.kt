@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
@@ -468,6 +469,16 @@ fun SettingsScreen(
                 title = "Version et mises à jour",
                 subtitle = "Vérifier s'il existe une version plus récente",
                 contentDesc = "Vérifier les mises à jour",
+                trailing = if (AvailableUpdate.info != null) {
+                    {
+                        Icon(
+                            Icons.Default.SystemUpdate,
+                            contentDescription = "Mise à jour disponible",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                } else null,
                 onClick = { showAbout = true },
             )
 
@@ -599,6 +610,7 @@ private fun NavRow(
     title: String,
     subtitle: String,
     contentDesc: String,
+    trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Card(
@@ -618,6 +630,7 @@ private fun NavRow(
                 Text(title, style = MaterialTheme.typography.bodyLarge)
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            trailing?.invoke()
             Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

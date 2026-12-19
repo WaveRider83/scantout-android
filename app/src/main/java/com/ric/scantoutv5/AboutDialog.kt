@@ -45,6 +45,7 @@ fun AboutDialog(onDismiss: () -> Unit) {
         state = UpdateState.Checking
         state = try {
             val info = checkForUpdate(context)
+            AvailableUpdate.info = info
             if (info != null) UpdateState.Available(info) else UpdateState.UpToDate
         } catch (e: Exception) {
             UpdateState.Failed(e.message ?: "erreur réseau")

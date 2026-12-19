@@ -1,6 +1,9 @@
 package com.ric.scantoutv5
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
@@ -14,6 +17,15 @@ import java.net.URL
 import java.security.MessageDigest
 
 data class UpdateInfo(val version: String, val apkUrl: String, val sha256: String?, val notes: String)
+
+/**
+ * Dernière release plus récente trouvée (check de lancement ou dialogue À propos).
+ * Partagée en mémoire pour que les menus affichent l'icône « mise à jour disponible »
+ * sans refaire d'appel réseau. Remise à null quand le check ne trouve rien de plus récent.
+ */
+object AvailableUpdate {
+    var info: UpdateInfo? by mutableStateOf<UpdateInfo?>(null)
+}
 
 private const val LATEST_RELEASE_API =
     "https://api.github.com/repos/WaveRider83/scantout-android/releases/latest"
