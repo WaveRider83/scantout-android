@@ -63,7 +63,7 @@ fun App() {
         var screen by rememberSaveable { mutableStateOf(Screen.Camera) }
         androidx.compose.runtime.LaunchedEffect(screen) { if (screen != Screen.Camera) TorchController.off() }
         // Migration unique NDF 4 → création automatique : les détections qui attendaient une
-        // confirmation deviennent des fiches « en cours ». Thread de fond NDF, sans effet en mode OFF.
+        // confirmation deviennent des fiches « en cours ». Thread de fond NDF.
         androidx.compose.runtime.LaunchedEffect(Unit) {
             val appCtx = context.applicationContext
             NdfAuto.detectionScope.launch { runCatching { NdfAuto.migrerPropositions(appCtx) } }
