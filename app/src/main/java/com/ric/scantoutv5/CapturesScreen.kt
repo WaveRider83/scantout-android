@@ -4801,7 +4801,12 @@ internal fun CaptureDetail(
                 Icon(Icons.Default.QrCode, contentDescription = "Zone QR visible", tint = tint(showQrZone))
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = {
-                cropDraft = effectiveCrop?.let { Rect(it[0], it[1], it[2], it[3]) } ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
+                // Pré-remplissage du cadre : recadrage effectif, sinon les quatre coins relevés à la
+                // prise quand le cadre n'était pas fiable (#quadraw) — « pour un recadrage ultérieur ».
+                cropDraft = effectiveCrop?.let { Rect(it[0], it[1], it[2], it[3]) }
+                    ?: OcrSelectionStore.loadQuadRaw(context, file.name)?.let { QuadMapping.boundsOf(it) }
+                        ?.let { Rect(it[0], it[1], it[2], it[3]) }
+                    ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
                 zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
                 cropMode = true
             }) {
