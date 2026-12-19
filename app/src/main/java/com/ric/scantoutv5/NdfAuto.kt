@@ -233,9 +233,13 @@ object NdfAuto {
         if (!detection.estTicket) return null
         ForegroundGate.awaitResume("ndf")
         // Une seule classification + un seul parse pour créer la fiche : l'OCR n'est pas relancé.
-        // Réf. externe : préremplie avec le n° de WO du groupe si un rapport y est rattaché.
+        // Réf. externe : n° de WO du rapport d'intervention déposé pour la date de la fiche.
         val base = ticketFromRecord(ReceiptParser.parse(texte))
-        val fiche = base.copy(statut = StatutFiche.EN_COURS, refExterne = base.refExterne ?: refGroupe(context, captureName))
+        val date = base.date ?: datePhoto(context, captureName)
+        val fiche = base.copy(
+            statut = StatutFiche.EN_COURS,
+            refExterne = base.refExterne ?: refAuto(context, date),
+        )
         ecrireFiche(context, captureName, fiche)
         return fiche
     }
@@ -278,9 +282,16 @@ object NdfAuto {
     /** Fiche d'une capture (quel que soit son statut), si elle existe. */
     fun fiche(context: Context, captureName: String): TicketFiche? = TicketsStore.get(context, captureName)
 
-    /** Réf. WO du groupe de la capture, si un rapport d'intervention y a été rattaché. */
-    fun refGroupe(context: Context, captureName: String): String? =
-        GroupsStore.groupsOf(context, captureName).firstNotNullOfOrNull { it.refWo?.takeIf { r -> r.isNotBlank() } }
+    /** N° de WO du rapport d'intervention déposé pour cette date (unique), sinon null. */
+    fun refAuto(context: Context, date: java.time.LocalDate?): String? =
+        WoStore.refUnique(WoStore.load(context), date)
+
+    /** Date de la photo d'une capture (repli quand le ticket n'a pas de date lisible). */
+    fun datePhoto(context: Context, captureName: String): java.time.LocalDate? = runCatching {
+        val f = File(CapturesStore.scansDir(context), captureName)
+        java.time.Instant.ofEpochMilli(CapturesStore.photoTime(f))
+            .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+    }.getOrNull()
 
     /**
      * Déclaration manuelle (« Justificatif NDF » coché dans la fiche capture) quand la détection
@@ -292,15 +303,11 @@ object NdfAuto {
         TicketsStore.get(context, captureName)?.let { return it }
         val t = texte?.takeIf { it.isNotBlank() } ?: OcrSelectionStore.textOf(context, captureName)
         val base = ticketFromRecord(t?.let { ReceiptParser.parse(it) })
-        val datePhoto = runCatching {
-            val f = File(CapturesStore.scansDir(context), captureName)
-            java.time.Instant.ofEpochMilli(CapturesStore.photoTime(f))
-                .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
-        }.getOrNull()
+        val date = base.date ?: datePhoto(context, captureName)
         val fiche = base.copy(
             statut = StatutFiche.DISPO,
-            refExterne = base.refExterne ?: refGroupe(context, captureName),
-            date = base.date ?: datePhoto,
+            refExterne = base.refExterne ?: refAuto(context, date),
+            date = date,
         )
         TicketsStore.put(context, captureName, fiche)
         NdfDetectStore.remove(context, captureName)
