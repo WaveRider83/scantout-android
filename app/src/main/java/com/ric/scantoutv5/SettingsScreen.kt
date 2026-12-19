@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -19,10 +20,13 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -40,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -121,7 +126,7 @@ fun SettingsScreen(
             var autoCrop by remember { mutableStateOf(Settings.autoCrop(context)) }
             SettingSwitch(
                 title = "Recadrage automatique",
-                subtitle = "Le cadre détecté sert au rendu ; rien n'est cuit dans la photo",
+                subtitle = "Le cadre fiable sert au rendu ; rien n'est cuit dans la photo",
                 checked = autoCrop,
                 onChange = { Settings.setAutoCrop(context, it); autoCrop = it },
             )
@@ -132,47 +137,12 @@ fun SettingsScreen(
                 checked = grid,
                 onChange = { Settings.setGridEnabled(context, it); grid = it },
             )
-            var denseGrid by remember { mutableStateOf(Settings.denseGrid(context)) }
-            SettingSwitch(
-                title = "Grille dense",
-                subtitle = "Maillage fin plutôt que tiers",
-                checked = denseGrid,
-                onChange = { Settings.setDenseGrid(context, it); denseGrid = it },
-            )
             var niveau by remember { mutableStateOf(Settings.niveauEnabled(context)) }
             SettingSwitch(
                 title = "Niveau",
                 subtitle = "Horizon et angle vertical mesurés par le gyroscope",
                 checked = niveau,
                 onChange = { Settings.setNiveauEnabled(context, it); niveau = it },
-            )
-            var badge by remember { mutableStateOf(Settings.levelBadgeEnabled(context)) }
-            SettingSwitch(
-                title = "Indicateur « droit »",
-                subtitle = "Pastille d'aplomb dans le viseur",
-                checked = badge,
-                onChange = { Settings.setLevelBadgeEnabled(context, it); badge = it },
-            )
-            var stab by remember { mutableStateOf(Settings.stabAuto(context)) }
-            SettingSwitch(
-                title = "Stabilisation au maintien",
-                subtitle = "Déclenche après stabilisation, l'appui long garde son effet",
-                checked = stab,
-                onChange = { Settings.setStabAuto(context, it); stab = it },
-            )
-            var tapFocus by remember { mutableStateOf(Settings.tapFocus(context)) }
-            SettingSwitch(
-                title = "Mise au point au tap",
-                subtitle = "Un appui sur l'aperçu fait la mise au point à cet endroit",
-                checked = tapFocus,
-                onChange = { Settings.setTapFocus(context, it); tapFocus = it },
-            )
-            var haptics by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
-            SettingSwitch(
-                title = "Retour haptique",
-                subtitle = "Vibration courte à la prise",
-                checked = haptics,
-                onChange = { Settings.setHapticsEnabled(context, it); haptics = it },
             )
             var eco by remember { mutableStateOf(Settings.ecoCameraEnabled(context)) }
             SettingSwitch(
@@ -181,21 +151,144 @@ fun SettingsScreen(
                 checked = eco,
                 onChange = { Settings.setEcoCameraEnabled(context, it); eco = it },
             )
-            var compress by remember { mutableStateOf(Settings.autoCompress(context)) }
-            SettingSwitch(
-                title = "Compression automatique",
-                subtitle = "Produit une version allégée, l'originale est conservée",
-                checked = compress,
-                onChange = { Settings.setAutoCompress(context, it); compress = it },
+
+            // ── Réglages avancés : repliés par défaut ────────────────────────────────
+            // Onze réglages qu'on ne touche pas en prise de vue. Les laisser dépliés ferait un
+            // mur d'interrupteurs et noierait les cinq qui comptent sur le terrain.
+            SectionTitle("Avancé")
+            var advanced by remember { mutableStateOf(false) }
+            NavRow(
+                icon = Icons.Default.Tune,
+                title = if (advanced) "Replier les réglages avancés" else "Réglages avancés",
+                subtitle = "Moteur, marge, mise au point, haptique, compression, veille",
+                contentDesc = if (advanced) "Replier les réglages avancés" else "Déplier les réglages avancés",
+                onClick = { advanced = !advanced },
             )
+            if (advanced) {
+                var engine by remember { mutableStateOf(if (Settings.docDetectMode(context) == Settings.DOC_DETECT_MLKIT) "mlkit" else "ocv") }
+                SettingChoice(
+                    title = "Moteur de détection",
+                    subtitle = "Contour papier, ou boîtes de texte",
+                    options = listOf("ocv" to "OpenCV", "mlkit" to "ML Kit"),
+                    selected = engine,
+                    onSelect = {
+                        engine = it
+                        Settings.setDocDetectMode(
+                            context,
+                            if (it == "mlkit") Settings.DOC_DETECT_MLKIT else Settings.DOC_DETECT_OPENCV,
+                        )
+                    },
+                )
+                var margin by remember { mutableStateOf(Settings.docFrameMargin(context)) }
+                SettingSlider(
+                    title = "Marge du cadre",
+                    subtitle = "Élargit ou resserre le cadre détecté, sans toucher à la détection",
+                    value = margin,
+                    range = Settings.MARGIN_MIN..Settings.MARGIN_MAX,
+                    steps = ((Settings.MARGIN_MAX - Settings.MARGIN_MIN) * 2f).toInt() - 1,
+                    fmt = { if (it > 0f) "+${"%.1f".format(it)} %" else "${"%.1f".format(it)} %" },
+                    onChange = { m ->
+                        val v = (m * 2f).roundToInt() / 2f
+                        margin = v
+                        Settings.setDocFrameMargin(context, v)
+                    },
+                )
+                var rigid by remember { mutableStateOf(Settings.overlayRigidPrior(context)) }
+                SettingSwitch(
+                    title = "Prior de forme rigide",
+                    subtitle = "Stabilise les coins sur une page plane",
+                    checked = rigid,
+                    onChange = { Settings.setOverlayRigidPrior(context, it); rigid = it },
+                )
+                var denseGrid by remember { mutableStateOf(Settings.denseGrid(context)) }
+                SettingSwitch(
+                    title = "Grille dense",
+                    subtitle = "Maillage fin plutôt que tiers",
+                    checked = denseGrid,
+                    onChange = { Settings.setDenseGrid(context, it); denseGrid = it },
+                )
+                var badge by remember { mutableStateOf(Settings.levelBadgeEnabled(context)) }
+                SettingSwitch(
+                    title = "Indicateur « droit »",
+                    subtitle = "Pastille d'aplomb dans le viseur",
+                    checked = badge,
+                    onChange = { Settings.setLevelBadgeEnabled(context, it); badge = it },
+                )
+                var stab by remember { mutableStateOf(Settings.stabAuto(context)) }
+                SettingSwitch(
+                    title = "Stabilisation au maintien",
+                    subtitle = "Déclenche après stabilisation, l'appui long garde son effet",
+                    checked = stab,
+                    onChange = { Settings.setStabAuto(context, it); stab = it },
+                )
+                var tapFocus by remember { mutableStateOf(Settings.tapFocus(context)) }
+                SettingSwitch(
+                    title = "Mise au point au tap",
+                    subtitle = "Un appui sur l'aperçu fait la mise au point à cet endroit",
+                    checked = tapFocus,
+                    onChange = { Settings.setTapFocus(context, it); tapFocus = it },
+                )
+                var haptics by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
+                SettingSwitch(
+                    title = "Retour haptique",
+                    subtitle = "Vibration courte à la prise",
+                    checked = haptics,
+                    onChange = { Settings.setHapticsEnabled(context, it); haptics = it },
+                )
+                var ecoTimeout by remember { mutableStateOf(Settings.ecoCameraTimeout(context).toString()) }
+                SettingChoice(
+                    title = "Veille caméra après",
+                    subtitle = "Délai avant de couper l'aperçu",
+                    options = EcoIdle.PRESETS.map { it.toString() to EcoIdle.label(it) },
+                    selected = ecoTimeout,
+                    onSelect = { ecoTimeout = it; Settings.setEcoCameraTimeout(context, it.toInt()) },
+                )
+                var optQuality by remember { mutableStateOf(Settings.optQuality(context).toString()) }
+                SettingChoice(
+                    title = "Qualité d'optimisation",
+                    subtitle = "Poids de la version allégée produite par la compression",
+                    options = listOf("60" to "Économe", "75" to "Équilibré", "85" to "Max"),
+                    selected = optQuality,
+                    onSelect = { optQuality = it; Settings.setOptQuality(context, it.toInt()) },
+                )
+                var compress by remember { mutableStateOf(Settings.autoCompress(context)) }
+                SettingSwitch(
+                    title = "Compression automatique",
+                    subtitle = "Produit une version allégée, l'originale est conservée",
+                    checked = compress,
+                    onChange = { Settings.setAutoCompress(context, it); compress = it },
+                )
+                var barcodes by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
+                SettingSwitch(
+                    title = "Lecture des codes-barres",
+                    subtitle = "Décode le code de série et les QR à la prise",
+                    checked = barcodes,
+                    onChange = { Settings.setBarcodesEnabled(context, it); barcodes = it },
+                )
+            }
 
             SectionTitle("Historique")
-            var gridView by remember { mutableStateOf(Settings.viewMode(context) != "LIST") }
-            SettingSwitch(
-                title = "Affichage en grille",
-                subtitle = if (gridView) "Vignettes en grille" else "Liste détaillée",
-                checked = gridView,
-                onChange = { Settings.setViewMode(context, if (it) "GRID" else "LIST"); gridView = it },
+            var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
+            SettingChoice(
+                title = "Affichage",
+                subtitle = "Vignettes ou liste détaillée",
+                options = listOf("GRID" to "Grille", "LIST" to "Liste"),
+                selected = viewMode,
+                onSelect = { viewMode = it; Settings.setViewMode(context, it) },
+            )
+            var orderMode by remember { mutableStateOf(Settings.orderMode(context)) }
+            SettingChoice(
+                title = "Tri",
+                subtitle = "Ordre des captures dans l'historique",
+                options = listOf(
+                    Settings.ORDER_DATE_DESC to "Plus récentes",
+                    Settings.ORDER_DATE_ASC to "Plus anciennes",
+                    Settings.ORDER_NAME to "Nom",
+                    Settings.ORDER_TYPE to "Type",
+                    Settings.ORDER_CUSTOM to "Manuel",
+                ),
+                selected = orderMode,
+                onSelect = { orderMode = it; Settings.setOrderMode(context, it) },
             )
             var doubts by remember { mutableStateOf(Settings.highlightDoubts(context)) }
             SettingSwitch(
@@ -225,6 +318,56 @@ fun SettingsScreen(
                 checked = ocrThumbs,
                 onChange = { Settings.setOcrUnderThumbs(context, it); ocrThumbs = it },
             )
+
+            SectionTitle("Partage")
+            var shareFormat by remember { mutableStateOf(Settings.shareFormat(context)) }
+            SettingChoice(
+                title = "Format",
+                subtitle = "Ce que produit « Partager »",
+                options = ShareFormat.entries.map { it.key to it.label },
+                selected = shareFormat,
+                onSelect = { shareFormat = it; Settings.setShareFormat(context, it) },
+            )
+            var shareSet by remember { mutableStateOf(Settings.shareImageSet(context).key) }
+            SettingChoice(
+                title = "Images jointes au partage",
+                subtitle = "Distinct du jeu poussé vers le dossier d'export",
+                options = ImageSet.entries.map { it.key to it.label },
+                selected = shareSet,
+                onSelect = {
+                    shareSet = it
+                    ImageSet.entries.firstOrNull { e -> e.key == it }?.let { e -> Settings.setShareImageSet(context, e) }
+                },
+            )
+            var htmlStyle by remember { mutableStateOf(Settings.shareHtmlStyle(context)) }
+            SettingChoice(
+                title = "Style de la page HTML",
+                subtitle = "Rendu des groupes exportés",
+                options = listOf("capture" to "Capture", "ndf" to "Nouvelle fiche"),
+                selected = htmlStyle,
+                onSelect = { htmlStyle = it; Settings.setShareHtmlStyle(context, it) },
+            )
+            var pdfLayout by remember { mutableStateOf(Settings.pdfLayout(context)) }
+            SettingChoice(
+                title = "Mise en page PDF",
+                subtitle = "Nombre de captures par page",
+                options = listOf("2x2" to "4 / page", "2x1" to "2 / page", "2x3" to "6 / page", "1" to "Pleine page"),
+                selected = pdfLayout,
+                onSelect = { pdfLayout = it; Settings.setPdfLayout(context, it) },
+            )
+            var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context).toString()) }
+            SettingChoice(
+                title = "Qualité PDF",
+                subtitle = "Côté le plus long, en pixels",
+                options = listOf("800" to "Légère", "1280" to "Standard", "1600" to "Max"),
+                selected = pdfQuality,
+                onSelect = { pdfQuality = it; Settings.setPdfQualityMaxDim(context, it.toInt()) },
+            )
+
+            // Pas de section « Publication » : « Export local », plus bas, est deja la seule
+            // maison de ces deux reglages (dossier, images exportees, synchronisation a
+            // l'ouverture). Les remonter ici aurait cree exactement les deux verites que cet
+            // ecran doit faire disparaitre.
 
             SectionTitle("Base")
             NavRow(
@@ -340,6 +483,79 @@ private fun SettingSwitch(
                 )
             }
             Switch(checked = checked, onCheckedChange = onChange)
+        }
+    }
+}
+
+/** Ligne de réglage à choix : libellé, explication, pastilles de valeur. */
+@Composable
+private fun SettingChoice(
+    title: String,
+    subtitle: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics { contentDescription = title },
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
+                options.forEach { (value, label) ->
+                    FilterChip(
+                        selected = selected == value,
+                        onClick = { onSelect(value) },
+                        label = { Text(label) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Ligne de réglage graduée : libellé, explication, valeur affichée et curseur. */
+@Composable
+private fun SettingSlider(
+    title: String,
+    subtitle: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    fmt: (Float) -> String,
+    onChange: (Float) -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics { contentDescription = title },
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(fmt(value), style = MaterialTheme.typography.labelLarge)
+            }
+            Slider(value = value, onValueChange = onChange, valueRange = range, steps = steps)
         }
     }
 }
