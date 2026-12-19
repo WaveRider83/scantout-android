@@ -18,7 +18,7 @@ package com.ric.scantoutv5.receipt
  * - ligne « TOTAL / TTC / MONTANT / À PAYER » (+2) ;
  * - montant dans le dernier tiers du ticket (+1) ;
  * - code postal en en-tête (+1) ;
- * - mot d'en-tête de ticket (« TICKET », « JUSTIFICATIF », « CAISSE ») (+1) ;
+ * - mot d'en-tête de ticket ou facture (« TICKET », « FACTURE », « INVOICE », « JUSTIFICATIF », « CAISSE ») (+1) ;
  * - moyen de paiement (CB / espèces) (+1).
  *
  * [SEUIL] = 5 : un ticket plausible montre au minimum un total (+2) et une date (+2) plus un
@@ -47,7 +47,7 @@ object ReceiptClassifier {
 
     private val RE_MONTANT = Regex("(?<![\\d.,])(\\d{1,4}[.,]\\d{2})(?![\\d.,])")
     private val RE_CODE_POSTAL = Regex("\\b\\d{5}\\b")
-    private val MOTS_TICKET = listOf("TICKET", "JUSTIFICATIF", "CAISSE", "ADDITION", "NOTE")
+    private val MOTS_TICKET = listOf("TICKET", "FACTURE", "INVOICE", "JUSTIFICATIF", "CAISSE", "ADDITION", "NOTE")
     private val CLES_TOTAL = listOf("TOTAL", "TTC", "A PAYER", "NET A PAYER", "MONTANT")
 
     /** Classe un texte OCR. `null`/blanc ⇒ pas de ticket (jamais d'exception). */

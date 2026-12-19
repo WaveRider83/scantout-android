@@ -251,25 +251,6 @@ object NdfAuto {
     }
 
     /**
-     * Bouton manuel « Forcer » : OCR forcé puis fiche créée, même quand le classifieur n'est pas
-     * convaincu (l'utilisateur sait mieux que les règles). Le refus précédent est levé.
-     */
-    suspend fun forcer(context: Context, file: File): TicketFiche? = withContext(ndfDispatcher) {
-        ForegroundGate.awaitResume("ndf")
-        if (TicketsStore.has(context, file.name)) return@withContext null
-        val texte = OcrSelectionStore.textOf(context, file.name)
-            ?: run {
-                if (!ocrCaptureFile(context, file)) return@withContext null
-                OcrSelectionStore.textOf(context, file.name)
-            }
-        ForegroundGate.awaitResume("ndf")
-        val record = texte?.takeIf { it.isNotBlank() }?.let { ReceiptParser.parse(it) }
-        val fiche = ticketFromRecord(record).copy(statut = StatutFiche.EN_COURS)
-        ecrireFiche(context, file.name, fiche)
-        fiche
-    }
-
-    /**
      * Fermeture de l'écran fiche = contrôle humain : « en cours » → « dispo ». Ne crée jamais de
      * fiche (aucune écriture si la capture n'en a pas) et lève une détection héritée de NDF 4.
      */
@@ -298,10 +279,9 @@ object NdfAuto {
     /**
      * Migration unique NDF 4 → création automatique : les détections `PROPOSITION` encore en
      * attente de confirmation deviennent des fiches « en cours ». Idempotent (une détection
-     * migrée est supprimée de `ndf_detect.json`), sans effet en mode OFF (politique AUCUNE).
+     * migrée est supprimée de `ndf_detect.json`). La détection NDF est toujours automatique.
      */
     fun migrerPropositions(context: Context) {
-        if (NdfToggle.politique(Settings.ndfToggle(context)) == PolitiqueNdf.AUCUNE) return
         val legacy = NdfDetectStore.load(context).filterValues { it.statut == StatutNdf.PROPOSITION }
         if (legacy.isEmpty()) return
         val existantes = TicketsStore.load(context)

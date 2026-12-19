@@ -4507,25 +4507,9 @@ internal fun CaptureDetail(
         }
 
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        // Fiche NDF : plus aucune bulle de statut ici. La fiche est créée automatiquement après la
-        // capture (NdfAuto) et n'a qu'un point d'entrée : l'icône badge de la barre d'outils.
-        // Reste uniquement le recours manuel quand rien n'a été détecté (aucune fiche, donc aucune
-        // bulle « fiche créée » à retirer).
-        if (badgeNdf == BadgeNdf.AUCUN) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End
-            ) {
-                TextButton(onClick = {
-                    if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
-                    scope.launch {
-                        NdfAuto.forcer(context, file)
-                        badgeNdf = NdfAuto.badge(context, file.name)
-                    }
-                }) { Text("Forcer NDF") }
-            }
-        }
+        // Fiche NDF : créée automatiquement après la capture (NdfAuto) quand le classifieur
+        // reconnaît un ticket ou une facture. Plus de bouton manuel « Forcer » : un point
+        // d'entrée unique, l'icône badge de la barre d'outils.
         val curBitmap = viewBitmap
         if (curBitmap != null && viewImage != null) {
             val bmpSafe = curBitmap

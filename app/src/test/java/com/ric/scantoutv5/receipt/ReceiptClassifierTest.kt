@@ -55,6 +55,22 @@ class ReceiptClassifierTest {
         assertTrue(trace.contains("entete"))
     }
 
+    // ------------------------------------------------------------ factures
+
+    @Test
+    fun `une facture avec date et total est detectee`() {
+        // Ric 19/12 : NDF en auto si détection d'un ticket OU d'une facture.
+        val d = ReceiptClassifier.classer("FACTURE N° 2026-041\nDate 12/03/2026\nTOTAL TTC 120,00")
+        assertTrue("score=${d.score}, indices=${d.indices}", d.estTicket)
+        assertTrue("mot-ticket" in d.indices.joinToString())
+    }
+
+    @Test
+    fun `une facture sans date ou sans marqueur montant reste refusee`() {
+        assertFalse(ReceiptClassifier.classer("FACTURE N° 2026-041\nTOTAL TTC 120,00").estTicket)
+        assertFalse(ReceiptClassifier.classer("FACTURE N° 2026-041\nDate 12/03/2026\nAucun chiffre ici").estTicket)
+    }
+
     // ------------------------------------------------------------ non-tickets
 
     @Test
