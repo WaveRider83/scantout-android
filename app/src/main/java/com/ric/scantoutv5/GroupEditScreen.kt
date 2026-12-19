@@ -76,13 +76,35 @@ fun GroupEditScreen(
     // OCR classé en ticket). Aucune analyse n'est relancée ici.
     var showFiche by remember { mutableStateOf(false) }
     val group = remember(reload) { GroupsStore.byId(context, groupId) }
+    // Captures du groupe, dans l'ordre choisi : sans elles, la fiche capture ouverte depuis ici
+    // n'aurait aucune voisine et le balayage d'une page à l'autre n'aurait rien à parcourir.
+    val pages = remember(group?.id, group?.pages, reload) {
+        val dir = CapturesStore.scansDir(context)
+        val files = group?.pages?.map { java.io.File(dir, it) }?.filter { it.exists() }.orEmpty()
+        when (Settings.orderMode(context)) {
+            Settings.ORDER_DATE_ASC -> files.sortedBy { CapturesStore.photoTime(it) }
+            Settings.ORDER_DATE_DESC -> files.sortedByDescending { CapturesStore.photoTime(it) }
+            Settings.ORDER_NAME -> files.sortedBy { it.name.lowercase() }
+            Settings.ORDER_TYPE -> {
+                val types = CaptureTypeStore.load(context)
+                files.sortedWith(compareBy({ types[it.name]?.ordinal ?: 99 }, { -CapturesStore.photoTime(it) }))
+            }
+            else -> files
+        }
+    }
     openCapture?.let { cap ->
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            CaptureDetail(file = cap, onBack = { openCapture = null; reload++ }, onRenamed = { nf ->
+            CaptureDetail(
+                file = cap,
+                siblings = pages,
+                onSelect = { openCapture = it },
+                onBack = { openCapture = null; reload++ },
+                onRenamed = { nf ->
                 // Renommage + propagation déjà faites par CaptureRename (point unique).
-                openCapture = nf
-                reload++
-            })
+                    openCapture = nf
+                    reload++
+                },
+            )
         }
         return
     }

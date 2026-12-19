@@ -119,8 +119,12 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
@@ -4387,39 +4391,58 @@ internal fun CaptureDetail(
             val layerZoom = zoom / layoutZoom
             val w = w0 * layoutZoom
             val h = w / aspect
-            // Balayage du doigt pour défiler les captures. Actif seulement hors recadrage et à
-            // zoom 1 : au-delà, le glissement sert déjà à déplacer l'image.
-            var swipeAcc by remember(idx) { mutableStateOf(0f) }
+            // Un seul détecteur pour tap, pincement, déplacement et balayage. Deux détecteurs
+            // voisins se volaient le geste : celui du tap avalait le glissement, et la fiche
+            // ouverte depuis un groupe ne passait plus d'une capture à l'autre.
             val gestures = if (cropMode) Modifier else Modifier
-                    .pointerInput(idx, siblings.size) {
-                        detectTransformGestures { _, panChange, zoomChange, _ ->
-                            // À zoom 1 le glissement horizontal ne déplace rien (le pan est borné
-                            // à 0) : on l'utilise pour défiler d'une capture à l'autre.
-                            if (!cropMode && zoom <= 1.01f && siblings.size > 1) {
-                                swipeAcc += panChange.x
-                                if (kotlin.math.abs(swipeAcc) > 260f) {
-                                    if (swipeAcc > 0f) {
-                                        if (idx > 0) onSelect(siblings[idx - 1])
-                                    } else if (idx in 0 until siblings.size - 1) {
-                                        onSelect(siblings[idx + 1])
+                    .pointerInput(idx, siblings.size, viewSize) {
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var moved = false
+                            var accX = 0f
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val panChange = event.calculatePan()
+                                val zoomChange = event.calculateZoom()
+                                val lz = zoom / minOf(zoom, cap)
+                                val maxPanX = viewSize.width * (lz - 1f) / 2f
+                                val maxPanY = viewSize.height * (lz - 1f) / 2f
+                                if (event.changes.size >= 2) {
+                                    // pincement : l'image se met à l'échelle et se déplace
+                                    zoom = (zoom * zoomChange).coerceIn(1f, 8f)
+                                    pan = Offset(
+                                        (pan.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                                        (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY)
+                                    )
+                                    moved = true
+                                } else {
+                                    accX += panChange.x
+                                    if (kotlin.math.abs(accX) > slop ||
+                                        kotlin.math.abs(panChange.y) > slop
+                                    ) moved = true
+                                    if (zoom > 1.01f) {
+                                        pan = Offset(
+                                            (pan.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                                            (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY)
+                                        )
+                                    } else if (siblings.size > 1 && kotlin.math.abs(accX) > 260f) {
+                                        // À zoom 1 le glissement horizontal ne déplace rien : on
+                                        // l'utilise pour passer d'une capture à l'autre.
+                                        if (accX > 0f) {
+                                            if (idx > 0) onSelect(siblings[idx - 1])
+                                        } else if (idx in 0 until siblings.size - 1) {
+                                            onSelect(siblings[idx + 1])
+                                        }
+                                        accX = 0f
                                     }
-                                    swipeAcc = 0f
                                 }
+                                if (panChange != Offset.Zero) event.changes.forEach { it.consume() }
+                                if (event.changes.none { it.pressed }) break
                             }
-                            val nz = (zoom * zoomChange).coerceIn(1f, 8f)
-                            zoom = nz
-                            val lz = nz / minOf(nz, cap)
-                            val maxPanX = viewSize.width * (lz - 1f) / 2f
-                            val maxPanY = viewSize.height * (lz - 1f) / 2f
-                            pan = Offset(
-                                (pan.x + panChange.x).coerceIn(-maxPanX, maxPanX),
-                                (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY)
-                            )
-                        }
-                    }
-                    .pointerInput(shownZones().size, viewSize) {
-                        detectTapGestures { offset ->
-                            if (viewSize.width == 0) return@detectTapGestures
+                            if (!moved) {
+                                val offset = down.position
+                            if (viewSize.width == 0) return@awaitEachGesture
                             val cx = viewSize.width / 2f
                             val cy = viewSize.height / 2f
                             val lz = zoom / minOf(zoom, cap)
@@ -4437,6 +4460,7 @@ internal fun CaptureDetail(
                             if (hit != null) {
                                 selectedIds = if (hit.id in selectedIds) selectedIds - hit.id else selectedIds + hit.id
                                 refreshAfterSelectionChange()
+                            }
                             }
                         }
                     }
