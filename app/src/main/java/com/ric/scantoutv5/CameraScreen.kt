@@ -1761,7 +1761,33 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // (OCV = contour papier OpenCV, ML Kit = union des boîtes de texte).
         // L'icône ticket NDF est accrochée à ce même état : elle n'existe que si le mode NDF est
         // actif et suit le cadre OCV (verte quand le cadre est VERROUILLÉ et non approximé).
-        if (docMode != Settings.DOC_DETECT_OFF && (overlayFrozen || lineAnchored)) {
+        // Une seule pile en haut au centre : le chip de detection et l'indicateur « droit » se
+        // superposaient au meme pixel des que le niveau etait actif (meme offset 100.dp), et le
+        // fond translucide de l'un rendait le texte de l'autre illisible.
+        val docChipVisible = docMode != Settings.DOC_DETECT_OFF && (overlayFrozen || lineAnchored)
+        // L'aplomb se mesure dans la POSTURE, pas dans une seule grandeur : ecran face a soi, c'est
+        // le roulis de l'horizon qui compte ; ecran tourne vers le sol (document pose, plaque), le
+        // roulis ne veut plus rien dire et c'est l'ecart au plan qui decide de la perspective.
+        // Le badge ne lisait que l'horizon : il affichait « 80,0° » (roulis) face a un document
+        // pose, et rien du tout quand le telephone etait vraiment a plat.
+        val badgePlat = !verticalTilt.isNaN() && verticalTilt > 55f
+        val badgeDeg = when {
+            verticalTilt.isNaN() -> Float.NaN
+            badgePlat -> 90f - verticalTilt
+            horizonTilt.isNaN() -> Float.NaN
+            else -> Math.toDegrees(horizonTilt.toDouble()).toFloat()
+        }
+        // « DROIT » n'a de sens qu'en posture face a soi (roulis tenu) ; a plat, l'aplomb du cadre
+        // est assure par le redressement, donc le chip donne la valeur sans promettre un verdict.
+        val badgeDroit = !badgePlat && droitOn
+        if (docChipVisible || (levelBadgeOn && !badgeDeg.isNaN())) {
+          Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+              modifier = Modifier
+                  .align(Alignment.TopCenter)
+                  .padding(top = if (niveauOn) 100.dp else 60.dp),
+          ) {
             val docTag = if (docMode == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"
             val docFrameNow = docFrameState.value
             val docLocked = docFrameNow?.lockState == DocLockState.LOCKED
@@ -1781,13 +1807,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
                 else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
             }
-            // P5.2 — l'indicateur « droit » a été rattaché au niveau (chip dédié plus bas) : il ne
-            // dépend plus du chip de détection, qui n'est plus permanent.
+            if (docChipVisible) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (niveauOn && !horizonTilt.isNaN()) 100.dp else 60.dp)
                     .background(docBg, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                     .padding(horizontal = 10.dp, vertical = 3.dp)
             ) {
@@ -1799,30 +1822,28 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     }
                     Text(text = docLabel, color = docFg, style = MaterialTheme.typography.labelSmall)
                 }
-                // L'indicateur « droit » n'est plus ici : il vit dans son propre chip (voir plus bas).
+                // L'indicateur « droit » n'est plus ici : il vit dans son propre chip, juste en dessous.
             }
-        }
-
-        // P5.2 — indicateur « droit » : chip dédié sous le niveau, indépendant de la détection.
-        // On réutilise l'angle DÉJÀ calculé pour le niveau (horizonTilt), sans la grande ligne.
-        // NaN = téléphone à plat (aucun horizon) ⇒ rien n'est affiché, donc aucun faux positif.
-        if (levelBadgeOn && !horizonTilt.isNaN()) {
-            val droitDeg = Math.toDegrees(horizonTilt.toDouble()).toFloat()
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (niveauOn) 100.dp else 60.dp)
-                    .background(Color(0x6605070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-                    .padding(horizontal = 9.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = if (droitOn) "DROIT" else String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(droitDeg)),
-                    color = if (droitOn) Color(0xFF00E676) else Color(0xFF9EA7B8),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                )
             }
+            // Indicateur « droit » : chip compact, sous le chip de detection s'il est present.
+            // « DROIT » n'apparait que sur un aplomb tenu (hysteresis 1°/2° + 200 ms en vertical) ;
+            // sinon la valeur brute, pour voir de quel cote on penche.
+            if (levelBadgeOn && !badgeDeg.isNaN()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .background(Color(0x6605070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                        .padding(horizontal = 9.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (badgeDroit) "DROIT" else String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(badgeDeg)),
+                        color = if (badgeDroit) Color(0xFF00E676) else Color(0xFF9EA7B8),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                    )
+                }
+            }
+          }
         }
 
         // Alignement document : UNE impulsion haptique à la transition non-aligné → aligné
