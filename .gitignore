@@ -1,0 +1,42 @@
+*.iml
+.gradle/
+local.properties
+.idea/
+build/
+.DS_Store
+*.apk
+PLAN_V5.md
+.kotlin/
+tools/smoke_shots/
+kanban/
+build.log
+tools/checklist-pm/template.docx
+tools/checklist-pm/out/
+tools/checklist-pm/defaults.json
+tools/checklist-pm/out/
+__pycache__/
+*.pyc
+
+# Worktrees locaux (revues/chantiers) — jamais sur GitHub
+.worktrees/
+
+# Données de test locales (tickets réels) — jamais commitées
+qa/
+
+# Captures d'écran de test : peuvent contenir des données réelles (SN, clients)
+docs/tests/captures/
+
+# Rapports de test : nomment les groupes réels (clients, lieux, personnes) — jamais sur GitHub
+docs/tests/
+
+# Le dépôt public ne contient que du code : ni rapports, ni propositions, ni notes.
+# Ils vivent sur le poste, hors dépôt (sauvegarde : ~/backups/scantout/).
+docs/
+
+# Pièces produites par l'app (plans, lots, exports) — ne sortent jamais du téléphone
+*.zip
+*.pdf
+scans/
+exports/
+publish/
+
