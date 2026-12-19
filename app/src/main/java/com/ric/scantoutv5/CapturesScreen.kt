@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Check
@@ -196,9 +197,16 @@ private fun sharePlainText(context: android.content.Context, files: List<File>, 
 
 internal suspend fun ocrCaptureFile(context: android.content.Context, f: File): Boolean = withContext(Dispatchers.Default) {
     runCatching {
+        // Mesure du coût réel : décodage/réduction de l'image d'un côté, reconnaissance ML Kit de
+        // l'autre. Sans ce partage, la latence « la fiche met 4 s à arriver » ne peut pas être
+        // attribuée, et toute optimisation serait une devinette.
+        val t0 = System.currentTimeMillis()
         val rot = OcrSelectionStore.loadRotation(context, f.name)
         val bmp = loadRotatedBitmap(context, f, 1600, rot) ?: return@runCatching false
+        val tDecode = System.currentTimeMillis() - t0
         val zones = OcrEngine.recognize(bmp, Settings.barcodesEnabled(context))
+        val tOcr = System.currentTimeMillis() - t0 - tDecode
+        android.util.Log.i("OcrLatency", "decode=${tDecode}ms ocr=${tOcr}ms total=${System.currentTimeMillis() - t0}ms w=${bmp.width} h=${bmp.height}")
         val text = zones.joinToString("\n") { it.text }.trim()
         if (text.isBlank()) return@runCatching false
         OcrSelectionStore.save(context, f.name, zones.map { it.text })
@@ -899,6 +907,70 @@ private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDis
                     AppToast.post("Renommage impossible : nom vide ou fichier verrouillé")
                 }
             }) { Text("Renommer") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
+    )
+}
+
+/**
+ * Renommage groupé : un nom de base, la sélection est numérotée **dans l'ordre d'affichage**
+ * (`base.jpg`, `base_2.jpg`, …). Chaque capture passe par [CaptureRename.rename], donc
+ * `groups.json`, la fiche NDF, l'OCR et le dérivé `scans_opt/` suivent le nouveau nom.
+ * Aucune écriture réseau : renommer reste strictement local.
+ */
+@Composable
+private fun RenameSelectionDialog(
+    files: List<File>,
+    suggestions: List<Suggestion>,
+    onDismiss: () -> Unit,
+    onRenamed: (ok: Int, unchanged: Int) -> Unit,
+) {
+    val context = LocalContext.current
+    var name by remember { mutableStateOf(suggestions.firstOrNull()?.text ?: "") }
+    val base = CaptureRename.baseSure(name)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Renommer ${files.size} capture(s)") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, singleLine = true,
+                    label = { Text("Nom de base") },
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) }
+                )
+                SuggestionChips(suggestions, onPick = { name = it }, modifier = Modifier.fillMaxWidth(), rememberKey = "rename-selection")
+                val wanted = CaptureRename.seriesNames(name, files.size)
+                if (wanted.isNotEmpty()) {
+                    val apercu = wanted.take(3).map { "$it.jpg" }
+                    Text(
+                        "Ordre d'affichage : " + apercu.joinToString(", ") + if (files.size > 3) ", …" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    Text(
+                        "Un nom déjà pris reçoit un suffixe ; une capture déjà nommée ainsi n'est pas touchée.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = base.isNotBlank() && files.isNotEmpty(),
+                onClick = {
+                    var ok = 0
+                    var unchanged = 0
+                    val noms = CaptureRename.seriesNames(name, files.size)
+                    files.forEachIndexed { i, f ->
+                        val wanted = noms.getOrNull(i) ?: return@forEachIndexed
+                        if (CaptureRename.rename(context, f, wanted) != null) ok++ else unchanged++
+                    }
+                    onRenamed(ok, unchanged)
+                }
+            ) { Text("Renommer") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
     )
@@ -1907,6 +1979,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var deleteGroup by remember { mutableStateOf<CaptureGroup?>(null) }
     var movePicker by remember { mutableStateOf(false) }
     var actionsSheetOpen by remember { mutableStateOf(false) }
+    /** Renommage groupé de la sélection (nom de base + numérotation). */
+    var bulkRenameOpen by remember { mutableStateOf(false) }
     var historyGroupPickerOpen by remember { mutableStateOf(false) }
     var showNewGroupFromSel by remember { mutableStateOf(false) }
     var showNewParentFromSel by remember { mutableStateOf(false) }
@@ -2619,6 +2693,32 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     selectionMode = false
                     movePicker = false
         }
+
+    /**
+     * Publie les groupes sélectionnés, l'un après l'autre (ExportManager n'accepte qu'un export
+     * à la fois). Les captures libres ne se publient pas : la publication suit l'arborescence
+     * des groupes, donc on demande de les ranger d'abord. Rien n'est supprimé, ni en local ni
+     * sur le Drive : c'est le même export que l'icône de synchronisation d'une fiche de groupe.
+     */
+    fun publishSelection() {
+        val ids = topSelectedGroups().map { it.id }
+        if (ids.isEmpty()) {
+            toast(context, "Sélectionne au moins un groupe : la publication suit les groupes")
+            return
+        }
+        if (Settings.publishTargetUri(context) == null) {
+            toast(context, "Aucun dossier d'export — à choisir dans Réglages › Export local")
+            return
+        }
+        val launched = ExportManager.publishGroups(context, ids) { msg -> AppToast.post(msg) }
+        if (!launched) {
+            toast(context, "Une synchronisation est déjà en cours")
+            return
+        }
+        clearSelection()
+        selectionMode = false
+        toast(context, "Publication de ${ids.size} groupe(s) lancée")
+    }
 
     // Option A : crée un groupe PARENT au niveau du parent commun et y remonte les groupes sélectionnés entiers
     fun fullySelectedTopGroups(): List<CaptureGroup> = topSelectedGroups()
@@ -3570,8 +3670,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     if (woSource == null && woSourceGroup == null) { toast(context, "Sélectionne des captures ou un groupe") } else docPickerOpen = true
                 }
                 ActionRow(Icons.Default.Share, "Partager", "Partager les captures / groupes") { shareFiles(selectedFiles(), checkedGroups.toList()) }
+                ActionRow(Icons.Default.Edit, "Renommer", "Nommer la sélection à la suite : base, base_2, …") {
+                    if (selectedFiles().isEmpty()) toast(context, "Sélectionne au moins une capture à renommer")
+                    else bulkRenameOpen = true
+                }
                 ActionRow(Icons.Default.Folder, "Déplacer", "Déplacer vers un groupe…") { movePicker = true }
                 ActionRow(Icons.Default.CreateNewFolder, "Nouveau groupe", "Créer un groupe avec la sélection") { newGroupFromPicker = false; pickerParentId = null; createAtRoot = false; showNewGroupFromSel = true }
+                ActionRow(Icons.Default.CloudUpload, "Publier", "Publier les groupes sélectionnés (export local, rien n'est supprimé)") { publishSelection() }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 ActionRow(Icons.Default.Delete, "Supprimer", "Supprimer définitivement", tint = MaterialTheme.colorScheme.error) { confirmDelete = true }
             }
@@ -3710,6 +3815,32 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 confirmDelete = false
             },
             onDismiss = { confirmDelete = false }
+        )
+    }
+
+    if (bulkRenameOpen) {
+        // Figée à l'ouverture : l'ordre d'affichage (donc la numérotation) ne bouge pas si la
+        // sélection est modifiée derrière le dialogue.
+        val renFiles = remember { selectedFiles() }
+        RenameSelectionDialog(
+            files = renFiles,
+            suggestions = remember { Suggestions.default(context, files = renFiles, includeGlobal = false) },
+            onDismiss = { bulkRenameOpen = false },
+            onRenamed = { ok, unchanged ->
+                bulkRenameOpen = false
+                clearSelection()
+                selectionMode = false
+                captures = CapturesStore.list(context)
+                refreshGroups()
+                ocrGen++
+                toast(
+                    context,
+                    buildString {
+                        append("$ok capture(s) renommée(s)")
+                        if (unchanged > 0) append(" · $unchanged inchangée(s)")
+                    }
+                )
+            }
         )
     }
 

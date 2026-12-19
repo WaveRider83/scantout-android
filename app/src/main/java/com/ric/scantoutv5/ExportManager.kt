@@ -8,6 +8,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -188,6 +189,34 @@ object ExportManager {
             }
             onFinished?.invoke(finalState.terminalMessage().orEmpty())
         }
+    }
+
+    /**
+     * Publie plusieurs groupes **l'un après l'autre** — le moteur n'accepte qu'un export à la
+     * fois, donc une simple boucle d'appels serait refusée. Chaque groupe est publié par le
+     * même chemin que l'icône de synchronisation d'une fiche ([ExportTarget.Group]), avec sa
+     * trace d'empreinte : rien n'est supprimé, ni en local ni sur le Drive.
+     *
+     * @return false si un export tourne déjà (aucun groupe n'est alors programmé).
+     */
+    fun publishGroups(context: Context, groupIds: List<String>, onFinished: ((String) -> Unit)? = null): Boolean {
+        if (groupIds.isEmpty()) return false
+        if (engine.state.value is ExportUiState.Running) return false
+        val ctx = context.applicationContext
+        scope.launch {
+            val ids = groupIds.distinct()
+            var done = 0
+            for (id in ids) {
+                if (!start(ctx, ExportTarget.Group(id))) break
+                val terminal = engine.state.first { it !is ExportUiState.Running }
+                if (terminal is ExportUiState.Done) done++ else break
+            }
+            onFinished?.invoke(
+                if (done == ids.size) "Publication terminée : $done groupe(s)"
+                else "Publication interrompue : $done/${ids.size} groupe(s)"
+            )
+        }
+        return true
     }
 
     /** Bouton « Arrêter » : un seul mécanisme, le jeton du moteur. */

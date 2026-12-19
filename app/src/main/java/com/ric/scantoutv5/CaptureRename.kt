@@ -43,6 +43,17 @@ object CaptureRename {
     }
 
     /**
+     * Noms voulus pour un renommage **de série** : `base`, `base_2`, … `base_n` (extension exclue).
+     * Le premier garde le nom nu, les suivants reçoivent leur rang dans l'ordre d'affichage.
+     * Renvoie une liste vide si [base] est vide ou si [count] ≤ 0.
+     */
+    fun seriesNames(base: String, count: Int): List<String> {
+        val b = baseSure(base)
+        if (b.isBlank() || count <= 0) return emptyList()
+        return (0 until count).map { i -> if (i == 0) b else "${b}_${i + 1}" }
+    }
+
+    /**
      * Renomme [file] en [nomVoulu] (base sans extension) et propage partout.
      *
      * @return le fichier final, ou `null` si le nom est vide, identique au nom courant, ou si le

@@ -52,6 +52,16 @@ class CaptureRenameTest {
     }
 
     @Test
+    fun `seriesNames numerote dans l ordre d affichage`() {
+        assertEquals(listOf("base", "base_2", "base_3"), CaptureRename.seriesNames("base", 3))
+        assertEquals(listOf("2026-11-04_ESSO"), CaptureRename.seriesNames("2026-11-04_ESSO", 1))
+        // assainissement appliqué au nom de base, jamais aux suffixes
+        assertEquals(listOf("a-b", "a-b_2"), CaptureRename.seriesNames(" a/b ", 2))
+        assertEquals(emptyList<String>(), CaptureRename.seriesNames("   ", 3))
+        assertEquals(emptyList<String>(), CaptureRename.seriesNames("base", 0))
+    }
+
+    @Test
     fun `cibleLibre fonctionne sur un dossier existant`() {
         val dir = Files.createTempDirectory("capture-rename-ok").toFile()
         try {
