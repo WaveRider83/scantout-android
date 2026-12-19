@@ -344,7 +344,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Flag de terrain P3 (prior de forme rigide de l'overlay) : OFF par défaut.
     var overlayRigid by remember { mutableStateOf(Settings.overlayRigidPrior(context)) }
     // Flag d'outillage P4 (capture « shake » de calibration gyro) : OFF par défaut.
-    var calibCapture by remember { mutableStateOf(Settings.gyroCalibCapture(context)) }
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
     // Trait ancré (double tap sur un long bord) : overlay + pastille dédiés.
     val docLineState = remember { mutableStateOf<List<LineAnchorFrame>>(emptyList()) }
@@ -1554,7 +1553,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
-        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, rigidPrior = overlayRigid, calibCapture = calibCapture, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad, frozen = overlayFrozen, analyzer = docAnalyzer, floating = floatingFrame, magnetState = docMagnetState, guideState = docGuideState, alignedState = guideAlignedState, simple = true)
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, rigidPrior = overlayRigid, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad, frozen = overlayFrozen, analyzer = docAnalyzer, floating = floatingFrame, magnetState = docMagnetState, guideState = docGuideState, alignedState = guideAlignedState, simple = true)
         // Réticule de visée (mode « visée ») : déplaçable, tap = verrouiller sur la cible.
         if (aimMode) {
             androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
@@ -2147,7 +2146,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                              else Settings.DOC_DETECT_OPENCV,
                     rigid = overlayRigid,
                     autoCrop = autoCrop,
-                    calib = calibCapture,
                     margin = frameMargin,
                     onMargin = { m ->
                         frameMargin = m
@@ -2162,7 +2160,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     },
                     onRigid = { overlayRigid = it; Settings.setOverlayRigidPrior(context, it) },
                     onAutoCrop = { autoCrop = it; Settings.setAutoCrop(context, it) },
-                    onCalib = { calibCapture = it; Settings.setGyroCalibCapture(context, it) },
                     onDismiss = { camSheet = null },
                 )
 
@@ -2917,7 +2914,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSearchReticle(
  * Composant séparé pour que seules ces frames recomposent cet overlay, jamais l'écran.
  */
 @Composable
-private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, rigidPrior: Boolean = false, calibCapture: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null, frozen: Boolean = false, analyzer: DocAnalyzer? = null, floating: FloatingFrame? = null, magnetState: androidx.compose.runtime.MutableState<MagnetInfo?>? = null, guideState: androidx.compose.runtime.State<GuideFrame?>? = null, alignedState: androidx.compose.runtime.MutableState<Int>? = null, simple: Boolean = false) {
+private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.State<DocFrame?>, resetTick: Long = 0L, levelLocked: Boolean = false, rigidPrior: Boolean = false, heldQuadState: androidx.compose.runtime.State<List<Pt>?>? = null, drawnQuad: androidx.compose.runtime.MutableState<List<Pt>?>? = null, frozen: Boolean = false, analyzer: DocAnalyzer? = null, floating: FloatingFrame? = null, magnetState: androidx.compose.runtime.MutableState<MagnetInfo?>? = null, guideState: androidx.compose.runtime.State<GuideFrame?>? = null, alignedState: androidx.compose.runtime.MutableState<Int>? = null, simple: Boolean = false) {
     if (!enabled) return
     val frame = frameState.value
     val tracker = remember { OverlayTracker() }
@@ -2950,9 +2947,6 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
     // P4.2 : outil de capture de calibration (« shake ») armé par le flag Settings. Armé ⇒ chaque
     // quad publié + chaque échantillon gyro partent dans un CSV de filesDir (GyroCalibCapture) ;
     // désarmé ⇒ aucune écriture, aucun abonnement. Aucun effet sur l'overlay lui-même.
-    LaunchedEffect(calibCapture) {
-        if (calibCapture) GyroCalibCapture.start(ctx) else GyroCalibCapture.stop()
-    }
     DisposableEffect(Unit) { onDispose { GyroCalibCapture.stop() } }
     // Taille de la vue : le tracker travaille en px ÉCRAN (contrat de OverlayTracker) → on lui passe
     // le quad déjà projeté (mapToView), et le dessin n'applique plus aucune projection.

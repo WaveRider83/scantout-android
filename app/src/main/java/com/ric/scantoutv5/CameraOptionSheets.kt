@@ -260,13 +260,11 @@ fun DetectionSheet(
     engine: Int, // Settings.DOC_DETECT_OPENCV / DOC_DETECT_MLKIT
     rigid: Boolean,
     autoCrop: Boolean,
-    calib: Boolean,
     margin: Float,
     onEngine: (Int) -> Unit,
     onRigid: (Boolean) -> Unit,
     onMargin: (Float) -> Unit,
     onAutoCrop: (Boolean) -> Unit,
-    onCalib: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     CamSheetShell("Détection", "appui long sur l'icône", Icons.Default.DocumentScanner, onDismiss) {
@@ -315,12 +313,6 @@ fun DetectionSheet(
                 }
             },
         )
-        CamOptionRow(
-            Icons.Default.Tune,
-            "Capture calib gyro",
-            "outillage de terrain (CSV hors app), OFF par défaut",
-            if (calib) CAM_ACCENT else null,
-        ) { CamSwitch(calib, onCalib) }
     }
 }
 
