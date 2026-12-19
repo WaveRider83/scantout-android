@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
@@ -91,6 +92,7 @@ fun RecapNdfScreen(onClose: () -> Unit) {
     // Fiche NDF ouverte (nom de capture) / écran de classement OCR des captures.
     var ficheOuverte by remember { mutableStateOf<String?>(null) }
     var classement by remember { mutableStateOf(false) }
+    var importerWo by remember { mutableStateOf(false) }
     var showShare by remember { mutableStateOf(false) }
     var purgerEnCours by remember { mutableStateOf(false) }
     var confirmerPurge by remember { mutableStateOf(false) }
@@ -131,6 +133,13 @@ fun RecapNdfScreen(onClose: () -> Unit) {
     if (classement) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             ReceiptScreen(onClose = { classement = false; reload++ })
+        }
+        return
+    }
+    // Import d'un rapport WO (PDF d'intervention) : le n° alimente la réf. externe des NDF du jour.
+    if (importerWo) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            com.ric.scantoutv5.WoImportScreen(initialUri = null, onClose = { importerWo = false; reload++ })
         }
         return
     }
@@ -200,6 +209,9 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                IconButton(onClick = { importerWo = true }) {
+                    Icon(Icons.Default.UploadFile, contentDescription = "Importer un rapport WO (PDF)")
                 }
                 IconButton(onClick = { confirmerPurge = true }, enabled = !purgerEnCours && entrees.isNotEmpty()) {
                     if (purgerEnCours) {

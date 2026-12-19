@@ -4964,6 +4964,44 @@ internal fun CaptureDetail(
             }
         }
 
+        // Case « Justificatif NDF » : pour les captures que la détection auto n'a pas classées
+        // (ou refusées à tort). Cochée = fiche NDF existante (auto ou manuelle). Cocher crée la
+        // fiche préremplie depuis le texte OCR affiché (aucun OCR relancé) ; décocher la supprime
+        // et mémorise le refus.
+        HorizontalDivider(Modifier.padding(top = 8.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = estNdf,
+                onCheckedChange = { coche ->
+                    val appCtx = context.applicationContext
+                    if (coche) {
+                        if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
+                        val texte = editedText
+                        scope.launch {
+                            withContext(Dispatchers.IO) { NdfAuto.declarer(appCtx, file.name, texte) }
+                            badgeNdf = NdfAuto.badge(appCtx, file.name, texte)
+                        }
+                    } else {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { NdfAuto.refuser(appCtx, file.name) }
+                            badgeNdf = BadgeNdf.AUCUN
+                        }
+                    }
+                }
+            )
+            Column(Modifier.weight(1f)) {
+                Text("Justificatif NDF", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Coche si la capture est un ticket à inclure dans les notes de frais (fiche créée si absente)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         Button(
             onClick = { clipboard.setText(AnnotatedString(editedText)) },
             enabled = editedText.isNotBlank(),

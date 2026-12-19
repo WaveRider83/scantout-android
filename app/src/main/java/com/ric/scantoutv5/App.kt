@@ -49,6 +49,15 @@ fun App() {
             NdfAuto.detectionScope.launch { runCatching { NdfAuto.migrerPropositions(appCtx) } }
         }
         var capturesFocus by remember { mutableStateOf<String?>(null) }
+        // Rapport WO : PDF partagé vers l'app (Outlook → Scantout) ou importé depuis le récap NDF.
+        var woImportUri by remember { mutableStateOf<android.net.Uri?>(null) }
+        val partagePdf = ShareIntent.uri
+        androidx.compose.runtime.LaunchedEffect(partagePdf) {
+            if (partagePdf != null) {
+                woImportUri = partagePdf
+                ShareIntent.consommer()
+            }
+        }
         // Écran de retour des sous-écrans (Base, Modèles) : ils peuvent être ouverts depuis la
         // caméra OU depuis Réglages ; revenir doit ramener d'où l'on vient.
         var subReturn by remember { mutableStateOf(Screen.Camera) }
@@ -82,6 +91,11 @@ fun App() {
                 Screen.Templates -> com.ric.scantoutv5.wo.TemplatesScreen(onClose = { screen = subReturn }, onGenerate = null)
                 Screen.Ndf -> com.ric.scantoutv5.receipt.RecapNdfScreen(onClose = { screen = Screen.Camera })
                 Screen.Profile -> TechProfileScreen(onClose = { screen = Screen.Camera })
+            }
+            if (woImportUri != null) {
+                androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = scheme.background) {
+                    WoImportScreen(initialUri = woImportUri, onClose = { woImportUri = null })
+                }
             }
             AppToastHost()
             ShareProgressHost()

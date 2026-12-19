@@ -233,7 +233,9 @@ object NdfAuto {
         if (!detection.estTicket) return null
         ForegroundGate.awaitResume("ndf")
         // Une seule classification + un seul parse pour créer la fiche : l'OCR n'est pas relancé.
-        val fiche = ticketFromRecord(ReceiptParser.parse(texte)).copy(statut = StatutFiche.EN_COURS)
+        // Réf. externe : préremplie avec le n° de WO du groupe si un rapport y est rattaché.
+        val base = ticketFromRecord(ReceiptParser.parse(texte))
+        val fiche = base.copy(statut = StatutFiche.EN_COURS, refExterne = base.refExterne ?: refGroupe(context, captureName))
         ecrireFiche(context, captureName, fiche)
         return fiche
     }
@@ -275,6 +277,36 @@ object NdfAuto {
 
     /** Fiche d'une capture (quel que soit son statut), si elle existe. */
     fun fiche(context: Context, captureName: String): TicketFiche? = TicketsStore.get(context, captureName)
+
+    /** Réf. WO du groupe de la capture, si un rapport d'intervention y a été rattaché. */
+    fun refGroupe(context: Context, captureName: String): String? =
+        GroupsStore.groupsOf(context, captureName).firstNotNullOfOrNull { it.refWo?.takeIf { r -> r.isNotBlank() } }
+
+    /**
+     * Déclaration manuelle (« Justificatif NDF » coché dans la fiche capture) quand la détection
+     * auto n'a rien vu : crée la fiche préremplie depuis l'OCR (date de la photo en repli), statut
+     * « dispo » — une fiche créée à la main est validée. Lève un éventuel refus. Ne réécrit jamais
+     * une fiche existante. À appeler hors thread principal.
+     */
+    fun declarer(context: Context, captureName: String, texte: String? = null): TicketFiche? {
+        TicketsStore.get(context, captureName)?.let { return it }
+        val t = texte?.takeIf { it.isNotBlank() } ?: OcrSelectionStore.textOf(context, captureName)
+        val base = ticketFromRecord(t?.let { ReceiptParser.parse(it) })
+        val datePhoto = runCatching {
+            val f = File(CapturesStore.scansDir(context), captureName)
+            java.time.Instant.ofEpochMilli(CapturesStore.photoTime(f))
+                .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        }.getOrNull()
+        val fiche = base.copy(
+            statut = StatutFiche.DISPO,
+            refExterne = base.refExterne ?: refGroupe(context, captureName),
+            date = base.date ?: datePhoto,
+        )
+        TicketsStore.put(context, captureName, fiche)
+        NdfDetectStore.remove(context, captureName)
+        bump()
+        return fiche
+    }
 
     /**
      * Migration unique NDF 4 → création automatique : les détections `PROPOSITION` encore en

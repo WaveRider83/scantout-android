@@ -1,0 +1,119 @@
+package com.ric.scantoutv5
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * Image de ticket affichée dans la fiche NDF, zoomable au pincement (et déplaçable une fois
+ * zoomée) directement dans la fiche.
+ *
+ * Transformation graphique pure : la taille de layout de l'image ne change JAMAIS pendant le
+ * geste, donc le détecteur `pointerInput` n'est pas relancé en pleine pince (c'est ce qui tuait
+ * le zoom de la fiche capture sous son plafond de layout). Une seule clé stable = le nom.
+ */
+@Composable
+fun TicketImageZoom(
+    captureName: String,
+    rotation: Int = 0,
+    crop: FloatArray? = null,
+    height: Dp = 260.dp,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val bmp by produceState<Bitmap?>(null, captureName, rotation, crop) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val f = File(CapturesStore.scansDir(context), captureName)
+                if (!f.isFile) null
+                else loadRotatedBitmap(context, f, 1600, rotation)?.let { cropBitmap(it, crop) }
+            }.getOrNull()
+        }
+    }
+    var zoom by remember(captureName) { mutableStateOf(1f) }
+    var pan by remember(captureName) { mutableStateOf(Offset.Zero) }
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth().height(height)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        val boxW = constraints.maxWidth.toFloat()
+        val boxH = constraints.maxHeight.toFloat()
+        val image = bmp
+        if (image != null && image.width > 0 && image.height > 0) {
+            val aspect = image.width.toFloat() / image.height.toFloat()
+            val fitW = if (boxW / boxH > aspect) boxH * aspect else boxW
+            val fitH = if (boxW / boxH > aspect) boxH else boxW / aspect
+            Image(
+                bitmap = image.asImageBitmap(),
+                contentDescription = "Ticket",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+                    .clipToBounds()
+                    .graphicsLayer {
+                        scaleX = zoom
+                        scaleY = zoom
+                        translationX = pan.x
+                        translationY = pan.y
+                    }
+                    .pointerInput(captureName, boxW, boxH) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.count { it.pressed }
+                                if (pressed >= 2) {
+                                    val z = event.calculateZoom()
+                                    val p = event.calculatePan()
+                                    if (z != 1f) zoom = (zoom * z).coerceIn(1f, 8f)
+                                    pan = bornerPan(pan + p, zoom, fitW, fitH, boxW, boxH)
+                                } else if (pressed == 1 && zoom > 1f) {
+                                    pan = bornerPan(pan + event.calculatePan(), zoom, fitW, fitH, boxW, boxH)
+                                }
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    }
+            )
+        }
+    }
+}
+
+private fun bornerPan(pan: Offset, zoom: Float, fitW: Float, fitH: Float, boxW: Float, boxH: Float): Offset {
+    val maxX = ((fitW * zoom - boxW) / 2f).coerceAtLeast(0f)
+    val maxY = ((fitH * zoom - boxH) / 2f).coerceAtLeast(0f)
+    return Offset(pan.x.coerceIn(-maxX, maxX), pan.y.coerceIn(-maxY, maxY))
+}

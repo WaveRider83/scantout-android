@@ -28,7 +28,10 @@ data class CaptureGroup(
     val parentId: String? = null, // null = racine ; sinon id du groupe parent (arborescence illimitée)
     val notes: String = "", // notes libres (fiche groupe)
     val textPage: String? = null, // page dont le texte OCR sert de texte de référence du groupe
-    val drafts: List<DocDraft> = emptyList() // brouillons de WO rattachés au groupe
+    val drafts: List<DocDraft> = emptyList(), // brouillons de WO rattachés au groupe
+    val refWo: String? = null, // n° de Work Order (rapport d'intervention importé, ex. WOFR-00012345)
+    val refWoDate: String? = null, // date d'intervention du rapport, AAAA-MM-JJ (lien par date)
+    val refWoPdf: String? = null // nom du PDF d'origine rangé dans filesDir/wo/
 )
 
 /**
@@ -59,7 +62,10 @@ object GroupsStore {
                     parentId = o.optString("parentId", "").ifBlank { null }?.takeUnless { it == "null" },
                     notes = o.optString("notes", ""),
                     textPage = o.optString("textPage", "").ifBlank { null },
-                    drafts = parseDrafts(o.optJSONArray("drafts"))
+                    drafts = parseDrafts(o.optJSONArray("drafts")),
+                    refWo = o.optString("refWo", "").ifBlank { null },
+                    refWoDate = o.optString("refWoDate", "").ifBlank { null },
+                    refWoPdf = o.optString("refWoPdf", "").ifBlank { null }
                 )
             }
         } catch (e: Exception) {
@@ -82,6 +88,9 @@ object GroupsStore {
                 if (g.parentId != null) put("parentId", g.parentId)
                 if (g.notes.isNotBlank()) put("notes", g.notes)
                 if (g.textPage != null) put("textPage", g.textPage)
+                if (g.refWo != null) put("refWo", g.refWo)
+                if (g.refWoDate != null) put("refWoDate", g.refWoDate)
+                if (g.refWoPdf != null) put("refWoPdf", g.refWoPdf)
                 if (g.drafts.isNotEmpty()) {
                     put("drafts", JSONArray().apply {
                         g.drafts.forEach { d ->
@@ -182,6 +191,21 @@ object GroupsStore {
         val (groups, active) = loadRaw(context)
         val updated = groups.map { if (it.id == id) it.copy(notes = notes.trim()) else it }
         persist(context, updated)
+        updated.firstOrNull { it.id == id }?.let { SuggestIndex.setGroup(context, it) }
+    }
+
+    /** Référence externe du groupe : n° de WO du rapport d'intervention importé (+ date, PDF). */
+    @Synchronized
+    fun setRefWo(context: Context, id: String, wo: String?, dateIso: String?, pdf: String?) {
+        val (groups, active) = loadRaw(context)
+        val updated = groups.map {
+            if (it.id == id) it.copy(
+                refWo = wo?.trim()?.ifBlank { null },
+                refWoDate = dateIso?.ifBlank { null },
+                refWoPdf = pdf?.ifBlank { null },
+            ) else it
+        }
+        persist(context, updated, activeId = active)
         updated.firstOrNull { it.id == id }?.let { SuggestIndex.setGroup(context, it) }
     }
 

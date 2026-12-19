@@ -45,18 +45,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ric.scantoutv5.CaptureGroup
 import com.ric.scantoutv5.CaptureNotes
+import com.ric.scantoutv5.CapturesStore
 import com.ric.scantoutv5.ForegroundPriority
 import com.ric.scantoutv5.GroupsStore
 import com.ric.scantoutv5.NdfAuto
 import com.ric.scantoutv5.NdfDetectStore
 import com.ric.scantoutv5.OcrSelectionStore
 import com.ric.scantoutv5.StatutNdf
+import com.ric.scantoutv5.TicketImageZoom
 import com.ric.scantoutv5.TicketsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.util.Locale
 
 /**
@@ -96,6 +102,9 @@ fun TicketFicheScreen(
     var champsDirty by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expanded by remember { mutableStateOf<String?>(null) }
     var dirty by remember { mutableStateOf(false) }
+    var rotations by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var crops by remember { mutableStateOf<Map<String, FloatArray>>(emptyMap()) }
+    var groupes by remember { mutableStateOf<List<CaptureGroup>>(emptyList()) }
 
     val names: List<String> = remember(captureName, groupId) {
         when {
@@ -154,13 +163,34 @@ fun TicketFicheScreen(
                 }
             }
             if (migrees.isNotEmpty()) TicketsStore.putAll(context, migrees)
-            out to out.keys.associateWith { notes[it].orEmpty() }
+            // Image zoomable + suggestions par date : rotation/crop effectifs de la capture et
+            // groupes (avec leur éventuelle référence WO).
+            val groupes = GroupsStore.load(context)
+            val rots = OcrSelectionStore.loadAllRotations(context)
+            val cropsEff = OcrSelectionStore.loadAllEffectiveCrops(context)
+            // Réf. externe : le n° de WO rattaché au groupe de la capture préremplit le champ
+            // s'il est vide (jamais d'écrasement d'une saisie).
+            var autoRef = false
+            out.keys.toList().forEach { nm ->
+                val f = out[nm] ?: return@forEach
+                if (!f.refExterne.isNullOrBlank()) return@forEach
+                val g = groupes.firstOrNull { nm in it.pages && !it.refWo.isNullOrBlank() }
+                if (g?.refWo != null) {
+                    out[nm] = f.copy(refExterne = g.refWo)
+                    autoRef = true
+                }
+            }
+            ChargeFiche(out, out.keys.associateWith { notes[it].orEmpty() }, rots, cropsEff, groupes, autoRef)
         }
-        fiches = result.first
-        champsParCapture = result.second
+        fiches = result.fiches
+        champsParCapture = result.notes
+        rotations = result.rotations
+        crops = result.crops
+        groupes = result.groupes
+        if (result.autoRef) dirty = true
         expanded = when {
             captureName != null -> captureName
-            else -> result.first.keys.firstOrNull()
+            else -> result.fiches.keys.firstOrNull()
         }
         loaded = true
     }
@@ -294,6 +324,22 @@ fun TicketFicheScreen(
                     }
                     if (captureName != null || ouvert) {
                         key(name) {
+                            // Image du ticket, zoomable au pincement dans la fiche.
+                            TicketImageZoom(
+                                captureName = name,
+                                rotation = rotations[name] ?: 0,
+                                crop = crops[name],
+                            )
+                            // Suggestions par date : groupes du même jour (leur réf. WO en un tap).
+                            SuggestionsJour(
+                                date = fiche.date,
+                                groupes = groupes,
+                                nomCapture = name,
+                                onAppliquerRef = { ref ->
+                                    fiches = fiches + (name to fiche.copy(refExterne = ref))
+                                    dirty = true
+                                },
+                            )
                             FicheEditor(
                                 fiche = fiche,
                                 champs = champsParCapture[name].orEmpty(),
@@ -529,6 +575,72 @@ private fun parseDouble(raw: String): Double? {
 private fun fmtNombre(x: Double): String =
     if (x == x.toLong().toDouble()) x.toLong().toString()
     else String.format(Locale.FRANCE, "%.2f", x)
+
+/** Résultat groupé de [TicketFicheScreen] : fiches, notes dynamiques, image et groupes. */
+private data class ChargeFiche(
+    val fiches: Map<String, TicketFiche>,
+    val notes: Map<String, List<TicketChamp>>,
+    val rotations: Map<String, Int>,
+    val crops: Map<String, FloatArray>,
+    val groupes: List<CaptureGroup>,
+    val autoRef: Boolean,
+)
+
+/**
+ * Suggestions par date de la fiche NDF : les groupes qui contiennent au moins une capture à la
+ * même date (le rapport WO importé est rattaché au groupe du jour). Les groupes qui portent une
+ * référence WO passent devant ; un tap remplit « Référence externe ».
+ */
+@Composable
+private fun SuggestionsJour(
+    date: LocalDate?,
+    groupes: List<CaptureGroup>,
+    nomCapture: String?,
+    onAppliquerRef: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    var cands by remember { mutableStateOf<List<SuggestionGroupe>>(emptyList()) }
+    LaunchedEffect(date, groupes, nomCapture) {
+        cands = if (date == null) emptyList() else withContext(Dispatchers.IO) {
+            val fichesAll = TicketsStore.load(context)
+            val dir = CapturesStore.scansDir(context)
+            val exclu = groupes.firstOrNull { nomCapture != null && nomCapture in it.pages }?.id
+            NdfSuggest.groupesDuJour(
+                date = date,
+                groupes = groupes.map { GroupeDate(it.id, it.name, it.refWo, it.pages) },
+                dateDeCapture = { n ->
+                    fichesAll[n]?.date ?: runCatching {
+                        val f = File(dir, n)
+                        if (f.isFile) Instant.ofEpochMilli(CapturesStore.photoTime(f))
+                            .atZone(ZoneId.systemDefault()).toLocalDate() else null
+                    }.getOrNull()
+                },
+                exclureId = exclu,
+            )
+        }
+    }
+    if (date == null || cands.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            "Autres groupes du $date",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        cands.forEach { c ->
+            val label = buildString {
+                append(c.nom)
+                append(" · ${c.nbCaptures} capture(s)")
+                c.refWo?.let { append(" · $it") }
+            }
+            androidx.compose.material3.FilterChip(
+                selected = false,
+                onClick = { c.refWo?.let(onAppliquerRef) },
+                enabled = c.refWo != null,
+                label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            )
+        }
+    }
+}
 
 private fun euros(v: Double): String = String.format(Locale.FRANCE, "%.2f €", v)
 
