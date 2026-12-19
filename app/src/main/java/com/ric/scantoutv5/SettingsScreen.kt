@@ -271,8 +271,13 @@ fun SettingsScreen(
             var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
             SettingChoice(
                 title = "Affichage",
-                subtitle = "Vignettes ou liste détaillée",
-                options = listOf("GRID" to "Grille", "LIST" to "Liste"),
+                subtitle = "Vignettes, liste, détails compacts ou grandes cartes",
+                options = listOf(
+                    "GRID" to "Vignettes",
+                    "LIST" to "Liste",
+                    "COMPACT" to "Détails compacts",
+                    "DETAIL" to "Grandes cartes",
+                ),
                 selected = viewMode,
                 onSelect = { viewMode = it; Settings.setViewMode(context, it) },
             )
