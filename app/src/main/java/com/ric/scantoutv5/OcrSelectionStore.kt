@@ -15,9 +15,10 @@ object OcrSelectionStore {
      * Suffixes des clés « par capture » de `ocr_selection.json` — liste **unique**, utilisée par
      * [remove], [renameKeys] et [textsOf]. `""` = zones sélectionnées ; `#text` = texte validé ;
      * `#rot` = rotation ; `#crop` = recadrage ; `#quad` = quad de recadrage normalisé
-     * ([QuadMapping], 8 proportions) ; `#note` = notes dynamiques ([CaptureNotes]).
+     * ([QuadMapping], 8 proportions) ; `#quadraw` = coins relevés quand le cadre n'était PAS
+     * fiable (jamais appliqués au rendu) ; `#note` = notes dynamiques ([CaptureNotes]).
      */
-    internal val SUFFIXES = listOf("", "#text", "#rot", "#crop", "#quad", CaptureNotes.SUFFIX)
+    internal val SUFFIXES = listOf("", "#text", "#rot", "#crop", "#quad", "#quadraw", CaptureNotes.SUFFIX)
 
     fun load(context: Context, fileName: String): List<String> {
         val f = store(context)
@@ -193,12 +194,36 @@ object OcrSelectionStore {
         }.getOrDefault(emptyMap())
     }
 
+    /**
+     * Coins relevés à la prise alors que le cadre n'était **pas fiable** (`QuadMapping.fiable`).
+     * Même format que `#quad`, mais **jamais** lu par le recadrage automatique ([quadsOf] les
+     * ignore) : la photo reste entière, les quatre coins sont seulement mémorisés pour un
+     * recadrage manuel ultérieur. null = aucun relevé.
+     */
+    @Synchronized
+    fun saveQuadRaw(context: Context, fileName: String, quad: FloatArray?) {
+        val f = store(context)
+        val obj = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
+        if (quad == null || quad.size != 8) obj.remove(fileName + "#quadraw")
+        else obj.put(fileName + "#quadraw", quad.joinToString(",") { it.toString() })
+        CaptureNotes.writeAtomic(f, obj)
+    }
+
+    /** Coins bruts `#quadraw` d'une capture (cadre non fiable), null si aucun. */
+    fun loadQuadRaw(context: Context, fileName: String): FloatArray? {
+        val f = store(context)
+        if (!f.exists()) return null
+        val raw = runCatching { JSONObject(f.readText()).optString(fileName + "#quadraw", "") }.getOrDefault("")
+        return rectOf(raw, 8)
+    }
+
     /** Fait pivoter le quad mémorisé après une rotation de l'image (même sens que [rotateCrop]). */
     @Synchronized
     fun rotateQuad(context: Context, fileName: String, degrees: Int) {
-        val q = loadQuad(context, fileName) ?: return
-        val rotated = QuadMapping.rotate(q, degrees) ?: return
-        saveQuad(context, fileName, rotated)
+        loadQuad(context, fileName)?.let { q -> QuadMapping.rotate(q, degrees)?.let { saveQuad(context, fileName, it) } }
+        // Les coins bruts (#quadraw) suivent la même rotation, sinon un recadrage ultérieur
+        // utiliserait un cadre dans l'ancienne orientation.
+        loadQuadRaw(context, fileName)?.let { q -> QuadMapping.rotate(q, degrees)?.let { saveQuadRaw(context, fileName, it) } }
     }
 
     /**

@@ -70,6 +70,22 @@ class OcrSelectionTextsTest {
     }
 
     @Test
+    fun quadBrut_releveMaisJamaisAppliqueAuRendu() {
+        // Cadre non fiable : les quatre coins sont mémorisés (#quadraw) mais ne doivent JAMAIS
+        // entrer dans le recadrage automatique — la photo est gardée telle quelle.
+        val obj = json(mapOf("g.jpg#quadraw" to "0.1,0.2,0.7,0.2,0.7,0.9,0.1,0.9"))
+        assertTrue(OcrSelectionStore.quadsOf(obj).isEmpty())
+        assertTrue(OcrSelectionStore.effectiveCrops(emptyMap(), OcrSelectionStore.quadsOf(obj)).isEmpty())
+        // …et le suffixe doit survivre à remove/renameKeys (liste UNIQUE).
+        assertTrue(OcrSelectionStore.SUFFIXES.contains("#quadraw"))
+        // Un texte OCR de la même capture ne doit pas être confondu avec une clé de quad.
+        assertEquals(setOf("g.jpg"), OcrSelectionStore.textsOf(json(mapOf(
+            "g.jpg#text" to "TEXTE G",
+            "g.jpg#quadraw" to "0.1,0.2,0.7,0.2,0.7,0.9,0.1,0.9",
+        ))).keys)
+    }
+
+    @Test
     fun sansTexteNiZones_absentDeLaMap() {
         val obj = json(mapOf("d.jpg#rot" to "0", "e.jpg" to "", "e.jpg#text" to "   "))
         assertFalse(OcrSelectionStore.textsOf(obj).containsKey("d.jpg"))
