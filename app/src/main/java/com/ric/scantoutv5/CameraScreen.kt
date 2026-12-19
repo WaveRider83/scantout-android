@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.GridOff
+import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.RequestQuote
@@ -1963,23 +1964,49 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         modifier = Modifier
                             .size(48.dp)
                             .combinedClickable(
+                                // Trois positions, pas deux : grille seule, niveau seul, rien. Le
+                                // deuxieme etat est celui qui manquait — le niveau n'etait joignable
+                                // qu'en appui long, alors que c'est l'aide qu'on bascule le plus
+                                // souvent entre deux prises. Les deux allumes ensemble (par la
+                                // feuille) se rangent sur « rien », l'appui long reste le chemin pour
+                                // les combiner.
                                 onClick = {
-                                    gridOn = !gridOn
+                                    when {
+                                        gridOn && !niveauOn -> {
+                                            gridOn = false; niveauOn = true
+                                        }
+                                        !gridOn && niveauOn -> {
+                                            gridOn = false; niveauOn = false
+                                        }
+                                        !gridOn && !niveauOn -> {
+                                            gridOn = true; niveauOn = false
+                                        }
+                                        else -> {
+                                            gridOn = false; niveauOn = false
+                                        }
+                                    }
                                     Settings.setGridEnabled(context, gridOn)
+                                    Settings.setNiveauEnabled(context, niveauOn)
                                 },
                                 onLongClick = { camSheet = CamSheet.CADRAGE },
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        // Le glyphe dit l'etat de la GRILLE, seule chose que ce tap change. Avant, il
-                        // restait GridOn en toutes circonstances et la teinte cyan etait partagee par
-                        // les quatre reglages : appuyer ne changeait rien a l'ecran quand le niveau
-                        // ou l'indicateur droit etait deja actif.
+                        // Le glyphe dit laquelle des trois positions est active : grille, niveau,
+                        // ou rien. Une teinte commune aux quatre reglages ne permettait pas de savoir
+                        // ce que le tap venait de faire.
                         Icon(
-                            if (gridOn) Icons.Default.GridOn else Icons.Default.GridOff,
-                            contentDescription = "Cadrage : grille ${if (gridOn) "ON" else "OFF"} — " +
-                                "appui long : niveau, droit, stabilisation",
-                            tint = if (gridOn) Color(0xFF00E5FF) else Color(0x88FFFFFF),
+                            when {
+                                gridOn -> Icons.Default.GridOn
+                                niveauOn -> Icons.Default.HorizontalRule
+                                else -> Icons.Default.GridOff
+                            },
+                            contentDescription = when {
+                                gridOn -> "Cadrage : grille ON — tap : niveau, appui long : réglages"
+                                niveauOn -> "Cadrage : niveau ON — tap : rien, appui long : réglages"
+                                else -> "Cadrage : rien — tap : grille, appui long : réglages"
+                            },
+                            tint = if (gridOn || niveauOn) Color(0xFF00E5FF) else Color(0x88FFFFFF),
                         )
                     }
             // Détection : l'état de suivi est porté par CETTE icône (couleur = état, cadenas =
