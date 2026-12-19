@@ -790,13 +790,17 @@ private fun ColumnFieldDropdown(table: TableDef?, currentKey: String, onPick: (S
         OutlinedButton(onClick = { filter = ""; expanded = true }, enabled = table != null) {
             Text(currentLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        // Même règle que le choix de source des modèles : largeur qui suit l'écran (320 à 560 dp).
+        // Un menu laissé à la largeur de son contenu tronquait les intitulés de champ longs.
+        val menuWidth = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp * 0.92f)
+            .coerceIn(320.dp, 560.dp)
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false },
-                modifier = Modifier.heightIn(max = 380.dp)) {
+                modifier = Modifier.heightIn(max = 380.dp).width(menuWidth)) {
             Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = filter, onValueChange = { filter = it }, singleLine = true,
                     placeholder = { Text("Rechercher un champ…") },
-                    modifier = Modifier.width(260.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                         trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), filter) })
                 DropdownMenuItem(text = { Text("— Ignorer —") }, onClick = { onPick(IGNORE); expanded = false })
                 (table?.fields ?: emptyList()).filter { match(it.label) }.forEach { f ->

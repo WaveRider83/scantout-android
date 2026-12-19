@@ -40,6 +40,18 @@ object AutoRename {
         return SimpleDateFormat("yyMMdd-HHmm", Locale.FRANCE).format(Date(t))
     }
 
+    /**
+     * Le nom du groupe porte-t-il déjà le SN ?
+     *
+     * Un groupe nommé d'après le numéro de série de la machine (cas courant : le groupe
+     * porte le SN sous un client) ne doit pas produire `SNTESTFIXTURE01_SNTESTFIXTURE01_…` :
+     * le SN y serait écrit deux fois.
+     * Le slug découpe déjà sur tout ce qui n'est pas alphanumérique, un SN est donc toujours
+     * un token entier ou absent.
+     */
+    fun slugCarriesSn(slug: String, sn: String): Boolean =
+        sn.isNotBlank() && slug.split('-').any { it.equals(sn, ignoreCase = true) }
+
     /** Renomme si pertinent. Retourne le nouveau fichier, ou null si inchangé/ignoré. */
     fun maybeRename(context: Context, file: File): File? {
         if (file.parentFile == null) return null
@@ -51,7 +63,8 @@ object AutoRename {
         // même celles où l'OCR n'a rien lu. À défaut, on retombe sur la lecture de la page.
         val sn = SnLinkStore.snOf(context, group.id)
             ?: SnDetect.fromText(context, OcrSelectionStore.loadText(context, file.name))
-        val base = if (sn != null) "${slugG}_${sn}_${stamp(file)}" else "${slugG}_${stamp(file)}"
+        val base = if (sn != null && !slugCarriesSn(slugG, sn)) "${slugG}_${sn}_${stamp(file)}"
+                   else "${slugG}_${stamp(file)}"
         if (cur == base) return null
         // Renommage + propagation des stores : point unique CaptureRename (fichier, dérivé
         // scans_opt, groups.json, tickets.json, ocr_selection.json, index de suggestions).

@@ -195,11 +195,22 @@ fun TokenEditorScreen(
 
     editing?.let { p ->
         val baseTables = remember { BaseSchema.all(context) }
-        AlertDialog(
+        // Dialogue large à dessein : la largeur par défaut d'un AlertDialog (≈320 dp) tassait
+        // le filtre de jetons et les puces de champs — noms coupés, colonnes illisibles. Ici la
+        // fenêtre prend 94 % de la largeur et le filtre respire.
+        androidx.compose.ui.window.Dialog(
             onDismissRequest = { editing = null },
-            title = { Text("Zone §${p.index}") },
-            text = {
-                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                tonalElevation = 3.dp,
+                modifier = Modifier.fillMaxWidth(0.94f).padding(vertical = 24.dp),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                Text("Zone §${p.index}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
                     OutlinedTextField(
                         value = editValue,
                         onValueChange = { editValue = it },
@@ -266,20 +277,21 @@ fun TokenEditorScreen(
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    feedback = if (saveCurrent(p)) "Enregistré." else "Échec de l'écriture du document."
-                    editing = null
-                }) { Text("Enregistrer") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { editValue = TextFieldValue("", TextRange(0)) }) { Text("Effacer") }
-                    TextButton(onClick = { editing = null }) { Text("Annuler") }
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { editValue = TextFieldValue("", TextRange(0)) }) { Text("Effacer") }
+                        TextButton(onClick = { editing = null }) { Text("Annuler") }
+                        TextButton(onClick = {
+                            feedback = if (saveCurrent(p)) "Enregistré." else "Échec de l'écriture du document."
+                            editing = null
+                        }) { Text("Enregistrer") }
+                    }
                 }
-            },
-        )
+            }
+        }
     }
 }
 

@@ -62,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -431,10 +432,15 @@ private fun TokenMappingEditor(
                                     color = if (st == "ok") MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
                                 )
                             }
+                            // Largeur du menu de choix de source : 320 dp fixes tronquaient les
+                            // libellés « Base : … / Champ » sur un écran large, et débordaient
+                            // sur un écran étroit. Elle suit l'écran, entre 320 et 560 dp.
+                            val menuWidth = (LocalConfiguration.current.screenWidthDp.dp * 0.92f)
+                                .coerceIn(320.dp, 560.dp)
                             DropdownMenu(
                                 expanded = expanded,
                                 onDismissRequest = { expanded = false },
-                                modifier = Modifier.heightIn(max = 480.dp).width(320.dp),
+                                modifier = Modifier.heightIn(max = 480.dp).width(menuWidth),
                             ) {
                                 OutlinedTextField(
                                     value = srcFilter, onValueChange = { srcFilter = it },
