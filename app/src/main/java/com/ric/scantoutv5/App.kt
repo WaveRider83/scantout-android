@@ -110,6 +110,9 @@ fun App() {
         }
 
         UpdateLaunchCheck()
+        // Tables liées à un classeur : actualisation au lancement, seulement si le fichier
+        // a changé (sonde de métadonnées, aucune lecture inutile).
+        SyncLaunchCheck()
         crashText?.let { trace ->
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { crashText = null },
