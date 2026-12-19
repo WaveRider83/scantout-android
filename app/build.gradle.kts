@@ -12,8 +12,8 @@ android {
         applicationId = "com.ric.scantoutv5"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "1.0.0"
+        versionCode = 31
+        versionName = "1.0.1"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
