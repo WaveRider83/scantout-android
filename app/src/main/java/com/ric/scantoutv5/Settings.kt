@@ -5,7 +5,6 @@ import android.content.Context
 /** Préférences simples (SharedPreferences). */
 object Settings {
     private const val PREFS = "scantout_v5"
-    private const val KEY_AUTO_ANALYZE = "auto_analyze"
     private const val KEY_BARCODES = "barcodes_enabled"
     private const val KEY_DARK = "dark_theme"
     private const val KEY_SN_PAIR = "sn_barcode_pair"
@@ -14,7 +13,6 @@ object Settings {
     private const val KEY_VIEW_MODE = "view_mode"
     private const val KEY_GRID_DENSE = "grid_dense"
     private const val KEY_OCR_UNDER_THUMBS = "ocr_under_thumbs"
-    private const val KEY_SORT_ASC = "sort_asc"
     private const val KEY_SCROLL = "scroll_"
     private const val KEY_EXPANDED = "expanded_groups"
     private const val KEY_ORDER_MODE = "order_mode"
@@ -37,7 +35,6 @@ object Settings {
     private const val KEY_OPTS_PANEL_Y = "options_panel_y"
     private const val KEY_TAP_FOCUS = "tap_focus"
     private const val KEY_STAB_AUTO = "stab_auto"
-    private const val KEY_FOCUS_MODE = "focus_mode"
     private const val KEY_FLASH = "flash_step"
     private const val KEY_NDF_TOGGLE = "ndf_toggle"
     private const val KEY_PDF_LAYOUT = "pdf_layout"
@@ -119,12 +116,6 @@ object Settings {
     fun setOcrUnderThumbs(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_OCR_UNDER_THUMBS, value).apply()
 
-    fun sortAscending(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SORT_ASC, true)
-
-    fun setSortAscending(context: Context, value: Boolean) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SORT_ASC, value).apply()
-
     fun orderMode(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // Migration unique : l'ancien défaut implicite (desc / pref descendante héritée) repasse en croissant.
@@ -179,14 +170,12 @@ object Settings {
     fun setStabAuto(context: Context, value: Boolean) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_STAB_AUTO, value).apply()
 
-    // "infinity" = focus fixe infini (AF off) | "spot" = AF sur tap (AF ponctuel)
-    fun focusMode(context: Context): String {
-        val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FOCUS_MODE, "spot") ?: "spot"
-        return if (v == "infinity") "spot" else v // legacy: infinity -> spot (défaut AF+tap)
-    }
-
-    fun setFocusMode(context: Context, value: String) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_FOCUS_MODE, value).apply()
+    /**
+     * Mise au point : un seul mode est implemente, l'AF ponctuel sur tap (« spot »). Il n'y a donc
+     * pas de reglage a lire : la valeur est figee ici, et l'option qui permettait de choisir un
+     * focus fixe a l'infini a disparu. Toute autre valeur viendrait d'une preference orpheline.
+     */
+    const val FOCUS_MODE = "spot"
 
     fun flashStep(context: Context): Int {
         val v = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_FLASH, 2).coerceIn(0, 3)
@@ -327,12 +316,6 @@ object Settings {
 
     fun setOptQuality(context: Context, value: Int) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_OPT_QUALITY, value.coerceIn(60, 85)).apply()
-
-    fun autoAnalyze(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_ANALYZE, false)
-
-    fun setAutoAnalyze(context: Context, value: Boolean) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_AUTO_ANALYZE, value).apply()
 
     /** Disposition PDF de partage : "2x2" (défaut), "2x1", "2x3", "1". */
     fun pdfLayout(context: Context): String =

@@ -162,7 +162,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         return
     }
 
-    var focusMode by remember { mutableStateOf(Settings.focusMode(context).takeIf { it != "macro" } ?: "spot") }
+    var focusMode by remember { mutableStateOf(Settings.FOCUS_MODE) }
     // Feuille de réglages caméra ouverte (null = aucune) + tap-focus persisté (P1/P2, déc. 2026).
     var camSheet by remember { mutableStateOf<CamSheet?>(null) }
     var tapFocusOn by remember { mutableStateOf(Settings.tapFocus(context)) }
