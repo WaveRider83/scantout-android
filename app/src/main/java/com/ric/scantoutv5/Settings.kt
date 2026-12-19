@@ -53,6 +53,7 @@ object Settings {
     private const val KEY_DOC_DETECT_MODE_MIGRATED = "doc_detect_mode_migrated_v1"
     private const val KEY_DOC_FRAME_MARGIN = "doc_frame_margin_pct"
     private const val KEY_UPDATE_DISMISSED = "update_dismissed_version"
+    private const val KEY_UPDATE_CHECK_AT = "update_last_check_at"
     private const val KEY_ECO_CAMERA = "eco_camera_enabled"
     private const val KEY_ECO_CAMERA_TIMEOUT = "eco_camera_timeout_s"
     private const val KEY_AUTO_CROP = "auto_crop_enabled"
@@ -496,6 +497,13 @@ object Settings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
             if (version == null) remove(KEY_UPDATE_DISMISSED) else putString(KEY_UPDATE_DISMISSED, version)
         }.apply()
+
+    /** Horodatage (ms) de la dernière vérification de mise à jour aboutie. */
+    fun updateLastCheckAt(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_UPDATE_CHECK_AT, 0L)
+
+    fun setUpdateLastCheckAt(context: Context, value: Long) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_UPDATE_CHECK_AT, value).apply()
 
     /**
      * Économie caméra : coupe la caméra (veille de l'écran caméra) après inactivité.

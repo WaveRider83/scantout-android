@@ -47,10 +47,14 @@ object SyncRunner {
         val out = mutableListOf<Outcome>()
         val tables = runCatching { BaseSchema.all(ctx) }.getOrElse { return@withContext emptyList() }
         for (table in tables) {
-            val sync = table.sync ?: continue
             val source = table.source ?: continue
-            if (sync.mode != SyncSettings.MODE_APP_OPEN) continue
             if (source.type != TableSource.TYPE_SAF || !source.persistable) continue
+            // Une table liée avant l'arrivée des réglages de synchro n'a pas de `sync` : sans ce
+            // défaut, la sonde ne la voyait jamais et les marqueurs restaient vides — le défaut
+            // même que C4 devait corriger. On adopte donc les réglages par défaut (ouverture de
+            // l'app, fichier gagnant) et on les enregistre.
+            val sync = table.sync ?: SyncSettings().also { BaseSchema.setSync(ctx, table.id, it) }
+            if (sync.mode != SyncSettings.MODE_APP_OPEN) continue
             out += runCatching { one(ctx, table, source, sync) }
                 // Un échec sur une table ne doit pas empêcher les autres : on le note, on continue.
                 .getOrElse { Outcome(table.id, table.label, SyncProbe.FAILED, note = "contrôle impossible") }

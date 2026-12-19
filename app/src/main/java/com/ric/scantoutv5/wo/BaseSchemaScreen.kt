@@ -1,6 +1,10 @@
 package com.ric.scantoutv5.wo
 
+import android.content.Intent
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -117,6 +121,31 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
     var confirmEditMode by remember(table.id) { mutableStateOf(false) }
     var confirmForget by remember(table.id) { mutableStateOf(false) }
 
+    // Lier un classeur déjà présent à une table existante : c'est le geste qui manquait — sans
+    // lui, une table ne pouvait provenir d'un fichier qu'en le réimportant.
+    val pickWorkbook = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+            val persistable = runCatching {
+                context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+            }.getOrDefault(false)
+            val displayName = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.getOrNull()
+            BaseSchema.setSource(context, table.id, TableSource(
+                type = TableSource.TYPE_SAF,
+                uri = uri.toString(),
+                displayName = displayName,
+                persistable = persistable,
+            ))
+            // Par défaut la table liée est en lecture seule : l'app n'écrit jamais dans le classeur.
+            BaseSchema.setReadOnly(context, table.id, true)
+            onChanged()
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(modifier = Modifier.size(48.dp), onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
@@ -153,8 +182,40 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                         if (src.type == TableSource.TYPE_LINK) "Lien de partage (jamais réécrit par l'app)"
                         else "Fichier OneDrive / local (jamais réécrit par l'app)",
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // État de la sonde : dit si le classeur a changé ailleurs, sans jamais le modifier.
+                    val st = table.sync?.lastCheckStatus
+                    val at = table.sync?.lastCheckAt ?: 0L
+                    if (st != null || at != 0L) {
+                        val quand = if (at == 0L) "jamais contrôlé"
+                        else "contrôlé le " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE)
+                            .format(java.util.Date(at))
+                        val quoi = when (st) {
+                            "changed" -> "modifié ailleurs, à actualiser"
+                            "failed" -> "contrôle impossible"
+                            "unknown" -> "métadonnées indisponibles"
+                            else -> "à jour"
+                        }
+                        Text("$quand · $quoi", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary)
+                    }
                 }
                 TextButton(onClick = { confirmForget = true }) { Text("Oublier la source…") }
+            }
+        }
+        if (table.source == null && !locked) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Aucun classeur lié : la table ne se recharge pas toute seule.",
+                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = {
+                    pickWorkbook.launch(arrayOf(
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "application/vnd.ms-excel",
+                        "text/csv",
+                        "text/comma-separated-values",
+                        "text/plain",
+                    ))
+                }) { Text("Lier un classeur…") }
             }
         }
         Text("Champs — clé de jointure conseillée : SN (même nom de champ clé dans les tables liées)",

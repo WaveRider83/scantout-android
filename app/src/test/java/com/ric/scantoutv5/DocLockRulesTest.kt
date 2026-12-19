@@ -67,4 +67,29 @@ class DocLockRulesTest {
         assertEquals(734.0f, LockStability.diag(640, 360), 0.5f)
     }
 
+    @Test
+    fun `geometrie degeneree ne divise jamais par zero`() {
+        val q = quad(0f, 0f)
+        assertEquals(0f, LockStability.areaRatio(q, 0, 360), 0f)
+        assertEquals(0f, LockStability.areaRatio(q, 640, 0), 0f)
+        assertEquals(0f, LockStability.areaRatio(listOf(Pt(0f, 0f), Pt(10f, 10f)), 640, 360), 0f)
+    }
+
+    @Test
+    fun `un contour qui n_a pas quatre sommets n_est pas reapparie`() {
+        val trois = listOf(Pt(0f, 0f), Pt(10f, 0f), Pt(10f, 10f))
+        // Rendu tel quel : l'appariement cyclique ne s'applique qu'aux quads.
+        assertEquals(trois, LockStability.alignCyclic(quad(0f, 0f), trois))
+        assertEquals(trois, LockStability.alignCyclic(trois, trois))
+    }
+
+    @Test
+    fun `deplacement moyen entre deux quads de tailles differentes`() {
+        val q4 = quad(0f, 0f)                                  // (0,0) (100,0) (100,100) (0,100)
+        val q2 = listOf(Pt(0f, 0f), Pt(0f, 0f))
+        // Comparaison sur les min(4,2) = 2 premiers sommets seulement : 0 et 100 px, donc 50 px.
+        assertEquals(50f, LockStability.meanVertexDist(q4, q2), 1e-4f)
+        assertEquals(Float.MAX_VALUE, LockStability.meanVertexDist(emptyList(), q2), 0f)
+    }
+
 }

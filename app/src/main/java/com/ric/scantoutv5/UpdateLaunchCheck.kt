@@ -29,9 +29,17 @@ fun UpdateLaunchCheck() {
     var installError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
+        val now = System.currentTimeMillis()
+        // Une vérification par 24 h au plus : lancer l'app plusieurs fois par jour ne doit pas
+        // multiplier les appels à l'API GitHub.
+        if (!UpdateThrottle.shouldCheck(now, Settings.updateLastCheckAt(context))) return@LaunchedEffect
         val dismissed = Settings.updateDismissedVersion(context)
         val found = try {
-            checkForUpdate(context)
+            val r = checkForUpdate(context)
+            // Le relevé compte comme fait dès que l'appel aboutit, qu'il y ait une release ou non ;
+            // un échec réseau n'est pas mémorisé, sinon la prochaine tentative attendrait 24 h.
+            Settings.setUpdateLastCheckAt(context, now)
+            r
         } catch (_: Exception) {
             null
         }
