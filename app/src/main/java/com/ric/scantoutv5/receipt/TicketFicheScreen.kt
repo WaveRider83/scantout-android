@@ -330,16 +330,6 @@ fun TicketFicheScreen(
                                 rotation = rotations[name] ?: 0,
                                 crop = crops[name],
                             )
-                            // Suggestions par date : groupes du même jour (leur réf. WO en un tap).
-                            SuggestionsJour(
-                                date = fiche.date,
-                                groupes = groupes,
-                                nomCapture = name,
-                                onAppliquerRef = { ref ->
-                                    fiches = fiches + (name to fiche.copy(refExterne = ref))
-                                    dirty = true
-                                },
-                            )
                             FicheEditor(
                                 fiche = fiche,
                                 champs = champsParCapture[name].orEmpty(),
@@ -351,6 +341,17 @@ fun TicketFicheScreen(
                                 fiches = fiches + (name to maj)
                                 dirty = true
                             }
+                            // Suggestions par date : en bas de fiche (après les champs essentiels),
+                            // uniquement les groupes du même jour qui portent une réf. WO.
+                            SuggestionsJour(
+                                date = fiche.date,
+                                groupes = groupes,
+                                nomCapture = name,
+                                onAppliquerRef = { ref ->
+                                    fiches = fiches + (name to fiche.copy(refExterne = ref))
+                                    dirty = true
+                                },
+                            )
                         }
                     }
                     HorizontalDivider()
@@ -619,14 +620,17 @@ private fun SuggestionsJour(
             )
         }
     }
-    if (date == null || cands.isEmpty()) return
+    // Seuls les groupes porteurs d'une réf. WO sont proposés : un groupe sans rapport n'apporte
+    // rien à la fiche (et sans candidat, rien ne s'affiche).
+    val avecRef = cands.filter { it.refWo != null }
+    if (date == null || avecRef.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            "Autres groupes du $date",
+            "Référence WO d'un groupe du $date",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
         )
-        cands.forEach { c ->
+        avecRef.forEach { c ->
             val label = buildString {
                 append(c.nom)
                 append(" · ${c.nbCaptures} capture(s)")
@@ -635,7 +639,6 @@ private fun SuggestionsJour(
             androidx.compose.material3.FilterChip(
                 selected = false,
                 onClick = { c.refWo?.let(onAppliquerRef) },
-                enabled = c.refWo != null,
                 label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             )
         }
