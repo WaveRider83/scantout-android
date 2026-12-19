@@ -24,6 +24,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -105,6 +106,125 @@ fun SettingsScreen(
                         .semantics { contentDescription = "Fermer les réglages" },
                 ) { Text("Fermer", style = MaterialTheme.typography.titleMedium) }
             }
+
+            SectionTitle("Prise de vue")
+            var detection by remember { mutableStateOf(Settings.docDetectMode(context) != Settings.DOC_DETECT_OFF) }
+            SettingSwitch(
+                title = "Détection automatique",
+                subtitle = "Cadre le document à la prise et propose le recadrage",
+                checked = detection,
+                onChange = {
+                    Settings.setDocDetectMode(context, if (it) Settings.DOC_DETECT_OPENCV else Settings.DOC_DETECT_OFF)
+                    detection = it
+                },
+            )
+            var autoCrop by remember { mutableStateOf(Settings.autoCrop(context)) }
+            SettingSwitch(
+                title = "Recadrage automatique",
+                subtitle = "Le cadre détecté sert au rendu ; rien n'est cuit dans la photo",
+                checked = autoCrop,
+                onChange = { Settings.setAutoCrop(context, it); autoCrop = it },
+            )
+            var grid by remember { mutableStateOf(Settings.gridEnabled(context)) }
+            SettingSwitch(
+                title = "Grille de cadrage",
+                subtitle = "Repères de composition sur l'aperçu",
+                checked = grid,
+                onChange = { Settings.setGridEnabled(context, it); grid = it },
+            )
+            var denseGrid by remember { mutableStateOf(Settings.denseGrid(context)) }
+            SettingSwitch(
+                title = "Grille dense",
+                subtitle = "Maillage fin plutôt que tiers",
+                checked = denseGrid,
+                onChange = { Settings.setDenseGrid(context, it); denseGrid = it },
+            )
+            var niveau by remember { mutableStateOf(Settings.niveauEnabled(context)) }
+            SettingSwitch(
+                title = "Niveau",
+                subtitle = "Horizon et angle vertical mesurés par le gyroscope",
+                checked = niveau,
+                onChange = { Settings.setNiveauEnabled(context, it); niveau = it },
+            )
+            var badge by remember { mutableStateOf(Settings.levelBadgeEnabled(context)) }
+            SettingSwitch(
+                title = "Indicateur « droit »",
+                subtitle = "Pastille d'aplomb dans le viseur",
+                checked = badge,
+                onChange = { Settings.setLevelBadgeEnabled(context, it); badge = it },
+            )
+            var stab by remember { mutableStateOf(Settings.stabAuto(context)) }
+            SettingSwitch(
+                title = "Stabilisation au maintien",
+                subtitle = "Déclenche après stabilisation, l'appui long garde son effet",
+                checked = stab,
+                onChange = { Settings.setStabAuto(context, it); stab = it },
+            )
+            var tapFocus by remember { mutableStateOf(Settings.tapFocus(context)) }
+            SettingSwitch(
+                title = "Mise au point au tap",
+                subtitle = "Un appui sur l'aperçu fait la mise au point à cet endroit",
+                checked = tapFocus,
+                onChange = { Settings.setTapFocus(context, it); tapFocus = it },
+            )
+            var haptics by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
+            SettingSwitch(
+                title = "Retour haptique",
+                subtitle = "Vibration courte à la prise",
+                checked = haptics,
+                onChange = { Settings.setHapticsEnabled(context, it); haptics = it },
+            )
+            var eco by remember { mutableStateOf(Settings.ecoCameraEnabled(context)) }
+            SettingSwitch(
+                title = "Économie caméra",
+                subtitle = "Coupe l'aperçu quand l'écran est inactif",
+                checked = eco,
+                onChange = { Settings.setEcoCameraEnabled(context, it); eco = it },
+            )
+            var compress by remember { mutableStateOf(Settings.autoCompress(context)) }
+            SettingSwitch(
+                title = "Compression automatique",
+                subtitle = "Produit une version allégée, l'originale est conservée",
+                checked = compress,
+                onChange = { Settings.setAutoCompress(context, it); compress = it },
+            )
+
+            SectionTitle("Historique")
+            var gridView by remember { mutableStateOf(Settings.viewMode(context) != "LIST") }
+            SettingSwitch(
+                title = "Affichage en grille",
+                subtitle = if (gridView) "Vignettes en grille" else "Liste détaillée",
+                checked = gridView,
+                onChange = { Settings.setViewMode(context, if (it) "GRID" else "LIST"); gridView = it },
+            )
+            var doubts by remember { mutableStateOf(Settings.highlightDoubts(context)) }
+            SettingSwitch(
+                title = "Doutes surlignés",
+                subtitle = "Souligne les valeurs incertaines du texte reconnu",
+                checked = doubts,
+                onChange = { Settings.setHighlightDoubts(context, it); doubts = it },
+            )
+            var qrZone by remember { mutableStateOf(Settings.showBarcodeZone(context)) }
+            SettingSwitch(
+                title = "Zone code-barres visible",
+                subtitle = "Encadre la zone lue dans la fiche",
+                checked = qrZone,
+                onChange = { Settings.setShowBarcodeZone(context, it); qrZone = it },
+            )
+            var snPair by remember { mutableStateOf(Settings.snBarcodePair(context)) }
+            SettingSwitch(
+                title = "Numéro de série ↔ code-barres",
+                subtitle = "Signale un SN qui ne correspond pas au code lu",
+                checked = snPair,
+                onChange = { Settings.setSnBarcodePair(context, it); snPair = it },
+            )
+            var ocrThumbs by remember { mutableStateOf(Settings.ocrUnderThumbs(context)) }
+            SettingSwitch(
+                title = "Texte OCR sous les vignettes",
+                subtitle = "Affiche le texte reconnu dans la grille",
+                checked = ocrThumbs,
+                onChange = { Settings.setOcrUnderThumbs(context, it); ocrThumbs = it },
+            )
 
             SectionTitle("Base")
             NavRow(
@@ -191,6 +311,37 @@ fun SettingsScreen(
     }
 
     if (showAbout) AboutDialog(onDismiss = { showAbout = false })
+}
+
+/** Ligne de réglage booléen : libellé, explication courte, interrupteur à droite. */
+@Composable
+private fun SettingSwitch(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics { contentDescription = title },
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = checked, onCheckedChange = onChange)
+        }
+    }
 }
 
 @Composable
