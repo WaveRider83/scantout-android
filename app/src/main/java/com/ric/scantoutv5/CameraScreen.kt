@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
 import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.RequestQuote
@@ -1970,12 +1971,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
+                        // Le glyphe dit l'etat de la GRILLE, seule chose que ce tap change. Avant, il
+                        // restait GridOn en toutes circonstances et la teinte cyan etait partagee par
+                        // les quatre reglages : appuyer ne changeait rien a l'ecran quand le niveau
+                        // ou l'indicateur droit etait deja actif.
                         Icon(
-                            Icons.Default.GridOn,
+                            if (gridOn) Icons.Default.GridOn else Icons.Default.GridOff,
                             contentDescription = "Cadrage : grille ${if (gridOn) "ON" else "OFF"} — " +
                                 "appui long : niveau, droit, stabilisation",
-                            tint = if (gridOn || niveauOn || levelBadgeOn || stabAutoOn) Color(0xFF00E5FF)
-                                   else Color(0x55FFFFFF),
+                            tint = if (gridOn) Color(0xFF00E5FF) else Color(0x88FFFFFF),
                         )
                     }
             // Détection : l'état de suivi est porté par CETTE icône (couleur = état, cadenas =
