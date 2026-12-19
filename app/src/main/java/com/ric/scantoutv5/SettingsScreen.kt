@@ -112,6 +112,23 @@ fun SettingsScreen(
                 ) { Text("Fermer", style = MaterialTheme.typography.titleMedium) }
             }
 
+            SectionTitle("Interface")
+            var darkTheme by remember { mutableStateOf(Settings.darkTheme(context)) }
+            SettingChoice(
+                title = "Thème",
+                subtitle = "S'applique à tous les écrans ; le HUD caméra reste sombre",
+                options = listOf("1" to "Sombre", "0" to "Clair"),
+                selected = if (darkTheme) "1" else "0",
+                onSelect = { v ->
+                    val wantDark = v == "1"
+                    if (wantDark != darkTheme) {
+                        Settings.setDarkTheme(context, wantDark)
+                        darkTheme = wantDark
+                        (context as? android.app.Activity)?.recreate()
+                    }
+                },
+            )
+
             SectionTitle("Prise de vue")
             var detection by remember { mutableStateOf(Settings.docDetectMode(context) != Settings.DOC_DETECT_OFF) }
             SettingSwitch(

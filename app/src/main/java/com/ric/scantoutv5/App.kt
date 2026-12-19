@@ -7,8 +7,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.mutableStateOf as ms
 import androidx.compose.runtime.Composable
@@ -21,7 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.launch
-import com.ric.scantoutv5.theme.NeonPalette
+import com.ric.scantoutv5.theme.scantoutScheme
 import com.ric.scantoutv5.theme.ScantoutTheme
 import com.ric.scantoutv5.theme.HudThemeConfig
 
@@ -38,25 +36,7 @@ fun App() {
         }.getOrNull())
     }
     val dark = Settings.darkTheme(context)
-    val scheme = if (dark) darkColorScheme(
-        primary = NeonPalette.Cyan,
-        secondary = NeonPalette.Magenta,
-        background = NeonPalette.Background,
-        surface = NeonPalette.Surface,
-        surfaceVariant = NeonPalette.SurfaceHigh,
-        onSurfaceVariant = NeonPalette.TextSecondary,
-        onBackground = NeonPalette.TextPrimary,
-        onSurface = NeonPalette.TextPrimary,
-        outline = androidx.compose.ui.graphics.Color(0xFF2A3550),
-        error = NeonPalette.Red,
-    ) else lightColorScheme(
-        primary = androidx.compose.ui.graphics.Color(0xFF00838F),
-        secondary = androidx.compose.ui.graphics.Color(0xFFC000D0),
-        background = androidx.compose.ui.graphics.Color(0xFFF5F7FA),
-        surface = androidx.compose.ui.graphics.Color.White,
-        onBackground = androidx.compose.ui.graphics.Color(0xFF1A2430),
-        onSurface = androidx.compose.ui.graphics.Color(0xFF1A2430),
-    )
+    val scheme = scantoutScheme(dark)
     ScantoutTheme(HudThemeConfig()) {
         MaterialTheme(colorScheme = scheme) {
         androidx.compose.material3.Surface(color = scheme.background, contentColor = scheme.onBackground) {
