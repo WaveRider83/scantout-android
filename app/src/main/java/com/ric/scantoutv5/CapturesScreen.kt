@@ -4533,8 +4533,11 @@ internal fun CaptureDetail(
             // Un seul détecteur pour tap, pincement, déplacement et balayage. Deux détecteurs
             // voisins se volaient le geste : celui du tap avalait le glissement, et la fiche
             // ouverte depuis un groupe ne passait plus d'une capture à l'autre.
+            // viewSize n'est PAS une clé de pointerInput : sous le plafond `cap`, chaque pas de
+            // zoom change la taille du cadre (layoutZoom) donc viewSize — le détecteur était
+            // relancé en pleine pince et le geste mourait après le premier pas.
             val gestures = if (cropMode) Modifier else Modifier
-                    .pointerInput(idx, siblings.size, viewSize) {
+                    .pointerInput(idx, siblings.size) {
                         val slop = viewConfiguration.touchSlop
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -4544,18 +4547,23 @@ internal fun CaptureDetail(
                                 val event = awaitPointerEvent()
                                 val panChange = event.calculatePan()
                                 val zoomChange = event.calculateZoom()
-                                val lz = zoom / minOf(zoom, cap)
-                                val maxPanX = viewSize.width * (lz - 1f) / 2f
-                                val maxPanY = viewSize.height * (lz - 1f) / 2f
-                                if (event.changes.size >= 2) {
-                                    // pincement : l'image se met à l'échelle et se déplace
-                                    zoom = (zoom * zoomChange).coerceIn(1f, 8f)
+                                if (event.changes.count { it.pressed } >= 2) {
+                                    // pincement : l'image se met à l'échelle et se déplace ;
+                                    // bornes recalées sur le zoom d'après, pas celui d'avant
+                                    val nz = (zoom * zoomChange).coerceIn(1f, 8f)
+                                    zoom = nz
+                                    val lz = nz / minOf(nz, cap)
+                                    val maxPanX = viewSize.width * (lz - 1f) / 2f
+                                    val maxPanY = viewSize.height * (lz - 1f) / 2f
                                     pan = Offset(
                                         (pan.x + panChange.x).coerceIn(-maxPanX, maxPanX),
                                         (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY)
                                     )
                                     moved = true
                                 } else {
+                                    val lz = zoom / minOf(zoom, cap)
+                                    val maxPanX = viewSize.width * (lz - 1f) / 2f
+                                    val maxPanY = viewSize.height * (lz - 1f) / 2f
                                     accX += panChange.x
                                     if (kotlin.math.abs(accX) > slop ||
                                         kotlin.math.abs(panChange.y) > slop
