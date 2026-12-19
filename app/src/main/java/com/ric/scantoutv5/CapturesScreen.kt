@@ -4064,26 +4064,27 @@ internal fun CaptureDetail(
         crop = OcrSelectionStore.loadCrop(context, file.name)
         quadBounds = if (Settings.autoCrop(context)) QuadMapping.boundsOf(OcrSelectionStore.loadQuad(context, file.name)) else null
     }
-    // Cadre proposé dès l'ouverture : le recadrage mémorisé s'il existe, sinon les quatre coins
-    // relevés à la prise quand le cadre n'était pas fiable (#quadraw) — c'est ce que fait déjà le
-    // bouton « Rogner », il n'y a aucune raison de le recalculer ailleurs.
+    // Cadre proposé dès l'ouverture : le recadrage mémorisé s'il existe, sinon le cadre retenu
+    // par la détection quand il était fiable (#quad) — un simple relevé (#quadraw) n'est pas
+    // proposé, il n'a jamais été appliqué au rendu.
     val recadrageAuto = remember(file.absolutePath) { Settings.autoCrop(context) }
     val prefilledCrop = remember(file.absolutePath) {
         (crop?.let { Rect(it[0], it[1], it[2], it[3]) }
-            ?: OcrSelectionStore.loadQuadRaw(context, file.name)
+            ?: OcrSelectionStore.loadQuad(context, file.name)
                 ?.takeIf { recadrageAuto }
                 ?.let { QuadMapping.boundsOf(it) }
                 ?.let { Rect(it[0], it[1], it[2], it[3]) })
             ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
     }
-    // Un cadre déjà relevé (mais non fiable), le recadrage auto laissé actif, et aucun recadrage
-    // manuel : le détail s'ouvre directement en recadrage, cadre pré-rempli. Un geste de moins,
-    // rien d'écrit avant le ✓. Réglage désactivé = l'écran reste en lecture.
+    // Un cadre fiable (verrouillé et accroché, celui qui s'affiche en vert), le recadrage auto
+    // laissé actif, et aucun recadrage manuel : le détail s'ouvre directement en recadrage, cadre
+    // pré-rempli. Un geste de moins, rien d'écrit avant le ✓. Réglage désactivé, cadre seulement
+    // relevé, ou recadrage manuel déjà posé = l'écran reste en lecture.
     var cropMode by remember(file.absolutePath) {
         mutableStateOf(
             CropGate.ouvreEnRecadrage(
                 recadrageAutoActif = recadrageAuto,
-                quadRawReleve = OcrSelectionStore.loadQuadRaw(context, file.name) != null,
+                cadreFiable = OcrSelectionStore.loadQuad(context, file.name) != null,
                 recadrageManuel = crop != null,
             )
         )
