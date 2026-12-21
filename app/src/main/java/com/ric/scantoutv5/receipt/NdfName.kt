@@ -1,8 +1,7 @@
 package com.ric.scantoutv5.receipt
 
-import java.text.Normalizer
+import com.ric.scantoutv5.Texte
 import java.time.LocalDate
-import java.util.Locale
 
 /**
  * Nommage d'une capture de note de frais : `AAAA-MM-JJ_LIEU`.
@@ -163,9 +162,7 @@ object NdfName {
 
     /** Majuscules sans accents, tout caractère non alphanumérique → `-`. */
     fun slug(brut: String): String =
-        Normalizer.normalize(brut, Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
-            .uppercase(Locale.ROOT)
+        Texte.foldMaj(brut)
             .replace(Regex("[^A-Z0-9]+"), "-")
             .trim('-')
             .take(LIEU_MAX)

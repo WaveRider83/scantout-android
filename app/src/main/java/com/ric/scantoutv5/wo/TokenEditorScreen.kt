@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.Texte
+
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -64,8 +66,7 @@ private val TOKEN_GROUPS = listOf(
 )
 
 private fun normToken(s: String): String =
-    java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}"), "")
+    Texte.foldCasse(s)
         .replace(Regex("[^A-Za-z0-9]+"), "_")
         .trim('_')
         .ifEmpty { "Champ" }

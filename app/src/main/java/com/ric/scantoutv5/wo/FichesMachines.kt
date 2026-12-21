@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.Texte
+
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -143,11 +145,8 @@ object FichesMachines {
         return Cols(out)
     }
 
-    private fun normLabel(s: String): String = java.text.Normalizer
-        .normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "")
-        .replace(Regex("[^a-z0-9]+"), " ")
-        .trim()
+    private fun normLabel(s: String): String =
+        Texte.fold(s).replace(Regex("[^a-z0-9]+"), " ").trim()
 
     /** Résout et mémorise les colonnes de la table des machines. */
     @Synchronized

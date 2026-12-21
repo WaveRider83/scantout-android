@@ -84,12 +84,6 @@ object OcrSelectionStore {
         return rectOf(raw, 4)
     }
 
-    fun loadAllCrops(context: Context): Map<String, FloatArray> {
-        val f = store(context)
-        if (!f.exists()) return emptyMap()
-        return runCatching { cropsOf(JSONObject(f.readText())) }.getOrDefault(emptyMap())
-    }
-
     /** Carte des recadrages `#crop` d'un `ocr_selection.json` **déjà parsé** (pur). */
     internal fun cropsOf(obj: JSONObject): Map<String, FloatArray> =
         obj.keys().asSequence().filter { it.endsWith("#crop") }
@@ -123,12 +117,6 @@ object OcrSelectionStore {
         if (!f.exists()) return null
         val raw = runCatching { JSONObject(f.readText()).optString(fileName + "#quad", "") }.getOrDefault("")
         return rectOf(raw, 8)
-    }
-
-    fun loadAllQuads(context: Context): Map<String, FloatArray> {
-        val f = store(context)
-        if (!f.exists()) return emptyMap()
-        return runCatching { quadsOf(JSONObject(f.readText())) }.getOrDefault(emptyMap())
     }
 
     /** Carte des quads `#quad` d'un `ocr_selection.json` **déjà parsé** (pur). */

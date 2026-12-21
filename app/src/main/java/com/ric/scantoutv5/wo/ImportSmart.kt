@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.Texte
+
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
@@ -7,11 +9,8 @@ import java.io.File
 /** Suggestion intelligente colonne → champ d'une table arbitraire + mémorisation par (table, signature). */
 object ImportSmart {
 
-    private fun norm(s: String): String {
-        val f = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
-        return f.replace(Regex("[^a-z0-9]+"), " ").trim()
-    }
+    private fun norm(s: String): String =
+        Texte.fold(s).replace(Regex("[^a-z0-9]+"), " ").trim()
 
     private val SYN: Map<String, List<String>> = mapOf(
         "name" to listOf("nom", "nom du client", "client", "raison sociale", "societe", "company", "customer", "client final", "contact"),

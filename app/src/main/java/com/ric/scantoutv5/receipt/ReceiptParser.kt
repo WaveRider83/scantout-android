@@ -1,6 +1,6 @@
 package com.ric.scantoutv5.receipt
 
-import java.text.Normalizer
+import com.ric.scantoutv5.Texte
 import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.LocalTime
@@ -142,10 +142,7 @@ object ReceiptParser {
     // ---------------------------------------------------------------- lieu
 
     /** Uniformise ligne et mot-clé : accents retirés (NFD + marques), majuscules. */
-    fun normaliser(s: String): String =
-        Normalizer.normalize(s, Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
-            .uppercase(Locale.FRENCH)
+    fun normaliser(s: String): String = Texte.foldMaj(s)
 
     private data class CandidatLieu(val score: Double, val lieu: Lieu, val ligne: String)
 

@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.Texte
+
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -47,28 +49,10 @@ private data class ImportItem(
     val sourceUrl: String? = null,
 )
 
-private data class ParsedSheet(
-    val sheetName: String,
-    val rows: List<List<String>>,
-    val headers: List<String>,
-    val tableWidth: Int,
-    val headerRowIndex: Int,
-    val signature: String,
-    val fileName: String,
-)
-
 private fun colLetter(index: Int): String {
     var n = index; var s = ""
     while (true) { s = ('A' + (n % 26)) + s; n = n / 26 - 1; if (n < 0) break }
     return s
-}
-
-/** Un .xlsm est un .xlsx avec macros : même zip OOXML, lisible tel quel. Le .xls (binaire
- *  d'avant 2007) et le .ods ne le sont pas — ils sont refusés avec leur nom, jamais en silence. */
-
-private fun supportedName(name: String): Boolean {
-    val n = name.lowercase()
-    return n.endsWith(".xlsx") || n.endsWith(".xlsm") || n.endsWith(".csv") || n.endsWith(".tsv")
 }
 
 /** Import vers le modèle de base (tables libres). Assisté : choix de la table,
@@ -770,8 +754,7 @@ fun ImportFlow(
 }
 
 private fun normHeaderEq(a: String, b: String): Boolean {
-    fun n(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "").replace(Regex("[^a-z0-9]+"), "")
+    fun n(s: String) = Texte.fold(s).replace(Regex("[^a-z0-9]+"), "")
     return n(a) == n(b)
 }
 

@@ -2,7 +2,6 @@ package com.ric.scantoutv5
 
 import android.content.Context
 import java.io.File
-import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -21,8 +20,7 @@ object AutoRename {
     private val autoName = Regex("^[A-Za-z0-9-]{1,30}_([A-Za-z0-9._-]{3,24}_)?\\d{6}-\\d{4}(_\\d+)?$")
 
     fun slug(s: String): String =
-        Normalizer.normalize(s, Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
+        Texte.foldCasse(s)
             .replace(Regex("[^A-Za-z0-9]+"), "-")
             .trim('-').take(24).trim('-')
 

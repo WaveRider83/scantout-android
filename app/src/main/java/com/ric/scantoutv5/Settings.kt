@@ -38,13 +38,6 @@ object Settings {
     private const val KEY_PDF_QUALITY = "pdf_quality_maxdim"
     private const val KEY_PDF_QUALITY_MIG1280 = "pdf_quality_mig_1280"
     private const val KEY_SHARE_FORMAT = "share_format"
-    /**
-     * Ancien réglage « style d'export HTML » (clé conservée, plus aucun lecteur) : le style est
-     * désormais automatique (NDF si la sélection contient des fiches / un groupe NDF, sinon
-     * capture) — décision Ric 21/12/2026.
-     */
-    @Suppress("unused")
-    private const val KEY_SHARE_HTML_STYLE = "share_html_style"
     private const val KEY_NIVEAU = "niveau_enabled"
     private const val KEY_LEVEL_BADGE = "level_badge_enabled"
     private const val KEY_GRID = "grid_enabled"

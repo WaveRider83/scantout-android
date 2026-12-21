@@ -17,8 +17,6 @@ import org.json.JSONArray
  */
 object TechProfile {
 
-    const val PREF = com.ric.scantoutv5.wo.Prefs.FILE
-
     /** Clé historique du nom : c'est elle que lisent la fiche groupe et le remplissage des sondes. */
     const val NAME = "technician"
 

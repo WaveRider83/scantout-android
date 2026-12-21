@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.Texte
+
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -73,9 +75,7 @@ import androidx.compose.ui.graphics.Color
 import com.ric.scantoutv5.CopyIconButton
 
 private fun normSearch(x: String): String =
-    java.text.Normalizer.normalize(x, java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}"), "")
-        .lowercase()
+    Texte.foldCasse(x).lowercase()
 
 private fun displayName(ctx: Context, uri: Uri): String {
     val fallback = uri.lastPathSegment?.substringAfterLast('/') ?: "modele.docx"
@@ -380,8 +380,6 @@ private fun TokenMappingEditor(
             items(visible, key = { it }) { token ->
                 val current = draft[token] ?: ""
                 val st = stateOf(token)
-                val isBound = st == "ok"
-                val isOrphan = st == "orphan"
                 var expanded by remember(token) { mutableStateOf(false) }
                 var srcFilter by remember(token) { mutableStateOf("") }
                 var newBaseFieldToken by remember(token) { mutableStateOf(false) }

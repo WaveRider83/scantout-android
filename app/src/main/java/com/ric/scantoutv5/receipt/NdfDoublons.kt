@@ -1,7 +1,6 @@
 package com.ric.scantoutv5.receipt
 
-import java.text.Normalizer
-import java.util.Locale
+import com.ric.scantoutv5.Texte
 
 /**
  * Raison pour laquelle des fiches NDF sont signalées comme doublons.
@@ -133,10 +132,6 @@ object NdfDoublons {
     private fun cleRef(f: TicketFiche): String? = normaliser(f.refExterne).ifBlank { null }
 
     /** Trim, majuscules, sans accents, espaces multiples réduits à un seul. */
-    private fun normaliser(s: String?): String {
-        val n = Normalizer.normalize(s.orEmpty().trim(), Normalizer.Form.NFD)
-        return n.replace(Regex("\\p{M}+"), "")
-            .uppercase(Locale.ROOT)
-            .replace(Regex("\\s+"), " ")
-    }
+    private fun normaliser(s: String?): String =
+        Texte.foldMaj(s.orEmpty().trim()).replace(Regex("\\s+"), " ")
 }

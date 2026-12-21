@@ -62,7 +62,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
 import com.ric.scantoutv5.AppToast
 import com.ric.scantoutv5.NdfAuto
 import com.ric.scantoutv5.ShareFormatDialog
@@ -178,7 +177,7 @@ fun RecapNdfScreen(onClose: () -> Unit) {
             val fichiers = rm.entrees.mapNotNull { e -> File(dirScans, e.nom).takeIf { it.isFile } }
             com.ric.scantoutv5.ShareSection(
                 RecapNdf.libelleMois(rm.mois),
-                "${rm.entrees.size} fiche(s) · ${euros(RecapNdf.totaux(rm.entrees).ttc)} TTC",
+                "${rm.entrees.size} fiche(s) · ${Formats.euros(RecapNdf.totaux(rm.entrees).ttc)} TTC",
                 fichiers,
             )
         }
@@ -199,7 +198,7 @@ fun RecapNdfScreen(onClose: () -> Unit) {
             sectionsOverride = listOf(
                 ShareSection(
                     RecapNdf.libelleMois(rm.mois),
-                    "${rm.entrees.size} fiche(s) · ${euros(rm.totaux().ttc)} TTC",
+                    "${rm.entrees.size} fiche(s) · ${Formats.euros(rm.totaux().ttc)} TTC",
                     fichiers,
                 ),
             ),
@@ -236,7 +235,7 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text("Récap notes de frais", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(
-                        if (chargement) "Chargement…" else "${totaux.nb} fiche(s) · ${euros(totaux.ttc)}",
+                        if (chargement) "Chargement…" else "${totaux.nb} fiche(s) · ${Formats.euros(totaux.ttc)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -362,7 +361,7 @@ internal fun LigneRecap(
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    dateHeure(fiche),
+                    Formats.dateHeure(fiche),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -396,14 +395,14 @@ internal fun LigneRecap(
                 )
             }
             Text(
-                fiche.ttc?.let { euros(it) } ?: "montant ?",
+                fiche.ttc?.let { Formats.euros(it) } ?: "montant ?",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(top = 2.dp),
             )
             if (fiche.tvaParTaux.isNotEmpty()) {
                 Text(
-                    fiche.tvaParTaux.joinToString(" · ") { "TVA ${pourcent(it.taux)} : ${euros(it.montant)}" },
+                    fiche.tvaParTaux.joinToString(" · ") { "TVA ${Formats.pourcent(it.taux)} : ${Formats.euros(it.montant)}" },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -486,12 +485,12 @@ internal fun TotauxCard(titre: String, t: TicketTotaux, detailPaiement: Boolean)
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(titre, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             TotalLigne("Tickets", t.nb.toString())
-            TotalLigne("TTC", euros(t.ttc))
-            TotalLigne("TVA", euros(t.tva))
-            t.tvaParTaux.forEach { (taux, montant) -> TotalLigne("TVA ${pourcent(taux)}", euros(montant)) }
+            TotalLigne("TTC", Formats.euros(t.ttc))
+            TotalLigne("TVA", Formats.euros(t.tva))
+            t.tvaParTaux.forEach { (taux, montant) -> TotalLigne("TVA ${Formats.pourcent(taux)}", Formats.euros(montant)) }
             if (detailPaiement) {
-                TotalLigne("Carte", euros(t.carte))
-                TotalLigne("Hors carte", euros(t.horsCarte))
+                TotalLigne("Carte", Formats.euros(t.carte))
+                TotalLigne("Hors carte", Formats.euros(t.horsCarte))
             }
             if (t.sansMontant > 0) TotalLigne("Sans montant", "${t.sansMontant}")
         }
@@ -510,18 +509,6 @@ private fun TotalLigne(label: String, valeur: String) {
         Text(valeur, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
     }
 }
-
-private fun dateHeure(fiche: TicketFiche): String {
-    val date = fiche.date?.let { String.format(Locale.FRANCE, "%02d/%02d/%04d", it.dayOfMonth, it.monthValue, it.year) }
-        ?: "date ?"
-    val heure = fiche.heure?.let { String.format(Locale.FRANCE, "%02d:%02d", it.hour, it.minute) }
-    return if (heure != null) "$date · $heure" else date
-}
-
-private fun euros(v: Double?): String = v?.let { String.format(Locale.FRANCE, "%.2f €", it) } ?: "—"
-
-private fun pourcent(v: Double): String =
-    (if (v == v.toLong().toDouble()) v.toLong().toString() else String.format(Locale.FRANCE, "%.1f", v)) + " %"
 
 // ------------------------------------------------------------------ doublons NDF
 
@@ -645,9 +632,9 @@ internal fun DoublonsNdfEcran(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     val detail = listOfNotNull(
-                                        dateHeure(f),
+                                        Formats.dateHeure(f),
                                         f.lieu?.takeIf { it.isNotBlank() },
-                                        f.ttc?.let { euros(it) },
+                                        f.ttc?.let { Formats.euros(it) },
                                         f.refExterne?.takeIf { it.isNotBlank() }?.let { "réf. $it" },
                                         if (f.statut == StatutFiche.EN_COURS) "en cours" else "dispo",
                                     ).joinToString(" · ")
@@ -747,7 +734,7 @@ private fun ConfirmationDoublon(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                "${dateHeure(f)} · ${f.ttc?.let { euros(it) } ?: "montant ?"}",
+                                "${Formats.dateHeure(f)} · ${f.ttc?.let { Formats.euros(it) } ?: "montant ?"}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

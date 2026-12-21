@@ -1,7 +1,5 @@
 package com.ric.scantoutv5
 
-import java.text.Normalizer
-
 /**
  * Retrouver un SN à partir des AUTRES informations d'une page, quand l'OCR ne le lit pas.
  *
@@ -26,11 +24,7 @@ object SnLookup {
     /** Nombre minimum d'indices concordants pour retenir une machine. */
     const val MIN_SCORE = 2
 
-    private fun norm(s: String): String =
-        Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+    private fun norm(s: String): String = Texte.fold(s)
 
     /**
      * Un indice concorde si la valeur de la ligne CONTIENT l'indice ou l'inverse — un modèle écrit

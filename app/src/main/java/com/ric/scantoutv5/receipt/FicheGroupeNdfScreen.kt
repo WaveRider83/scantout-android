@@ -63,7 +63,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
-import java.util.Locale
 
 /**
  * **Fiche NDF d'un groupe de captures** (carte [NDF 10]) — écran Compose, jamais de WebView.
@@ -183,7 +182,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                 )
                 if (data != null) {
                     Text(
-                        "${totaux.nb} fiche(s) · ${euros(totaux.ttc)}",
+                        "${totaux.nb} fiche(s) · ${Formats.euros(totaux.ttc)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -346,7 +345,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                                 )
                                 Spacer(Modifier.weight(1f))
                                 Text(
-                                    "${rm.entrees.size} fiche(s) · ${euros(tm.ttc)}",
+                                    "${rm.entrees.size} fiche(s) · ${Formats.euros(tm.ttc)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -390,7 +389,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
             sectionsOverride = listOf(
                 ShareSection(
                     titreSection,
-                    "${rm.entrees.size} fiche(s) · ${euros(rm.totaux().ttc)} TTC",
+                    "${rm.entrees.size} fiche(s) · ${Formats.euros(rm.totaux().ttc)} TTC",
                     fichiers,
                 ),
             ),
@@ -507,11 +506,6 @@ private fun chargerGroupeNdf(context: android.content.Context, groupId: String):
     )
 }
 
-private fun euros(v: Double): String = String.format(Locale.FRANCE, "%.2f €", v)
-
-private fun pourcentTaux(v: Double): String =
-    (if (v == v.toLong().toDouble()) v.toLong().toString() else String.format(Locale.FRANCE, "%.1f", v)) + " %"
-
 /** Carte de totaux compacte du groupe : TTC en tête, TVA (et détail par taux), carte / hors carte. */
 @Composable
 private fun TotauxGroupeCompact(t: TicketTotaux) {
@@ -529,7 +523,7 @@ private fun TotauxGroupeCompact(t: TicketTotaux) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    euros(t.ttc),
+                    Formats.euros(t.ttc),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
@@ -543,9 +537,9 @@ private fun TotauxGroupeCompact(t: TicketTotaux) {
                 }
             }
             val detailTva = buildString {
-                append("TVA ").append(euros(t.tva))
+                append("TVA ").append(Formats.euros(t.tva))
                 t.tvaParTaux.forEach { (taux, montant) ->
-                    append(" · ").append(pourcentTaux(taux)).append(' ').append(euros(montant))
+                    append(" · ").append(Formats.pourcent(taux)).append(' ').append(Formats.euros(montant))
                 }
             }
             Text(
@@ -554,7 +548,7 @@ private fun TotauxGroupeCompact(t: TicketTotaux) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                "Carte ${euros(t.carte)} · Hors carte ${euros(t.horsCarte)}",
+                "Carte ${Formats.euros(t.carte)} · Hors carte ${Formats.euros(t.horsCarte)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

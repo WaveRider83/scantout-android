@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.Texte
+
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
@@ -208,11 +210,8 @@ object ImportTable {
         readXlsxSheets(input).firstOrNull()?.second ?: emptyList()
 
     // ---------- Détection de colonnes ----------
-    private fun normHeader(s: String): String {
-        val folded = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
-        return folded.replace(Regex("[^a-z0-9]+"), " ").trim()
-    }
+    private fun normHeader(s: String): String =
+        Texte.fold(s).replace(Regex("[^a-z0-9]+"), " ").trim()
 
     private val SYNONYMS: Map<WoField, List<String>> = mapOf(
         WoField.NAME to listOf("nom du client", "client", "raison sociale", "societe", "societe cliente", "nom", "company", "customer", "compagnie", "client final"),
@@ -311,41 +310,6 @@ object ImportTable {
         return md.take(12).joinToString("") { "%02x".format(it) }
     }
 
-    /** Applique un mapping colonne→champ à toutes les lignes. */
-    fun toClients(rows: List<List<String>>, headerRowIndex: Int, mapping: Map<Int, String>): List<FicheMachine> {
-        fun col(row: List<String>, f: WoField): String =
-            mapping.entries.firstOrNull { WoField.byName(it.value) == f }?.let { (idx, _) -> row.getOrElse(idx) { "" }.trim() } ?: ""
-        val customCols = mapping.entries.filter { MappingKeys.isCustom(it.value) }
-        return rows.drop(headerRowIndex + 1)
-            .filter { r -> r.any { it.isNotBlank() } }
-            .map { r ->
-                val addr = buildString {
-                    val a = col(r, WoField.ADDRESS); val cp = col(r, WoField.CP); val city = col(r, WoField.CITY)
-                    if (a.isNotBlank()) append(a).append(' ')
-                    if (cp.isNotBlank() || city.isNotBlank()) append(listOf(cp, city).filter { it.isNotBlank() }.joinToString(" "))
-                }.trim()
-                val extra = customCols.mapNotNull { (idx, key) ->
-                    val v = r.getOrElse(idx) { "" }.trim()
-                    if (v.isBlank()) null else MappingKeys.customId(key) to v
-                }.toMap()
-                FicheMachine(
-                    name = col(r, WoField.NAME),
-                    address = addr,
-                    phone = col(r, WoField.PHONE),
-                    attention = col(r, WoField.ATTENTION),
-                    vat = col(r, WoField.VAT),
-                    siren = col(r, WoField.SIREN),
-                    siret = col(r, WoField.SIRET),
-                    contract = col(r, WoField.CONTRACT),
-                    modele = col(r, WoField.MODELE),
-                    sn = col(r, WoField.SN),
-                    wStart = col(r, WoField.WSTART),
-                    wEnd = col(r, WoField.WEND),
-                    extra = extra,
-                )
-            }
-    }
-
 }
 
 /** Profils de correspondance par signature de fichier (imports répétés en 1 tap). */
@@ -383,13 +347,6 @@ object ImportProfiles {
         val o = readRoot(ctx).optJSONObject(signature) ?: return null
         parseEntry(signature, o).mapping
     }.getOrNull()
-
-    fun listAll(ctx: Context): List<ImportProfile> = runCatching {
-        val root = readRoot(ctx)
-        root.keys().asSequence().mapNotNull { sig ->
-            runCatching { parseEntry(sig, root.getJSONObject(sig)) }.getOrNull()
-        }.sortedByDescending { it.savedAt }.toList()
-    }.getOrElse { emptyList() }
 
     fun save(ctx: Context, signature: String, mapping: Map<Int, String>, headers: List<String>? = null) {
         val root = readRoot(ctx)

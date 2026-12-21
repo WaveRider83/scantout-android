@@ -120,7 +120,6 @@ object DocAssist {
     private val reVat = Regex("""\bFR\s?[0-9A-Za-z]{2}\s?(?:\d[\s.]?){9}\b""", RegexOption.IGNORE_CASE)
     private val reSirenSiret = Regex("""\b(?:\d[ .]?){8}\d(?:[ .]?\d{5})?\b""")
     private val rePhone = Regex("""(?:(?:\+|00)33|0)\s?[1-9](?:[\s.\-]?\d{2}){4}\b""")
-    private val reEmail = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
     private val reDate = Regex("""\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}\b""")
     private val reToken = Regex("""[A-Za-z0-9][A-Za-z0-9._/\-]{5,}""")
     private val reRef = Regex("""\b[A-Z]{2,5}-[\d ]{5,12}\b""")

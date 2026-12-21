@@ -294,7 +294,7 @@ fun TicketFicheScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                fiche.ttc?.let { String.format(Locale.FRANCE, "%.2f €", it) } ?: "montant ?",
+                                fiche.ttc?.let { Formats.euros(it) } ?: "montant ?",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -374,11 +374,11 @@ private fun TotauxCard(t: TicketTotaux) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("Totaux", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             TotalLigne("Tickets", t.nb.toString())
-            TotalLigne("TTC", euros(t.ttc))
-            TotalLigne("TVA", euros(t.tva))
-            t.tvaParTaux.forEach { (taux, montant) -> TotalLigne("TVA ${pourcent(taux)}", euros(montant)) }
-            TotalLigne("Carte", euros(t.carte))
-            TotalLigne("Hors carte", euros(t.horsCarte))
+            TotalLigne("TTC", Formats.euros(t.ttc))
+            TotalLigne("TVA", Formats.euros(t.tva))
+            t.tvaParTaux.forEach { (taux, montant) -> TotalLigne("TVA ${Formats.pourcent(taux)}", Formats.euros(montant)) }
+            TotalLigne("Carte", Formats.euros(t.carte))
+            TotalLigne("Hors carte", Formats.euros(t.horsCarte))
             if (t.sansMontant > 0) TotalLigne("Sans montant", "${t.sansMontant}")
         }
     }
@@ -564,7 +564,7 @@ private fun FicheEditor(
             val rappel = listOfNotNull(
                 listOfNotNull(fiche.date?.toString(), fiche.heure?.toString()).joinToString(" ").takeIf { it.isNotBlank() },
                 fiche.lieu,
-                fiche.ttc?.let { euros(it) },
+                fiche.ttc?.let { Formats.euros(it) },
             ).joinToString(" · ")
             AlertDialog(
                 onDismissRequest = { candidatsWo = null },
@@ -683,7 +683,3 @@ private data class ChargeFiche(
     val crops: Map<String, FloatArray>,
     val autoRef: Boolean,
 )
-
-private fun euros(v: Double): String = String.format(Locale.FRANCE, "%.2f €", v)
-
-private fun pourcent(v: Double): String = v.toString().replace('.', ',') + " %"

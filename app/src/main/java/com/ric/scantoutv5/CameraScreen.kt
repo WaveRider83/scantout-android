@@ -118,14 +118,7 @@ private const val DOUBLE_TAP_SLOP_PX = 120f
  * détecteur à 20 fps : une frame sautée ne doit pas faire basculer l'overlay en COASTING.
  */
 private const val STALE_NS = 300_000_000L
-/** Seuil du niveau : en dessous, la bulle et l'angle passent au vert + haptique. */
-private const val NIVEAU_THRESHOLD_DEG = 1.5f
-/** Haptique : un coup court quand on repasse sur 0 (à ±0,5°, bruit capteur). */
-private const val NIVEAU_HAPTIC_ZERO_DEG = 0.5f
-/** Inclinaison qui amène la bulle d'un bord à l'autre de la piste (au-delà : butée). */
-private const val NIVEAU_FULL_TILT_DEG = 60f
-/** Piste du niveau à bulle : largeur, place réservée à la pastille d'angle, hauteur de la zone tap. */
-private val NIVEAU_TRACK_W = 220.dp
+/** Piste du niveau à bulle : place réservée à la pastille d'angle, hauteur de la zone tap. */
 private val NIVEAU_TOUCH_H = 96.dp
 private val NIVEAU_FLAT_BOX = 210.dp
 private const val NIVEAU_HORIZON_OVERSCAN = 60f
@@ -199,23 +192,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     var groups by remember { mutableStateOf(GroupsStore.list(context)) }
     var groupPickerOpen by remember { mutableStateOf(false) }
     val activeGroup = groups.firstOrNull { it.id == activeGroupId }
-    // Arborescence pour le sélecteur : ordre DFS + profondeur (inclut les groupes vides)
-    val groupTree = remember(groups) {
-        val byParent = groups.groupBy { it.parentId }
-        val out = ArrayList<Pair<CaptureGroup, Int>>(groups.size)
-        val seen = mutableSetOf<String>()
-        fun walk(parentId: String?, depth: Int) {
-            byParent[parentId].orEmpty().forEach { g ->
-                if (!seen.add(g.id)) return@forEach // cycle éventuel : éviter la boucle infinie
-                out.add(g to depth)
-                walk(g.id, depth + 1)
-            }
-        }
-        walk(null, 0)
-        groups.filter { it.id !in seen }.forEach { out.add(it to 0) } // orphelins éventuels
-        out
-    }
-    val subCounts = remember(groups) { groups.groupBy { it.parentId }.mapValues { it.value.size } }
     var barcodesOn by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
     var autoCrop by remember { mutableStateOf(Settings.autoCrop(context)) }
     var autoCompress by remember { mutableStateOf(Settings.autoCompress(context)) }
@@ -1802,7 +1778,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val docTag = if (docMode == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"
             val docFrameNow = docFrameState.value
             val docLocked = docFrameNow?.lockState == DocLockState.LOCKED
-            val docCible = docLocked && docFrameNow?.approx == false
             val (docLabel, docFg, docBg) = when {
                 // P5.1 — cadre gelé : état PRIORITAIRE (l'overlay ne suit plus la mesure ; afficher
                 // « Document / Recherche » mentirait sur ce que l'utilisateur voit).

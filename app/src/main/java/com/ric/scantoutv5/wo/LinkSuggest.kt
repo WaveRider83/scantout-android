@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.Texte
+
 /**
  * Proposition de LIAISON entre une table utilisateur et une autre, à partir de leurs index réels.
  *
@@ -27,11 +29,8 @@ object LinkSuggest {
     )
 
     /** Normalise un libellé : minuscules, sans accent, ponctuation réduite à des espaces. */
-    fun norm(s: String): String {
-        val f = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
-        return f.replace(Regex("[^a-z0-9]+"), " ").trim()
-    }
+    fun norm(s: String): String =
+        Texte.fold(s).replace(Regex("[^a-z0-9]+"), " ").trim()
 
     /** Familles de sens partagées par deux libellés (vide = aucun rapport connu). */
     private fun family(label: String): Set<String> {

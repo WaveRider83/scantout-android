@@ -2,7 +2,6 @@ package com.ric.scantoutv5
 
 import java.io.File
 import java.nio.charset.StandardCharsets
-import java.text.Normalizer
 import java.util.Locale
 
 /**
@@ -194,8 +193,7 @@ object PublishShare {
     const val ROOT_PLACEHOLDER: String = "…"
 
     /** Replié ASCII : accents retirés (NFD + marques combinantes). Casse conservée. */
-    fun asciiFold(raw: String): String =
-        Normalizer.normalize(raw, Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
+    fun asciiFold(raw: String): String = Texte.foldCasse(raw)
 
     /**
      * Segment utilisable comme nom de dossier ou de fichier sur Windows ET sur Android :

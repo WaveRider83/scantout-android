@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.Texte
+
 import android.content.Context
 import android.net.Uri
 import org.json.JSONObject
@@ -15,15 +17,11 @@ import java.util.zip.ZipOutputStream
 data class FieldSource(val id: String, val label: String, val group: String)
 
 private fun normToken(s: String): String =
-    java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "")
-        .replace(Regex("[^a-z0-9]+"), "")
+    Texte.fold(s).replace(Regex("[^a-z0-9]+"), "")
 
 /** Normalisation pour la recherche (minuscule, sans accents ni ponctuation). */
 internal fun normLoose(s: String): String =
-    java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "")
-        .replace(Regex("[^a-z0-9]+"), "")
+    Texte.fold(s).replace(Regex("[^a-z0-9]+"), "")
 
 object TemplateSources {
     val ALL: List<FieldSource> = listOf(

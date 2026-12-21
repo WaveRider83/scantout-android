@@ -2232,12 +2232,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         return sortItems(items).map { entryKey(it) }
     }
 
-    fun boundsOfKey(key: String): Rect? = when {
-        key.startsWith("f:") -> itemBounds[key.removePrefix("f:")]
-        key.startsWith("g:") -> groupBounds[key.removePrefix("g:")]
-        else -> null
-    }
-
     fun insertBeforeRect(r: Rect): Boolean {
         val p = dragPoint.value
         val dy = p.y - r.center.y
@@ -2671,7 +2665,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         return out
     }
     /** Ids du sous-arbre (racine incluse) de g. */
-    fun subtreeIds(g: CaptureGroup): List<String> = subtreeGroups(g).map { it.id }
     fun toggleGroup(g: CaptureGroup) {
         val targetGroups = if (includeSubGroups) subtreeGroups(g) else listOf(g)
         val dir = CapturesStore.scansDir(context)
@@ -4383,12 +4376,6 @@ internal fun CaptureDetail(
     var zoom by remember { mutableStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
 
-    fun applySelection(ids: Set<Int>) {
-        selectedIds = ids
-        editedText = renderWithPp(shownZones().filter { it.id in ids }, ppResults)
-        OcrSelectionStore.save(context, file.name, shownZones().filter { it.id in ids }.map { it.text })
-    }
-
     fun restoreSelection(result: List<TextZone>): Pair<Set<Int>, Boolean> {
         val saved = OcrSelectionStore.load(context, file.name)
         val norm = { t: String -> t.lowercase().filter { !it.isWhitespace() } }
@@ -4513,11 +4500,6 @@ internal fun CaptureDetail(
                 ppRunning = false
             }
         }
-    }
-
-    fun syncEditedFromSelection() {
-        editedText = renderWithPp(shownZones().filter { it.id in selectedIds }, ppResults)
-        OcrSelectionStore.save(context, file.name, shownZones().filter { it.id in selectedIds }.map { it.text })
     }
 
     if (showFiche) {

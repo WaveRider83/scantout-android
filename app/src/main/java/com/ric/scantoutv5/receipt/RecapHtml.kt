@@ -63,21 +63,12 @@ object RecapHtml {
     }
 
     /** « 12,40 € » ; « — » quand le montant n'est pas renseigné. */
-    fun montant(v: Double?): String =
-        if (v == null || !v.isFinite()) "—" else String.format(Locale.FRANCE, "%.2f €", v)
+    fun montant(v: Double?): String = Formats.euros(v)
 
     /** « 20 % », « 5,5 % » — jamais de décimale inutile. */
-    fun pourcent(taux: Double): String =
-        if (taux.isFinite() && taux == Math.floor(taux)) "${taux.toInt()} %"
-        else String.format(Locale.FRANCE, "%.1f %%", taux)
+    fun pourcent(taux: Double): String = Formats.pourcent(taux)
 
-    fun dateHeure(fiche: TicketFiche): String {
-        val date = fiche.date?.let { d ->
-            String.format(Locale.FRANCE, "%02d/%02d/%04d", d.dayOfMonth, d.monthValue, d.year)
-        } ?: "date ?"
-        val heure = fiche.heure?.let { h -> String.format(Locale.FRANCE, "%02d:%02d", h.hour, h.minute) }
-        return if (heure != null) "$date · $heure" else date
-    }
+    fun dateHeure(fiche: TicketFiche): String = Formats.dateHeure(fiche)
 
     /**
      * Groupe les captures par mois, **du plus ancien au plus récent** (décision Ric 21/12/2026),
@@ -602,7 +593,6 @@ object RecapHtml {
         val captures = sections.flatMap { it.captures }
         val fiches = captures.mapNotNull { it.fiche }
         val totaux = totauxTickets(fiches)
-        val multiSection = sections.size > 1 || sections.any { it.titre != null }
         return buildString {
             append("<!doctype html>\n<html lang=\"fr\">\n<head>\n<meta charset=\"utf-8\">\n")
             append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")

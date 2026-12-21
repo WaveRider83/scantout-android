@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import android.util.Log
-import java.text.Normalizer
+import com.ric.scantoutv5.Texte
 
 data class EntrepriseMatch(
     val nom: String,
@@ -25,8 +25,7 @@ data class EntrepriseMatch(
 object EntrepriseApi {
 
     private fun norm(s: String): String =
-        Normalizer.normalize(s.uppercase(), Normalizer.Form.NFD)
-            .replace(Regex("\\p{M}"), "")
+        Texte.foldMaj(s)
             .replace(Regex("[^A-Z0-9 ]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()

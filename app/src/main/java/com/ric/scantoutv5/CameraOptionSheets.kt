@@ -62,8 +62,6 @@ import kotlin.math.roundToInt
 enum class CamSheet { REGLAGES, CADRAGE, DETECTION, FOCUS }
 
 internal val CAM_ACCENT = Color(0xFF00E5FF)
-internal val CAM_ON = Color(0xFF00E676)
-internal val CAM_WARN = Color(0xFFFF9800)
 internal val CAM_DIM = Color(0xFF9EA7B8)
 
 @OptIn(ExperimentalMaterial3Api::class)
