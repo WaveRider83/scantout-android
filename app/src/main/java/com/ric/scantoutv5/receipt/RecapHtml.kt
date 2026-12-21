@@ -218,19 +218,112 @@ object RecapHtml {
         while (cell && !i) { i = cell.querySelector && cell.querySelector('img.zoomable'); cell = cell.parentNode; }
         if (i) enregistre(i.getAttribute('src'), i.getAttribute('data-nom'));
       };
-      // Toutes les images du document, une par une : une rafale de clics simultanés est bloquée
-      // par le navigateur, un léger décalage laisse chaque téléchargement s'ouvrir.
+      // Toutes les images du document dans un SEUL ZIP (méthode « store », aucun réseau, aucune
+      // lib externe) : le navigateur ne demande plus « plusieurs téléchargements ».
+      var crcTable = null;
+      function crc32(u8) {
+        if (!crcTable) {
+          crcTable = new Uint32Array(256);
+          for (var n = 0; n < 256; n++) {
+            var c = n;
+            for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+            crcTable[n] = c >>> 0;
+          }
+        }
+        var crc = 0xFFFFFFFF;
+        for (var i = 0; i < u8.length; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ u8[i]) & 0xFF];
+        return (crc ^ 0xFFFFFFFF) >>> 0;
+      }
+      function utf8(s) {
+        if (window.TextEncoder) return new TextEncoder().encode(s);
+        var e = unescape(encodeURIComponent(s)), b = new Uint8Array(e.length);
+        for (var i = 0; i < e.length; i++) b[i] = e.charCodeAt(i);
+        return b;
+      }
+      function decodeDataUri(src) {
+        var i = src.indexOf(',');
+        var bin = atob(i >= 0 ? src.slice(i + 1) : src);
+        var out = new Uint8Array(bin.length);
+        for (var k = 0; k < bin.length; k++) out[k] = bin.charCodeAt(k);
+        return out;
+      }
+      function zipStore(fichiers) {
+        var parts = [], central = [], offset = 0, n = fichiers.length;
+        function entete(taille, sig) {
+          var b = new Uint8Array(taille);
+          new DataView(b.buffer).setUint32(0, sig, true);
+          return b;
+        }
+        for (var i = 0; i < n; i++) {
+          var nom = utf8(fichiers[i].nom), data = fichiers[i].data;
+          var crc = crc32(data);
+          var lh = entete(30, 0x04034b50), dv = new DataView(lh.buffer);
+          dv.setUint16(4, 20, true);       // version nécessaire
+          dv.setUint16(6, 0x0800, true);   // flag bit 11 : noms UTF-8
+          dv.setUint16(8, 0, true);        // méthode 0 = store
+          dv.setUint16(10, 0, true);       // heure
+          dv.setUint16(12, 0, true);       // date
+          dv.setUint32(14, crc, true);
+          dv.setUint32(18, data.length, true);
+          dv.setUint32(22, data.length, true);
+          dv.setUint16(26, nom.length, true);
+          dv.setUint16(28, 0, true);
+          parts.push(lh, nom, data);
+          var ch = entete(46, 0x02014b50), cv = new DataView(ch.buffer);
+          cv.setUint16(4, 20, true);       // version créée par
+          cv.setUint16(6, 20, true);       // version nécessaire
+          cv.setUint16(8, 0x0800, true);   // flag bit 11
+          cv.setUint16(10, 0, true);       // méthode store
+          cv.setUint16(12, 0, true);
+          cv.setUint16(14, 0, true);
+          cv.setUint32(16, crc, true);
+          cv.setUint32(20, data.length, true);
+          cv.setUint32(24, data.length, true);
+          cv.setUint16(28, nom.length, true);
+          cv.setUint16(30, 0, true);
+          cv.setUint16(32, 0, true);
+          cv.setUint16(34, 0, true);
+          cv.setUint16(36, 0, true);
+          cv.setUint32(38, 0, true);
+          cv.setUint32(42, offset, true);
+          central.push(ch, nom);
+          offset += 30 + nom.length + data.length;
+        }
+        var csize = 0;
+        central.forEach(function (c) { csize += c.length; });
+        var eocd = entete(22, 0x06054b50), ev = new DataView(eocd.buffer);
+        ev.setUint16(4, 0, true);
+        ev.setUint16(6, 0, true);
+        ev.setUint16(8, n, true);
+        ev.setUint16(10, n, true);
+        ev.setUint32(12, csize, true);
+        ev.setUint32(16, offset, true);
+        ev.setUint16(20, 0, true);
+        return new Blob(parts.concat(central, [eocd]), { type: 'application/zip' });
+      }
       window.sTout = function (a) {
         var l = [].slice.call(document.querySelectorAll('img.zoomable'));
         if (!l.length) return;
-        var lib = a.textContent, n = 0;
-        (function suivant() {
-          if (n >= l.length) { setTimeout(function () { a.textContent = lib; }, 1500); return; }
-          var i = l[n++];
-          enregistre(i.getAttribute('src'), i.getAttribute('data-nom'));
-          setTimeout(suivant, 600);
-        })();
-        a.textContent = l.length + ' image(s) en téléchargement…';
+        var lib = a.textContent, fichiers = [];
+        for (var i = 0; i < l.length; i++) {
+          var src = l[i].getAttribute('src') || '';
+          var nom = l[i].getAttribute('data-nom') || ('image_' + (i + 1) + '.jpg');
+          if (src.indexOf('data:') !== 0) continue;
+          try { fichiers.push({ nom: nom, data: decodeDataUri(src) }); } catch (e) {}
+        }
+        if (!fichiers.length) return;
+        a.textContent = 'Préparation du ZIP…';
+        setTimeout(function () {
+          try {
+            var url = URL.createObjectURL(zipStore(fichiers));
+            var dl = document.createElement('a');
+            dl.href = url;
+            dl.download = (a.getAttribute('data-zip') || 'captures') + '.zip';
+            document.body.appendChild(dl); dl.click();
+            setTimeout(function () { URL.revokeObjectURL(url); dl.remove(); }, 5000);
+          } catch (e) {}
+          a.textContent = lib;
+        }, 30);
       };
 
       document.addEventListener('click', function (e) {
@@ -378,7 +471,7 @@ object RecapHtml {
             append("<h1>").append(echapper(titre)).append("</h1>\n")
             append("<div class=\"meta\">").append(echapper(genereLe)).append(" · ")
                 .append(captures.size).append(" capture(s)</div>\n")
-            appendDlBar(captures)
+            appendDlBar(titre, captures)
             sections.forEach { sec ->
                 val titre = sec.titre?.takeIf { it.isNotBlank() }
                 val gnotes = sec.notes?.takeIf { it.isNotBlank() }
@@ -440,7 +533,7 @@ object RecapHtml {
                 .append(captures.size).append(" capture(s)")
             if (totaux.nb > 0) append(" · ").append(totaux.nb).append(" fiche(s) NDF")
             append("</div>\n")
-            appendDlBar(captures)
+            appendDlBar(titre, captures)
             if (totaux.nb > 0) {
                 append("<div class=\"totaux\"><h2>Totaux</h2><table>\n")
                 append("<tr><td>Tickets</td><td>").append(totaux.nb).append("</td></tr>\n")
@@ -514,15 +607,23 @@ object RecapHtml {
         append("</div>\n</article>\n")
     }
 
+    /** Nom d'archive sûr dérivé du titre : tout caractère hors `[A-Za-z0-9._-]` devient `_`. */
+    fun nomArchive(titre: String): String {
+        val s = titre.trim().replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_')
+        return s.ifBlank { "captures" }
+    }
+
     /**
-     * Barre de téléchargement du document : enregistre toutes les images du groupe d'un geste,
-     * dans l'ordre. Le navigateur demande une fois l'autorisation « plusieurs téléchargements ».
+     * Barre de téléchargement du document : un seul ZIP contenant toutes les images du groupe,
+     * dans l'ordre du document (nom du fichier = `data-nom` de chaque image).
      */
-    private fun StringBuilder.appendDlBar(captures: List<HtmlCapture>) {
+    private fun StringBuilder.appendDlBar(titre: String, captures: List<HtmlCapture>) {
         val n = captures.count { !it.imageDataUri.isNullOrBlank() }
         if (n == 0) return
-        append("<div class=\"dlbar\"><a class=\"dl\" href=\"#\" onclick=\"sTout(this);return false\">")
-            .append("⤓ Télécharger les ").append(n).append(" image(s) du groupe</a></div>\n")
+        append("<div class=\"dlbar\"><a class=\"dl\" href=\"#\" data-zip=\"")
+            .append(echapper(nomArchive(titre)))
+            .append("\" onclick=\"sTout(this);return false\">")
+            .append("⤓ Télécharger les ").append(n).append(" image(s) (ZIP)</a></div>\n")
     }
 
     /** Champs de la fiche, rendus en paires libellé / valeur. Liste vide = rien dans le document. */

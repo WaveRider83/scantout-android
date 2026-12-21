@@ -193,6 +193,9 @@ object NdfAuto {
 
     // ------------------------------------------------------------------ détection
 
+    /** Fiche créée et nom final (renommé ou non) d'un passage de détection. */
+    private data class ResultatNdf(val fiche: TicketFiche, val nom: String)
+
     /**
      * Classification seule, sur le texte OCR déjà disponible (utilisée quand l'analyse auto vient
      * de produire ce texte : pas de second OCR).
@@ -200,7 +203,7 @@ object NdfAuto {
     suspend fun detecter(context: Context, file: File): TicketFiche? = withContext(ndfDispatcher) {
         ForegroundGate.awaitResume("ndf")
         val texte = OcrSelectionStore.textOf(context, file.name) ?: return@withContext null
-        detecterTexte(context, file.name, texte)
+        detecterTexte(context, file.name, texte)?.fiche
     }
 
     /**
@@ -215,71 +218,187 @@ object NdfAuto {
      * Pause/reprise : on attend que la priorité utilisateur retombe avant l'OCR, puis **une seconde
      * fois** avant d'écrire la fiche — une capture prise ou ouverte entre-temps reste prioritaire.
      */
-    suspend fun analyserCapture(context: Context, file: File, backfill: Boolean = false): TicketFiche? = withContext(ndfDispatcher) {
+    suspend fun analyserCapture(context: Context, file: File, backfill: Boolean = false): TicketFiche? =
+        withContext(ndfDispatcher) { analyserCapture0(context, file, backfill)?.fiche }
+
+    private suspend fun analyserCapture0(context: Context, file: File, backfill: Boolean): ResultatNdf? {
         ForegroundGate.awaitResume("ndf")
         val groupeNdf = GroupsStore.captureEstNdf(context, file.name)
         val texte = OcrSelectionStore.textOf(context, file.name)
             ?: run {
                 val ocrOk = ocrCaptureFile(context, file)
-                if (!ocrOk && !groupeNdf) return@withContext null
+                if (!ocrOk && !groupeNdf) return null
                 OcrSelectionStore.textOf(context, file.name)
             }
-            ?: if (groupeNdf) "" else return@withContext null
-        detecterTexte(context, file.name, texte, forceNdf = groupeNdf, backfill = backfill)
+            ?: if (groupeNdf) "" else return null
+        return detecterTexte(context, file.name, texte, forceNdf = groupeNdf, backfill = backfill)
     }
 
     /**
-     * **Rattrapage NDF d'un groupe** : quand un groupe est déclaré NDF (ou qu'on ouvre sa fiche
-     * NDF — groupes déjà déclarés avant ce build), ses captures déjà présentes n'avaient
-     * jamais suivi le chemin forcé et restaient sans fiche ni nom NDF à vie.
-     *
-     * Pour chaque capture du **sous-arbre** (groupe + descendants), présente sur disque, sans
-     * fiche et non refusée ([NdfGroupe.aRattraper]) : relance [analyserCapture] sur le thread
-     * unique de détection (`backfill = true`) ⇒ OCR forcé, fiche `EN_COURS` même si le
-     * classifieur ne reconnaît pas un ticket, date du ticket (repli date photo), renommage
-     * `AAAA-MM-JJ_VILLE` **des seuls noms automatiques** (un nom choisi à la main reste en
-     * proposition dans « Renommage en lot »).
-     *
-     * Idempotent : une capture avec fiche ou refusée n'est jamais reprise (aucune boucle).
-     * Le gate unique `docDetectMode != OFF` reste souverain : OFF = silence total.
+     * Captures d'un groupe NDF à mettre à jour par l'actualisation intelligente : sans fiche et
+     * non refusée, ou avec fiche dont le nom est encore **automatique** et hors format
+     * `AAAA-MM-JJ_VILLE`. Un nom choisi à la main n'est jamais repris. Pure (testable en JVM).
      */
-    fun surGroupeNdf(context: Context, groupId: String) {
+    internal fun aActualiser(
+        pages: Collection<String>,
+        fiches: Map<String, TicketFiche>,
+        refuses: Set<String>,
+    ): List<String> = pages.filter { nom ->
+        !refuses.contains(nom) && when {
+            !fiches.containsKey(nom) -> true
+            NdfName.estNomNdf(nom) -> false
+            else -> AutoRename.estNomAuto(nom)
+        }
+    }.distinct()
+
+    /**
+     * Vérification NDF d'UNE capture (partage HTML + actualisation intelligente) :
+     * - refusée ⇒ rien ;
+     * - sans fiche ⇒ fiche `EN_COURS` (OCR forcé, date du ticket sinon date photo, refAuto) et
+     *   renommage auto si le nom est automatique ;
+     * - avec fiche, nom hors format et automatique ⇒ renommage `AAAA-MM-JJ_VILLE` depuis
+     *   [NdfName.proposer] (OCR relu seulement s'il manque) ;
+     * - nom manuel ⇒ jamais renommé.
+     * Retourne le nom final de la capture. Suspend, sur le thread unique de détection.
+     */
+    suspend fun verifierCaptureNdf(context: Context, captureName: String): String = withContext(ndfDispatcher) {
+        if (Settings.docDetectMode(context) == Settings.DOC_DETECT_OFF) return@withContext captureName
+        ForegroundGate.awaitResume("ndf")
+        if (NdfDetectStore.etat(context, captureName)?.statut == StatutNdf.REFUS) return@withContext captureName
+        val fiche = TicketsStore.get(context, captureName)
+        if (fiche == null) {
+            val f = File(CapturesStore.scansDir(context), captureName)
+            if (!f.isFile) return@withContext captureName
+            return@withContext analyserCapture0(context, f, backfill = true)?.nom ?: captureName
+        }
+        if (NdfName.estNomNdf(captureName)) return@withContext captureName
+        if (!AutoRename.estNomAuto(captureName)) return@withContext captureName
+        val texte = OcrSelectionStore.textOf(context, captureName) ?: run {
+            val f = File(CapturesStore.scansDir(context), captureName)
+            if (!f.isFile) return@withContext captureName
+            ocrCaptureFile(context, f)
+            OcrSelectionStore.textOf(context, captureName)
+        }
+        renommerAuto(context, captureName, texte.orEmpty(), fiche, nomsAutoSeuls = true) ?: captureName
+    }
+
+    /**
+     * **Actualisation intelligente d'un groupe NDF** (sous-arbre : groupe + descendants), même
+     * chemin que le rattrapage sur le thread unique de détection, mais complet :
+     * - capture sans fiche non refusée ⇒ OCR si besoin, fiche `EN_COURS` (forceNdf), date du
+     *   ticket sinon date photo, refAuto, renommage des seuls noms auto ;
+     * - capture avec fiche, nom auto hors format ⇒ renommage `AAAA-MM-JJ_VILLE` (pas de nouvel
+     *   OCR si le texte existe) ;
+     * - nom manuel jamais renommé, capture refusée jamais reprise.
+     * Idempotent. Le gate unique `docDetectMode != OFF` reste souverain : OFF = silence total.
+     * Retourne les renommages effectués (ancien nom → nouveau nom).
+     */
+    suspend fun actualiserGroupe(
+        context: Context,
+        groupId: String,
+        onProgress: ((Int, Int, String) -> Unit)? = null,
+    ): Map<String, String> = withContext(ndfDispatcher) {
+        val appCtx = context.applicationContext
+        if (Settings.docDetectMode(appCtx) == Settings.DOC_DETECT_OFF) return@withContext emptyMap()
+        val groupe = GroupsStore.byId(appCtx, groupId) ?: return@withContext emptyMap()
+        val pages = (groupe.pages + GroupsStore.subtree(appCtx, groupId).flatMap { it.second.pages })
+            .distinct()
+        val dir = CapturesStore.scansDir(appCtx)
+        val presentes = pages.filter { File(dir, it).isFile }
+        val fiches = TicketsStore.load(appCtx)
+        val refuses = NdfDetectStore.load(appCtx)
+            .filterValues { it.statut == StatutNdf.REFUS }
+            .keys
+        val aFaire = aActualiser(presentes, fiches, refuses)
+        android.util.Log.d("ScantoutNdf", "actualisation NDF groupe $groupId: ${aFaire.size} capture(s)")
+        if (aFaire.isEmpty()) return@withContext emptyMap()
+        ForegroundGate.awaitResume("ndf")
+        val t0 = System.currentTimeMillis()
+        BackgroundWork.begin("ndf")
+        val renommes = LinkedHashMap<String, String>()
+        try {
+            for ((i, nom) in aFaire.withIndex()) {
+                onProgress?.invoke(i, aFaire.size, nom)
+                if (!File(dir, nom).isFile) continue
+                try {
+                    val nouveau = verifierCaptureNdf(appCtx, nom)
+                    if (nouveau != nom) renommes[nom] = nouveau
+                } catch (e: Exception) {
+                    android.util.Log.w("ScantoutNdf", "actualisation NDF échouée pour $nom", e)
+                }
+            }
+            onProgress?.invoke(aFaire.size, aFaire.size, "")
+        } finally {
+            BackgroundWork.end("ndf", System.currentTimeMillis() - t0)
+        }
+        renommes
+    }
+
+    /**
+     * Lance l'actualisation intelligente d'un groupe en arrière-plan (thread unique de
+     * détection). Le gate unique `docDetectMode != OFF` reste souverain : OFF = silence total.
+     */
+    fun actualiserGroupeNdf(context: Context, groupId: String) {
         val appCtx = context.applicationContext
         if (Settings.docDetectMode(appCtx) == Settings.DOC_DETECT_OFF) return
         detectionScope.launch {
             try {
-                val groupe = GroupsStore.byId(appCtx, groupId) ?: return@launch
-                val pages = (groupe.pages + GroupsStore.subtree(appCtx, groupId).flatMap { it.second.pages })
-                    .distinct()
-                val dir = CapturesStore.scansDir(appCtx)
-                val presentes = pages.filter { File(dir, it).isFile }
-                val fiches = TicketsStore.load(appCtx)
-                val refuses = NdfDetectStore.load(appCtx)
-                    .filterValues { it.statut == StatutNdf.REFUS }
-                    .keys
-                val aFaire = NdfGroupe.aRattraper(presentes, fiches, refuses)
-                android.util.Log.d("ScantoutNdf", "backfill NDF groupe $groupId: ${aFaire.size} capture(s)")
-                if (aFaire.isEmpty()) return@launch
-                ForegroundGate.awaitResume("ndf")
-                val t0 = System.currentTimeMillis()
-                BackgroundWork.begin("ndf")
-                try {
-                    for (nom in aFaire) {
-                        val f = File(dir, nom)
-                        if (!f.isFile) continue
-                        try {
-                            analyserCapture(appCtx, f, backfill = true)
-                        } catch (e: Exception) {
-                            android.util.Log.w("ScantoutNdf", "backfill NDF échoué pour $nom", e)
-                        }
-                    }
-                } finally {
-                    BackgroundWork.end("ndf", System.currentTimeMillis() - t0)
-                }
+                actualiserGroupe(appCtx, groupId)
             } catch (e: Exception) {
-                android.util.Log.w("ScantoutNdf", "backfill NDF échoué pour le groupe $groupId", e)
+                android.util.Log.w("ScantoutNdf", "actualisation NDF échouée pour le groupe $groupId", e)
             }
         }
+    }
+
+    /**
+     * Ancien nom du rattrapage (ouverture de la fiche NDF du groupe, compatibilité) : délègue à
+     * l'actualisation intelligente, même travail idempotent.
+     */
+    fun surGroupeNdf(context: Context, groupId: String) = actualiserGroupeNdf(context, groupId)
+
+    /** Groupes NDF (déclaré ou hérité) parmi [groupIds]. Lecture pure de `groups.json`. */
+    fun groupesNdf(context: Context, groupIds: Collection<String>): List<String> {
+        val groups = GroupsStore.list(context)
+        return groupIds.filter { GroupsStore.estNdf(groups, it) }.distinct()
+    }
+
+    /**
+     * Captures qui seraient mises à jour par l'actualisation intelligente de la sélection :
+     * [files] = captures sélectionnées (ou vide pour raisonner sur le sous-arbre des groupes
+     * [groupIds]), limitées aux groupes NDF. Lecture disque : hors thread principal.
+     */
+    fun capturesAActualiser(
+        context: Context,
+        files: Collection<String>,
+        groupIds: Collection<String>,
+    ): List<String> {
+        if (Settings.docDetectMode(context) == Settings.DOC_DETECT_OFF) return emptyList()
+        val groups = GroupsStore.list(context)
+        if (groups.isEmpty()) return emptyList()
+        val ndfGroupIds = groups.filter { GroupsStore.estNdf(groups, it.id) }.map { it.id }.toSet()
+        val noms = LinkedHashSet<String>()
+        if (files.isNotEmpty()) {
+            val dansNdf = groups.filter { it.id in ndfGroupIds }.flatMap { it.pages }.toSet()
+            files.filter { it in dansNdf }.forEach { noms.add(it) }
+        } else {
+            val byId = groups.associateBy { it.id }
+            fun addSubtree(id: String, seen: MutableSet<String>) {
+                if (!seen.add(id)) return
+                val g = byId[id] ?: return
+                if (GroupsStore.estNdf(groups, g.id)) noms.addAll(g.pages)
+                groups.filter { it.parentId == id }.forEach { addSubtree(it.id, seen) }
+            }
+            groupIds.filter { it in ndfGroupIds }.forEach { addSubtree(it, HashSet()) }
+        }
+        if (noms.isEmpty()) return emptyList()
+        val dir = CapturesStore.scansDir(context)
+        val presentes = noms.filter { File(dir, it).isFile }
+        if (presentes.isEmpty()) return emptyList()
+        val fiches = TicketsStore.load(context)
+        val refuses = NdfDetectStore.load(context)
+            .filterValues { it.statut == StatutNdf.REFUS }
+            .keys
+        return aActualiser(presentes, fiches, refuses)
     }
 
     /**
@@ -321,7 +440,7 @@ object NdfAuto {
         texte: String,
         forceNdf: Boolean = false,
         backfill: Boolean = false,
-    ): TicketFiche? {
+    ): ResultatNdf? {
         // Fiche déjà créée (ou refusée) : on ne réécrit jamais par-dessus le travail de l'utilisateur.
         if (TicketsStore.has(context, captureName)) return null
         if (NdfDetectStore.etat(context, captureName)?.statut == StatutNdf.REFUS) return null
@@ -340,12 +459,14 @@ object NdfAuto {
             date = date,
         )
         ecrireFiche(context, captureName, fiche)
+        var nom = captureName
         if (forceNdf) {
             renommerAuto(context, captureName, texte, fiche, nomsAutoSeuls = backfill)?.let { nouveau ->
                 android.util.Log.d("ScantoutNdf", "renommage auto NDF $captureName -> $nouveau")
+                nom = nouveau
             }
         }
-        return fiche
+        return ResultatNdf(fiche, nom)
     }
 
     /**

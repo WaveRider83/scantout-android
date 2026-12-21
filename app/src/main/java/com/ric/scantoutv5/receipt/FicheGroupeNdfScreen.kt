@@ -83,11 +83,11 @@ import java.util.Locale
  * Le crayon de l'en-tête ouvre l'éditeur des fiches du groupe ([TicketFicheScreen] en mode
  * `groupId`) : c'est là que s'éditent/changent de statut **toutes** les fiches d'un coup.
  *
- * **Rattrapage** : quand le groupe est NDF, l'écran déclenche [NdfAuto.surGroupeNdf] à
- * l'ouverture — les captures déjà présentes (dont celles d'un groupe déclaré NDF avant le
- * rattrapage) reçoivent leur fiche NDF et leur nom, sans double traitement (une capture avec
- * fiche ou refusée n'est jamais reprise). Cet écran lui-même lit et ne propose que le
- * renommage en lot, sur validation.
+ * **Actualisation intelligente** : quand le groupe est NDF, l'écran déclenche
+ * [NdfAuto.actualiserGroupeNdf] à l'ouverture — les captures sans fiche reçoivent leur fiche
+ * NDF et leur nom auto, et les noms auto hors format sont renommés, sans double traitement
+ * (une capture avec fiche au format, refusée ou au nom manuel n'est jamais reprise). Cet écran
+ * lui-même lit et ne propose que le renommage en lot, sur validation.
  */
 @Composable
 fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
@@ -108,7 +108,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
     LaunchedEffect(groupId, revisionNdf) {
         val appCtx = context.applicationContext
         val ndf = withContext(Dispatchers.IO) { GroupsStore.estNdf(appCtx, groupId) }
-        if (ndf) NdfAuto.surGroupeNdf(appCtx, groupId)
+        if (ndf) NdfAuto.actualiserGroupeNdf(appCtx, groupId)
     }
 
     LaunchedEffect(groupId, reload, revisionNdf) {

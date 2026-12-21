@@ -748,7 +748,7 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         if (!PublishToCloud.send(context, plan.items)) AppToast.post("Aucune application pour cet envoi")
         return
     }
-    val plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files, sections) }
+    var plainText = withContext(Dispatchers.IO) { if (files.isEmpty()) groupsShareText(context, sections) else sharePlainText(context, files, sections) }
     val safe = sanitizeFileName(baseName)
     if (format == ShareFormat.PDF) {
         ShareProgress.start("Génération du PDF…", 0)
@@ -771,7 +771,45 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         }
     }
     if (format == ShareFormat.HTML) {
-        val htmlFile = withContext(Dispatchers.IO) { buildShareHtml(context, files, baseName, sections, qualityMaxDim, images) }
+        // Vérification NDF au partage HTML (décision Ric 21/12/2026, groupes NDF seulement) :
+        // si jamais fait (pas de fiche, ou nom auto hors format), OCR date+lieu, fiche NDF et
+        // renommage AAAA-MM-JJ_VILLE AVANT de construire le HTML — puis les nouveaux noms
+        // remplacent les anciens dans files/sections. Gate OFF = silence total.
+        var fichiersHtml = files
+        var sectionsHtml = sections
+        var renommesHtml = false
+        if (Settings.docDetectMode(context) != Settings.DOC_DETECT_OFF) {
+            val noms = (files.map { it.name } + sections.orEmpty().flatMap { sec -> sec.files.map { it.name } })
+                .distinct()
+                .filter { GroupsStore.captureEstNdf(context, it) }
+            if (noms.isNotEmpty()) {
+                ShareProgress.start("Vérification des captures NDF…", noms.size)
+                val renommes = HashMap<String, String>()
+                try {
+                    noms.forEachIndexed { i, nom ->
+                        ShareProgress.update(i, "Vérification ${nom}", noms.size)
+                        val nouveau = runCatching { NdfAuto.verifierCaptureNdf(context, nom) }.getOrDefault(nom)
+                        if (nouveau != nom) renommes[nom] = nouveau
+                    }
+                } finally {
+                    ShareProgress.stop()
+                }
+                if (renommes.isNotEmpty()) {
+                    val dir = CapturesStore.scansDir(context)
+                    fichiersHtml = fichiersHtml.map { f -> renommes[f.name]?.let { File(dir, it) } ?: f }
+                    sectionsHtml = sectionsHtml?.map { sec ->
+                        sec.copy(files = sec.files.map { f -> renommes[f.name]?.let { File(dir, it) } ?: f })
+                    }
+                    plainText = withContext(Dispatchers.IO) {
+                        if (fichiersHtml.isEmpty()) groupsShareText(context, sectionsHtml)
+                        else sharePlainText(context, fichiersHtml, sectionsHtml)
+                    }
+                    renommesHtml = true
+                }
+            }
+        }
+        if (renommesHtml) AppToast.post("NDF : noms vérifiés (${fichiersHtml.size} capture(s))")
+        val htmlFile = withContext(Dispatchers.IO) { buildShareHtml(context, fichiersHtml, baseName, sectionsHtml, qualityMaxDim, images) }
         if (htmlFile != null) {
             val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", htmlFile)
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -985,17 +1023,21 @@ private fun RenameSelectionDialog(
 @Composable
 internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = emptyList(), sectionsOverride: List<ShareSection>? = null, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val sections = remember(files, groupIds, sectionsOverride) {
-        if (sectionsOverride != null) sectionsOverride
+    // Après une actualisation intelligente, les fichiers renommés remplacent les anciens ici :
+    // le partage lancé ensuite porte le nom final et les images existent encore.
+    var fichiersCourants by remember(files) { mutableStateOf(files) }
+    var sectionsCourantes by remember(sectionsOverride) { mutableStateOf(sectionsOverride) }
+    val sections = remember(fichiersCourants, groupIds, sectionsCourantes) {
+        if (sectionsCourantes != null) sectionsCourantes
         else {
-            val secs = buildShareSections(context, files, groupIds)
+            val secs = buildShareSections(context, fichiersCourants, groupIds)
             if (groupIds.isNotEmpty() || secs.size > 1) secs else null
         }
     }
-    val groupNameSugs = remember(files, groupIds) { groupNameSuggestions(context, files, groupIds) }
-    val allSuggestions = remember(files, groupIds) {
+    val groupNameSugs = remember(fichiersCourants, groupIds) { groupNameSuggestions(context, fichiersCourants, groupIds) }
+    val allSuggestions = remember(fichiersCourants, groupIds) {
         (groupNameSugs.map { Suggestion(it, SuggestionSource.GROUP) }
-            + Suggestions.default(context, files = files, groupIds = groupIds))
+            + Suggestions.default(context, files = fichiersCourants, groupIds = groupIds))
             .distinctBy { it.text.uppercase() }
     }
     // Format du partage (NDF 11) : menu déroulant, dernier choix mémorisé et pré-sélectionné.
@@ -1015,43 +1057,63 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     // Jeu d'images de l'envoi : vaut pour TOUS les formats (compressées par défaut, mémorisé).
     var images by remember { mutableStateOf(Settings.shareImageSet(context)) }
     // Le style « Note de frais » n'est proposé que si la sélection contient au moins un fichier avec fiche NDF.
-    val ndfDispo = remember(files) {
-        runCatching { TicketsStore.load(context).keys.any { nom -> files.any { it.name == nom } } }.getOrDefault(false)
+    val ndfDispo = remember(fichiersCourants) {
+        runCatching { TicketsStore.load(context).keys.any { nom -> fichiersCourants.any { it.name == nom } } }.getOrDefault(false)
     }
     var htmlStyle by remember { mutableStateOf(resolveShareHtmlStyle(Settings.shareHtmlStyle(context), ndfDispo)) }
     var htmlStyleOpen by remember { mutableStateOf(false) }
     var name by remember(files) { mutableStateOf(groupNameSugs.firstOrNull() ?: allSuggestions.firstOrNull()?.text ?: "captures_ocr") }
-    val missingOcr = remember(files) { files.count { ocrTextOf(context, it).isNullOrBlank() } }
+    val missingOcr = remember(fichiersCourants) { fichiersCourants.count { ocrTextOf(context, it).isNullOrBlank() } }
     var analyzeMissing by remember { mutableStateOf(true) }
     var analyzing by remember { mutableStateOf(false) }
     var analyzeProgress by remember { mutableStateOf(0 to 0) }
     // Groupes visés par le partage. Une sélection de captures ne désigne aucun groupe directement :
     // on remonte aux groupes de ces captures (plusieurs si la sélection en mélange), et chaque
     // groupe emmène ses sous-groupes. Sans ça, « Partager en ZIP » ne savait pas quoi archiver.
-    val cibles = remember(files, groupIds, branchGroupId) {
+    val cibles = remember(fichiersCourants, groupIds, branchGroupId) {
         val direct = groupIds.ifEmpty { listOfNotNull(branchGroupId) }
         if (direct.isNotEmpty()) direct
         else runCatching {
-            files.flatMap { GroupsStore.groupsOf(context, it.name) }.map { it.id }.distinct()
+            fichiersCourants.flatMap { GroupsStore.groupsOf(context, it.name) }.map { it.id }.distinct()
         }.getOrDefault(emptyList())
+    }
+    // Actualisation intelligente proposée ici aussi (décision Ric 21/12/2026) : format HTML sur
+    // un/des groupe(s) NDF dont des captures n'ont pas encore de fiche ou portent un nom auto
+    // hors format AAAA-MM-JJ_VILLE.
+    var aActualiser by remember { mutableStateOf<List<String>>(emptyList()) }
+    var groupesNdfCibles by remember { mutableStateOf<List<String>>(emptyList()) }
+    var actualisationEnCours by remember { mutableStateOf(false) }
+    var actualisationRev by remember { mutableIntStateOf(0) }
+    LaunchedEffect(format, fichiersCourants, cibles, actualisationRev) {
+        if (format == ShareFormat.HTML) {
+            val res = withContext(Dispatchers.IO) {
+                val gids = NdfAuto.groupesNdf(context, cibles)
+                gids to NdfAuto.capturesAActualiser(context, fichiersCourants.map { it.name }, gids)
+            }
+            groupesNdfCibles = res.first
+            aActualiser = res.second
+        } else {
+            groupesNdfCibles = emptyList()
+            aActualiser = emptyList()
+        }
     }
     // Poids prévu du partage : mesuré sur les pièces qui partent telles quelles (images selon le
     // jeu choisi, textes OCR), recalculé à chaque changement de format ou de jeu d'images.
     var poids by remember { mutableStateOf<ExportOneDrive.LotSize?>(null) }
-    LaunchedEffect(format, images, files, cibles) {
+    LaunchedEffect(format, images, fichiersCourants, cibles) {
         poids = null
         poids = withContext(Dispatchers.IO) {
             if (cibles.isNotEmpty() && (format == ShareFormat.ZIP || format == ShareFormat.FICHIERS)) {
                 ExportOneDrive.lotSize(context, cibles, images)
             } else {
-                ExportOneDrive.selectionSize(context, files, images)
+                ExportOneDrive.selectionSize(context, fichiersCourants, images)
             }
         }
     }
     val suggestions = allSuggestions
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (files.isEmpty()) "Partager ${groupIds.size} groupe(s)" else "Partager ${files.size} capture(s)") },
+        title = { Text(if (fichiersCourants.isEmpty()) "Partager ${groupIds.size} groupe(s)" else "Partager ${fichiersCourants.size} capture(s)") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 // Menu déroulant : le format mémorisé est déjà sélectionné (Settings.shareFormat).
@@ -1067,7 +1129,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                     )
                     ExposedDropdownMenu(expanded = formatOpen, onDismissRequest = { formatOpen = false }) {
                         ShareFormat.entries.forEach { f ->
-                            val indisponible = (f.requiresFiles && files.isEmpty()) ||
+                            val indisponible = (f.requiresFiles && fichiersCourants.isEmpty()) ||
                                 (f.requiresGroupBranch && if (f == ShareFormat.ZIP) cibles.isEmpty() else (groupIds.isEmpty() && branchGroupId == null))
                             DropdownMenuItem(
                                 text = {
@@ -1155,6 +1217,63 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                         }
                     }
                 }
+                if (format == ShareFormat.HTML && aActualiser.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !actualisationEnCours) {
+                                if (actualisationEnCours) return@clickable
+                                actualisationEnCours = true
+                                val appCtx = context.applicationContext
+                                val gids = groupesNdfCibles
+                                val n = aActualiser.size
+                                AppToast.post("Actualisation intelligente : $n capture(s)…")
+                                ShareProgress.start("Actualisation NDF…", 0)
+                                appShareScope.launch {
+                                    try {
+                                        val renommes = LinkedHashMap<String, String>()
+                                        for (gid in gids) {
+                                            renommes.putAll(
+                                                NdfAuto.actualiserGroupe(appCtx, gid) { d, total, _ ->
+                                                    ShareProgress.update(d, "Actualisation NDF", total)
+                                                }
+                                            )
+                                        }
+                                        if (renommes.isNotEmpty()) {
+                                            val dir = CapturesStore.scansDir(appCtx)
+                                            fichiersCourants = fichiersCourants.map { f ->
+                                                renommes[f.name]?.let { File(dir, it) } ?: f
+                                            }
+                                            sectionsCourantes = sectionsCourantes?.map { sec ->
+                                                sec.copy(files = sec.files.map { f ->
+                                                    renommes[f.name]?.let { File(dir, it) } ?: f
+                                                })
+                                            }
+                                        }
+                                        AppToast.post("Actualisation intelligente : $n capture(s) traitée(s)")
+                                    } catch (t: Throwable) {
+                                        AppToast.post("Actualisation impossible : ${t.message ?: t::class.java.simpleName}")
+                                    } finally {
+                                        ShareProgress.stop()
+                                        actualisationEnCours = false
+                                        actualisationRev++
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            if (actualisationEnCours) "⟳ Actualisation intelligente en cours…"
+                            else "⟳ Actualisation intelligente : ${aActualiser.size} capture(s)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
                 if (format == ShareFormat.PDF || format == ShareFormat.HTML || format == ShareFormat.FICHIERS) {
                     Spacer(Modifier.height(4.dp))
                     Text("Qualité", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1202,7 +1321,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    poidsLibelle(format, poids, files.size, groupIds.size),
+                    poidsLibelle(format, poids, fichiersCourants.size, groupIds.size),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1221,10 +1340,10 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                 appShareScope.launch {
                     try {
                         if (needOcr) {
-                            analyzeMissingOcr(context, files) { done, total -> analyzeProgress = done to total }
+                            analyzeMissingOcr(context, fichiersCourants) { done, total -> analyzeProgress = done to total }
                         }
                         onDismiss()
-                        shareCaptures(context, files, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality, gid, images, cibles)
+                        shareCaptures(context, fichiersCourants, fmt, name, sections, PdfLayout.fromKey(pdfLayoutKey), pdfQuality, gid, images, cibles)
                     } catch (t: Throwable) {
                         // Un partage qui échoue doit le dire : sans ce filet, l'exception mourait dans
                         // la portée et l'écran redevenait muet, sans fichier et sans message.

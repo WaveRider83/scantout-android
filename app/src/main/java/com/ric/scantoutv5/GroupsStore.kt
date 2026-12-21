@@ -207,15 +207,15 @@ object GroupsStore {
         updated.firstOrNull { it.id == id }?.let { SuggestIndex.setGroup(context, it) }
     }
 
-    /** Déclare (ou retire) le groupe comme « groupe de notes de frais ». */
+    /**
+     * Déclare (ou retire) le groupe comme « groupe de notes de frais ». N'écrit que la coche :
+     * plus de rattrapage silencieux ici — l'actualisation intelligente est **proposée** par le
+     * dialogue de l'écran du groupe (décision Ric 21/12/2026).
+     */
     @Synchronized
     fun setNdf(context: Context, id: String, ndf: Boolean) {
-        val (groups, active) = loadRaw(context)
+        val (groups, _) = loadRaw(context)
         persist(context, groups.map { if (it.id == id) it.copy(ndf = ndf) else it })
-        // Groupe déclaré NDF ⇒ rattrapage des captures déjà présentes (sous-arbre compris) :
-        // fiche NDF + nom AAAA-MM-JJ_VILLE d'office. Best-effort : ne bloque ni l'UI ni l'écriture.
-        if (ndf) runCatching { NdfAuto.surGroupeNdf(context, id) }
-            .onFailure { android.util.Log.w("ScantoutNdf", "backfill NDF non lancé pour $id", it) }
     }
 
     /**

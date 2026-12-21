@@ -75,7 +75,10 @@ fun GroupEditScreen(
     // Fiche NDF du groupe : visible si au moins une capture est reconnue NDF (fiche existante ou
     // OCR classé en ticket). Aucune analyse n'est relancée ici.
     var showFiche by remember { mutableStateOf(false) }
-    val group = remember(reload) { GroupsStore.byId(context, groupId) }
+    // [NdfAuto.revision] change dès qu'une fiche ou un renommage auto arrive (actualisation en
+    // fond) : le groupe est relu pour que la liste des captures suive les nouveaux noms.
+    val revisionNdf = NdfAuto.revision
+    val group = remember(reload, revisionNdf) { GroupsStore.byId(context, groupId) }
     // Captures du groupe, dans l'ordre choisi : sans elles, la fiche capture ouverte depuis ici
     // n'aurait aucune voisine et le balayage d'une page à l'autre n'aurait rien à parcourir.
     val pages = remember(group?.id, group?.pages, reload) {
@@ -169,6 +172,9 @@ fun GroupEditScreen(
         val batchScope = androidx.compose.runtime.rememberCoroutineScope()
         var coverSel by remember { mutableStateOf(group.cover) }
         var showShare by remember { mutableStateOf(false) }
+        // Proposition d'actualisation intelligente à la coche NDF (nombre de captures du sous-arbre).
+        var propActualisation by remember { mutableStateOf<Int?>(null) }
+        val actualisationScope = rememberCoroutineScope()
         var showModel by remember { mutableStateOf(false) }
         var snRev by remember { mutableIntStateOf(0) }
         var textSel by remember { mutableStateOf(group.textPage) }
@@ -636,6 +642,22 @@ fun GroupEditScreen(
                             ndfGroupe = checked
                             GroupsStore.setNdf(context, group.id, checked)
                             reload++
+                            // La coche n'écrit que le drapeau : l'actualisation des captures déjà
+                            // présentes est PROPOSÉE (jamais lancée en douce), seulement sur un
+                            // groupe qui contient au moins une capture (sous-arbre compris).
+                            if (checked && !ndfHerite) {
+                                val appCtx = context.applicationContext
+                                val gid = group.id
+                                actualisationScope.launch {
+                                    val n = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        val g = GroupsStore.byId(appCtx, gid) ?: return@withContext 0
+                                        val dir = CapturesStore.scansDir(appCtx)
+                                        val pages = (g.pages + GroupsStore.subtree(appCtx, gid).flatMap { it.second.pages }).distinct()
+                                        pages.count { File(dir, it).isFile }
+                                    }
+                                    if (n > 0) propActualisation = n
+                                }
+                            }
                         },
                         modifier = Modifier.semantics { contentDescription = "Groupe de notes de frais" },
                     )
@@ -937,6 +959,25 @@ fun GroupEditScreen(
                     }
                 }
             }
+        }
+        propActualisation?.let { n ->
+            AlertDialog(
+                onDismissRequest = { propActualisation = null },
+                title = { Text("Actualisation intelligente") },
+                text = {
+                    Text("Actualisation intelligente — $n capture(s) : OCR date + lieu, fiche NDF, renommage des noms auto.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        propActualisation = null
+                        NdfAuto.actualiserGroupeNdf(context.applicationContext, group.id)
+                        AppToast.post("Actualisation intelligente : $n capture(s)…")
+                    }) { Text("Actualiser") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { propActualisation = null }) { Text("Non merci") }
+                },
+            )
         }
         if (showShare) {
             val sub = GroupsStore.subtree(context, group.id).map { it.second }

@@ -162,7 +162,52 @@ class RecapHtmlTest {
             genereLe = "g",
         )
         assertTrue(html.contains("sTout(this)"))
-        assertTrue(html.contains("Télécharger les 2 image(s) du groupe"))
+        assertTrue(html.contains("Télécharger les 2 image(s) (ZIP)"))
+        assertTrue(html.contains("data-zip=\"x\""))
+    }
+
+    @Test
+    fun leScriptConstruitUnSeulZipSansBoucleDeTelechargement() {
+        val html = RecapHtml.render(
+            titre = "Décembre 2026",
+            sections = listOf(HtmlSection(null, null, listOf(
+                HtmlCapture("2026-12-18_CHU.jpg", imageDataUri = "data:image/jpeg;base64,AA"),
+                HtmlCapture("2026-12-19_ESSO.jpg", imageDataUri = "data:image/jpeg;base64,BB"),
+            ))),
+            genereLe = "g",
+        )
+        // Plus de téléchargement image par image (boucle setTimeout de 600 ms).
+        assertFalse(html.contains("setTimeout(suivant, 600)"))
+        assertFalse(html.contains("en téléchargement…"))
+        // Builder ZIP en JS pur : store, CRC32, UTF-8 bit 11, en-tête local, entrée centrale, EOCD.
+        assertTrue(html.contains("function zipStore"))
+        assertTrue(html.contains("function crc32"))
+        assertTrue(html.contains("0x04034b50"))
+        assertTrue(html.contains("0x02014b50"))
+        assertTrue(html.contains("0x06054b50"))
+        assertTrue(html.contains("0x0800"))
+        assertTrue(html.contains("data-zip=\"D_cembre_2026\""))
+    }
+
+    @Test
+    fun renderCapture_proposeAussiLeZip() {
+        val html = RecapHtml.renderCapture(
+            titre = "t",
+            sections = listOf(HtmlSection(null, null, listOf(
+                HtmlCapture("a.jpg", imageDataUri = "data:image/jpeg;base64,AA"),
+            ))),
+            genereLe = "g",
+        )
+        assertTrue(html.contains("Télécharger les 1 image(s) (ZIP)"))
+        assertTrue(html.contains("function zipStore"))
+    }
+
+    @Test
+    fun nomArchive_nettoieLeTitreEtGardeLeRepli() {
+        assertEquals("ndf_decembre", RecapHtml.nomArchive("ndf decembre"))
+        assertEquals("D_cembre_2026", RecapHtml.nomArchive("Décembre 2026"))
+        assertEquals("captures", RecapHtml.nomArchive("   "))
+        assertEquals("a.b-c_1", RecapHtml.nomArchive("a.b-c_1"))
     }
 
     @Test
