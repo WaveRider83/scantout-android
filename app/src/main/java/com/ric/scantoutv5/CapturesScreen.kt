@@ -4609,9 +4609,34 @@ internal fun CaptureDetail(
         // Fiche de la capture : champs du modèle « Fiche capture », remplis depuis la base avec le
         // SN du groupe parent. Réglage et export au même endroit que pour la fiche de groupe.
         FicheCaptureSection(file = file, sn = captureSn)
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← Retour") }
-            Spacer(Modifier.width(4.dp))
+        // Barre d'outils sur deux lignes : une seule ligne débordait dès que l'icône badge NDF
+        // s'ajoutait, poussant « Supprimer la capture » hors écran. Ligne 1 : retour + nom +
+        // badge NDF. Ligne 2 : navigation et actions, toutes visibles quel que soit le nombre.
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(modifier = Modifier.size(40.dp), onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "Retour")
+            }
+            Text(
+                file.name,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (estNdf) {
+                IconButton(modifier = Modifier.size(44.dp), onClick = {
+                    if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
+                    showFiche = true
+                }) {
+                    NdfBadge(badgeNdf, Modifier, 24)
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
             // Défilement : page précédente / suivante sans repasser par la grille.
             IconButton(
                 modifier = Modifier.size(40.dp),
@@ -4623,7 +4648,6 @@ internal fun CaptureDetail(
                 enabled = idx >= 0 && idx < siblings.size - 1,
                 onClick = { if (idx >= 0 && idx < siblings.size - 1) onSelect(siblings[idx + 1]) },
             ) { Icon(Icons.Default.ChevronRight, contentDescription = "Image suivante") }
-            Text(file.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, modifier = Modifier.weight(1f))
             if (hasOpt) {
                 IconButton(modifier = Modifier.size(48.dp), onClick = { showOriginal = !showOriginal }) {
                     Icon(
@@ -4643,14 +4667,6 @@ internal fun CaptureDetail(
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = { renameDialog = true }) {
                 Icon(Icons.Default.Edit, contentDescription = "Renommer")
-            }
-            if (estNdf) {
-                IconButton(modifier = Modifier.size(48.dp), onClick = {
-                    if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
-                    showFiche = true
-                }) {
-                    NdfBadge(badgeNdf, Modifier, 24)
-                }
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = { deleteConfirm = true }) {
                 Icon(Icons.Default.Delete, contentDescription = "Supprimer la capture", tint = MaterialTheme.colorScheme.error)
