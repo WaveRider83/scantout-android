@@ -1833,20 +1833,21 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
             onTap = { if (selectionMode) onToggle() else onActivate() },
             onLongPress = onLongPress,
             onDoubleTap = { if (!selectionMode) onEdit() }, clickLabel = "Ouvrir le groupe")
-            .padding(vertical = 3.dp, horizontal = 6.dp),
+            .padding(vertical = 2.dp, horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selectionMode) {
-            Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
+            Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.size(36.dp).semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
         }
-        GroupThumb(group, Modifier.size(48.dp), showBadge = !selectionMode, subCount = subCount, crops = crops)
-        Spacer(Modifier.width(10.dp))
+        GroupThumb(group, Modifier.size(44.dp), showBadge = !selectionMode, subCount = subCount, crops = crops)
+        Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+            Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
             Text("${groupCountText(group, subCount, totalPages.takeIf { it >= 0 } ?: group.pages.size)} · ${fmtDateMs(CapturesStore.newestPageTime(LocalContext.current, group.pages, group.createdAt))}",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         if (selectionMode) DragHandleIcon(onDragStart)
         if (!selectionMode) IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
@@ -1883,7 +1884,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
     ) {
         Column {
             Box {
-                GroupThumb(group, Modifier.fillMaxWidth().height(96.dp), showBadge = !selectionMode, subCount = subCount, crops = crops)
+                GroupThumb(group, Modifier.fillMaxWidth().height(80.dp), showBadge = !selectionMode, subCount = subCount, crops = crops)
                 if (selectionMode) {
                     Checkbox(checked = isChecked, onCheckedChange = { onToggle() },
                         modifier = Modifier.align(Alignment.TopStart).padding(4.dp).semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
@@ -1896,7 +1897,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                 Box(Modifier.align(Alignment.BottomStart).padding(8.dp)) { ExpandChevron(expanded, onOpen) }
                 if (selectionMode) DragHandleIcon(onDragStart, Modifier.align(Alignment.BottomEnd).padding(6.dp))
             }
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -2195,6 +2196,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var dragArmed by remember { mutableStateOf(false) }
     var edgeScroll by remember { mutableStateOf(0) }
     var listBounds by remember { mutableStateOf<Rect?>(null) }
+    var rootCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+    val edgeZonePx = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
 
     fun dragStarted(f: File, handle: Rect? = null) {
         dragFile = f.name
@@ -2256,33 +2259,51 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         }
     }
 
-    fun dragMoved(absPos: Offset) {
-        dragPoint.value = absPos
-        val p = dragPoint.value
-        dragOverExit = ((dragFile != null && dragSourceGroup != null) || dragGroupId != null) &&
+    fun exitHit(p: Offset): Boolean =
+        ((dragFile != null && dragSourceGroup != null) || dragGroupId != null) &&
             exitBounds?.let { androidx.compose.ui.geometry.Rect(it.left - 40f, it.top - 300f, it.right + 40f, it.bottom + 40f).contains(p) } == true
-        dragOverGroupId = groupBounds.entries
-            .filter { it.value.contains(p) && it.key != dragSourceGroup && it.key != dragGroupId && it.key !in dragGroupDesc }
-            .minByOrNull { it.value.width * it.value.height }?.key
+
+    /** Cible sous un point, résolue sur les rects COURANTS des entrées affichées. */
+    fun resolveDropAt(p: Offset): DragDrop.DropTarget {
+        val liveGroups = groupsLive.value.map { it.id }.toSet()
+        val livePages = captures.map { it.name }.toSet() + groupsLive.value.flatMap { it.pages }
         val draggedPages: Set<String> = dragGroupId?.let { gid ->
             groupsLive.value.filter { it.id == gid || it.id in dragGroupDesc }.flatMap { it.pages }.toSet()
         } ?: emptySet()
-        dragOverPage = itemBounds.entries
-            .filter { it.key != dragFile && it.key !in draggedPages && it.value.contains(p) }
-            .minByOrNull { it.value.width * it.value.height }?.key
-        val lb = listBounds
-        edgeScroll = if (lb == null) 0 else {
-            val zone = 160f
-            when {
-                p.y < lb.top + zone -> -1
-                p.y > lb.bottom - zone -> 1
-                else -> 0
-            }
-        }
+        return DragDrop.resolve(
+            x = p.x, y = p.y,
+            groups = groupBounds.filterKeys { it in liveGroups }
+                .mapValues { (_, r) -> DragDrop.DragRect(r.left, r.top, r.right, r.bottom) },
+            pages = itemBounds.filterKeys { it in livePages }
+                .mapValues { (_, r) -> DragDrop.DragRect(r.left, r.top, r.right, r.bottom) },
+            excludedGroups = dragGroupDesc,
+            excludedPages = draggedPages + listOfNotNull(dragFile),
+            dragSourceGroup = dragSourceGroup,
+            dragGroupId = dragGroupId,
+        )
     }
 
-    fun dragEnded() {
+    fun dragMoved(absPos: Offset) {
+        dragPoint.value = absPos
+        val p = absPos
+        dragOverExit = exitHit(p)
+        val t = resolveDropAt(p)
+        dragOverGroupId = t.groupId
+        dragOverPage = t.pageName
+        val lb = listBounds
+        edgeScroll = if (lb == null) 0 else DragDrop.zoneEdge(p.y, lb.top, lb.bottom, edgeZonePx)
+    }
+
+    fun dragEnded(dropPos: Offset) {
         dragArmed = false
+        dragPoint.value = dropPos
+        // Cible résolue AU MOMENT DU DROP : pendant un auto-scroll le doigt est immobile, aucun
+        // `dragMoved` n'a eu lieu depuis que la liste a défilé — les cibles mémorisées étaient
+        // périmées (dépôt dans le groupe voisin).
+        val dropTarget = resolveDropAt(dropPos)
+        val overGroupNow = dropTarget.groupId
+        val hitNow = dropTarget.pageName
+        dragOverExit = exitHit(dropPos)
         val gd = dragGroupId
         if (gd != null) {
             val gdName = groupsLive.value.firstOrNull { it.id == gd }?.name ?: "ce groupe"
@@ -2293,8 +2314,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     refreshGroups()
                     toast(context, "« $gdName » sorti à la racine")
                 }
-            } else if (dragOverGroupId != null) {
-                val target = groupsLive.value.firstOrNull { it.id == dragOverGroupId }
+            } else if (overGroupNow != null) {
+                val target = groupsLive.value.firstOrNull { it.id == overGroupNow }
                 if (target != null) {
                     // drop sur un groupe = toujours imbriquer dedans (option choisie)
                     pendingMove = "Imbriquer « $gdName » dans « ${target.name} » ?" to {
@@ -2309,9 +2330,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 } else {
                     toast(context, "Cible introuvable — déplacement annulé")
                 }
-            } else if (dragOverPage != null) {
+            } else if (hitNow != null) {
                 // déposer un groupe sur une page -> même niveau que le groupe qui la contient (confirmation)
-                val holder = groupsLive.value.firstOrNull { it.pages.contains(dragOverPage) }
+                val holder = groupsLive.value.firstOrNull { it.pages.contains(hitNow) }
                 val rootDrop = holder == null
                 val gdName = groupsLive.value.firstOrNull { it.id == gd }?.name ?: "ce groupe"
                 val destParent = holder?.parentId
@@ -2335,8 +2356,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             val f = dragFile
             if (f != null) {
                 val src = dragSourceGroup
-                val overGroup = dragOverGroupId
-                val hit = dragOverPage
+                val overGroup = overGroupNow
+                val hit = hitNow
                 val targetGroupOfHit = hit?.let { hf -> groupsLive.value.firstOrNull { it.pages.contains(hf) }?.id }
                 when {
                     dragOverExit && src != null -> {
@@ -2351,8 +2372,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         pendingMove = "Déplacer cette capture vers « $gName » ?" to {
                             if (src != null) GroupsStore.removePage(context, src, f)
                             GroupsStore.addPage(context, overGroup, f)
+                            val ok = GroupsStore.list(context).firstOrNull { it.id == overGroup }?.pages?.contains(f) == true
                             refreshGroups()
-                            toast(context, "Capture déplacée vers « $gName »")
+                            toast(context, if (ok) "Capture déplacée vers « $gName »" else "Déplacement annulé")
                         }
                     }
                     hit != null && targetGroupOfHit != null -> {
@@ -2367,11 +2389,12 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             pendingMove = "Déplacer cette capture vers « $gName » ?" to {
                                 if (src != null) GroupsStore.removePage(context, src, f)
                                 GroupsStore.addPage(context, targetGroupOfHit, f)
-                                val g2 = GroupsStore.list(context).first { it.id == targetGroupOfHit }
-                                val idx = g2.pages.indexOf(hit)
+                                val g2 = GroupsStore.list(context).firstOrNull { it.id == targetGroupOfHit }
+                                val idx = g2?.pages?.indexOf(hit) ?: -1
                                 if (idx >= 0) GroupsStore.movePageTo(context, targetGroupOfHit, f, idx)
+                                val ok = GroupsStore.list(context).firstOrNull { it.id == targetGroupOfHit }?.pages?.contains(f) == true
                                 refreshGroups()
-                                toast(context, "Capture déplacée vers « $gName »")
+                                toast(context, if (ok) "Capture déplacée vers « $gName »" else "Déplacement annulé")
                             }
                         }
                     }
@@ -2515,6 +2538,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         Settings.setViewMode(context, viewMode.name)
         if (viewMode != prevViewMode) {
             prevViewMode = viewMode
+            listBounds = null
             when (viewMode) {
                 ViewMode.GRID -> gridState.scrollToItem(0, 0)
                 ViewMode.DETAIL -> detailState.scrollToItem(0, 0)
@@ -2529,6 +2553,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             if (viewMode == ViewMode.GRID) gridState.scroll(androidx.compose.foundation.MutatePriority.Default) { scrollBy(step) }
             else if (viewMode == ViewMode.DETAIL) detailState.scroll(androidx.compose.foundation.MutatePriority.Default) { scrollBy(step) }
             else listState.scroll(androidx.compose.foundation.MutatePriority.Default) { scrollBy(step) }
+            // Le doigt immobile ne produit plus de movement : la cible sous le doigt change avec le
+            // défilement, on la recalcule pour que le surlignage suive la liste.
+            if (dragArmed) {
+                val t = resolveDropAt(dragPoint.value)
+                dragOverGroupId = t.groupId
+                dragOverPage = t.pageName
+            }
             delay(16)
         }
     }
@@ -2893,7 +2924,21 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         toast(context, if (skipped > 0) "Parent « $name » créé ($skipped refusé(s))" else "Groupe parent « $name » créé")
     }
 
-    Column(Modifier.fillMaxSize().onGloballyPositioned { listBounds = it.boundsInRoot() }.dragTrackerGesture(armed = { dragArmed }, onMove = { dragMoved(it) }, onDrop = { pos -> dragPoint.value = pos; dragArmed = false; dragEnded() })) {
+    Column(Modifier.fillMaxSize()
+        .onGloballyPositioned { rootCoords = it }
+        .dragTrackerGesture(
+            armed = { dragArmed },
+            // Les bounds des cibles sont en coordonnées RACINE ; la position du pointeur est
+            // locale à ce Column (décalé par safeDrawingPadding) → conversion obligatoire.
+            onMove = { pos -> dragMoved(rootCoords?.localToRoot(pos) ?: pos) },
+            onDrop = { pos ->
+                val p = rootCoords?.localToRoot(pos) ?: pos
+                dragPoint.value = p
+                dragArmed = false
+                dragEnded(p)
+            }
+        )
+    ) {
     Box(Modifier.weight(1f).fillMaxWidth()) {
     Column(Modifier.fillMaxSize()) {
         // En-tête fixe (jamais de scroll horizontal) : retour, titre + N captures, filtre,
@@ -3350,7 +3395,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = if (selectionMode) 96.dp else 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).onGloballyPositioned { listBounds = it.boundsInRoot() }
                 ) {
                     items(entries, key = { it.key }) { entry ->
                         DisposableEffect(entry.key) {
@@ -3439,7 +3484,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 ViewMode.LIST -> LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = if (selectionMode) 96.dp else 12.dp),
-                    modifier = Modifier.weight(1f).navigationBarsPadding()
+                    modifier = Modifier.weight(1f).navigationBarsPadding().onGloballyPositioned { listBounds = it.boundsInRoot() }
                 ) {
                     items(entries, key = { it.key }) { entry ->
                         DisposableEffect(entry.key) {
@@ -3502,14 +3547,25 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 Image(
                                     bitmap = bmp,
                                     contentDescription = file.name,
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = Modifier.size(48.dp)
                                 )
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(fmtDate(file), style = MaterialTheme.typography.bodyMedium)
-                                Text(fmtSize(file), style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(fmtDate(file), style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(fmtSize(file), style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f))
+                                    if (cropMap[file.name] != null) CropBadge(sizeDp = 12)
+                                    if (file.name in capturesAvecNote) {
+                                        Spacer(Modifier.width(3.dp)); NoteBadge(sizeDp = 12)
+                                    }
+                                    ndfBadges[file.name]?.let { NdfBadge(it, sizeDp = 14) }
+                                }
                                 if (ocrUnderThumbs) {
                                     val ocrLine = ocrFirstLines[file.name]
                                     if (!ocrLine.isNullOrBlank()) {
@@ -3518,23 +3574,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                     }
                                 }
-                                if (cropMap[file.name] != null) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        CropBadge(sizeDp = 12)
-                                        Spacer(Modifier.width(3.dp))
-                                        Text("recadrée", style = MaterialTheme.typography.labelSmall, color = Couleur.primary, maxLines = 1)
-                                    }
-                                }
-                                if (file.name in capturesAvecNote) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        NoteBadge(sizeDp = 12)
-                                        Spacer(Modifier.width(3.dp))
-                                        Text("note", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFC857), maxLines = 1)
-                                    }
-                                }
-                                ndfBadges[file.name]?.let { NdfBadge(it, sizeDp = 14) }
                             }
-                            Spacer(Modifier.weight(1f))
                             if (selectionMode) DragHandleIcon({ b -> dragStarted(file, b) })
                             }
                         }
@@ -3544,7 +3584,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 ViewMode.COMPACT -> LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 2.dp, bottom = if (selectionMode) 96.dp else 2.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).onGloballyPositioned { listBounds = it.boundsInRoot() }
                 ) {
                     items(entries, key = { it.key }) { entry ->
                         DisposableEffect(entry.key) {
@@ -3607,39 +3647,30 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     Checkbox(checked = isChecked, onCheckedChange = { toggleCheck(file) }, modifier = Modifier.size(36.dp).semantics { contentDescription = "Sélectionner la capture ${file.name}" })
                                 }
                                 if (bmp != null) {
-                                    Image(bitmap = bmp, contentDescription = file.name, modifier = Modifier.size(40.dp))
+                                    Image(bitmap = bmp, contentDescription = file.name, modifier = Modifier.size(48.dp))
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(file.name, style = MaterialTheme.typography.labelMedium, maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                    Text("${fmtDate(file)} · ${fmtSize(file)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    if (cropMap[file.name] != null) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            CropBadge(sizeDp = 12)
-                                            Spacer(Modifier.width(3.dp))
-                                            Text("recadrée", style = MaterialTheme.typography.labelSmall, color = Couleur.primary, maxLines = 1)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(file.name, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f))
+                                        if (cropMap[file.name] != null) CropBadge(sizeDp = 12)
+                                        if (file.name in capturesAvecNote) {
+                                            Spacer(Modifier.width(3.dp)); NoteBadge(sizeDp = 12)
                                         }
+                                        ndfBadges[file.name]?.let { NdfBadge(it, sizeDp = 14) }
                                     }
-                                    if (file.name in capturesAvecNote) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            NoteBadge(sizeDp = 12)
-                                            Spacer(Modifier.width(3.dp))
-                                            Text("note", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFC857), maxLines = 1)
-                                        }
+                                    // 2e ligne unique : SN (groupe puis page) + date + taille.
+                                    val snTxt = parentSn ?: sn.takeIf { it.isNotBlank() }
+                                    val extraSn = if (parentSn != null && sn.isNotBlank() && sn != parentSn) " · page : $sn" else ""
+                                    val meta = buildString {
+                                        if (snTxt != null) append("SN $snTxt$extraSn · ")
+                                        append(fmtDate(file)); append(" · "); append(fmtSize(file))
                                     }
-                                    ndfBadges[file.name]?.let { NdfBadge(it, sizeDp = 14) }
-                                    // Le SN du groupe d'abord ; un numéro de page différent est un sous-objet.
-                                    if (sn.isNotBlank() || parentSn != null) {
-                                        Text(
-                                            "SN ${parentSn ?: sn}" +
-                                                if (parentSn != null && sn.isNotBlank() && sn != parentSn) " · page : $sn" else "",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary, maxLines = 1,
-                                        )
-                                    }
+                                    Text(meta, style = MaterialTheme.typography.labelSmall,
+                                        color = if (snTxt != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 }
                                 Spacer(Modifier.width(6.dp))
                                 if (selectionMode) DragHandleIcon({ b -> dragStarted(file, b) })
@@ -3652,7 +3683,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     state = detailState,
                     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = if (selectionMode) 96.dp else 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).onGloballyPositioned { listBounds = it.boundsInRoot() }
                 ) {
                     items(entries, key = { it.key }) { entry ->
                         DisposableEffect(entry.key) {
@@ -3709,7 +3740,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         Image(
                                             bitmap = bmp,
                                             contentDescription = file.name,
-                                            modifier = Modifier.fillMaxWidth().height(110.dp)
+                                            modifier = Modifier.fillMaxWidth().height(96.dp)
                                         )
                                     }
                                     if (selectionMode) {
@@ -3729,7 +3760,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     }
                                 }
                                 Row(
-                                    Modifier.padding(12.dp),
+                                    Modifier.padding(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(Modifier.weight(1f)) {
@@ -5077,6 +5108,33 @@ internal fun CaptureDetail(
             }
             if (ocrExpanded) {
                 Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp).padding(bottom = 8.dp)) {
+                    // Actions de sélection des zones visibles directement dans la carte (elles
+                    // restent aussi dans le menu ⋮) : Ric ne les trouvait pas dans le menu.
+                    if (zones.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { selectedIds = shownZones().map { it.id }.toSet(); refreshAfterSelectionChange() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.heightIn(min = 40.dp),
+                            ) {
+                                Icon(Icons.Outlined.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Tout sélectionner", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { selectedIds = emptySet(); refreshAfterSelectionChange() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.heightIn(min = 40.dp),
+                            ) {
+                                Icon(Icons.Outlined.Deselect, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Aucune zone", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                        }
+                    }
                     if (!loading && zones.isEmpty() && editedText.isBlank()) {
                         Column(
                             Modifier.fillMaxWidth().padding(vertical = 12.dp),
@@ -5476,35 +5534,61 @@ private fun PendingMoveDialog(title: String, onConfirm: () -> Unit, onDismiss: (
 }
 
 /**
- * Fiche de la capture : les champs du modèle « Fiche capture », remplis depuis la base avec le SN
- * du GROUPE parent (celui qui fait foi). Les champs libres se saisissent ici ; l'export produit le
- * document complet du groupe (fiche groupe + toutes les captures), en HTML ou PDF.
+ * Fiche de la capture : TOUJOURS dépliée. Champs du modèle « Fiche capture », remplis depuis la
+ * base en retrouvant l'enregistrement par le champ lié choisi (« Rechercher par » : SN par
+ * défaut, ou Customer, GTIN, Model(MES)… du modèle). Les champs libres se saisissent ici.
  */
 @Composable
 private fun FicheCaptureSection(file: File, sn: String?) {
     val ctx = LocalContext.current
     var rev by remember { mutableStateOf(0) }
-    var expanded by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var showModel by remember { mutableStateOf(false) }
+    var lookupMenuOpen by remember { mutableStateOf(false) }
     val model = remember(rev) { FicheModelStore.byId(ctx, FicheModelStore.DEFAULT_CAPTURE_ID) }
     if (model == null) return
     val group = remember(file.name, rev) { GroupsStore.groupsOf(ctx, file.name).firstOrNull() }
-    val client = remember(sn, rev) {
-        sn?.let { runCatching { com.ric.scantoutv5.wo.FichesMachines.findBySn(ctx, it) }.getOrNull() }
+    val baseFields = remember(model) {
+        model.fields.filter { it.kind == FicheModelStore.KIND_BASE }.distinctBy { it.source }
     }
+    val persistKey = group?.id ?: file.name
+    var lookupSource by remember(persistKey, rev) {
+        mutableStateOf(
+            Settings.ficheLookupField(ctx, persistKey)?.takeIf { s -> baseFields.any { it.source == s } }
+                ?: baseFields.firstOrNull { it.source == "sn" }?.source
+                ?: baseFields.firstOrNull()?.source
+        )
+    }
+    val lookupField = baseFields.firstOrNull { it.source == lookupSource } ?: baseFields.firstOrNull()
+    var lookupValue by remember(file.name, lookupField?.source, sn) {
+        mutableStateOf(if (lookupField?.source == "sn") sn.orEmpty() else "")
+    }
+    val lookupValueTrim = lookupValue.trim()
+    var lookup by remember { mutableStateOf<com.ric.scantoutv5.wo.FicheMachine?>(null) }
+    var lookupChecked by remember { mutableStateOf(false) }
+    LaunchedEffect(lookupField?.source, lookupValueTrim, rev) {
+        lookupChecked = false
+        lookup = if (lookupValueTrim.isEmpty()) null else withContext(Dispatchers.IO) {
+            runCatching {
+                if (lookupField?.source == "sn") com.ric.scantoutv5.wo.FichesMachines.findBySn(ctx, lookupValueTrim)
+                else com.ric.scantoutv5.wo.FichesMachines.findByField(ctx, lookupField?.source.orEmpty(), lookupValueTrim)
+            }.getOrNull()
+        }
+        lookupChecked = true
+    }
+    // Sn retenu pour la résolution : celui de l'enregistrement trouvé, ou la valeur tapée si on
+    // cherche par SN (comportement historique : le SN affiché même absent de la base).
+    val effectiveSn = lookup?.sn?.takeIf { it.isNotBlank() }
+        ?: if (lookupField?.source == "sn") lookupValueTrim.takeIf { it.isNotEmpty() } else null
     val free = remember(group?.id, rev) { FicheFreeValues.of(ctx, group?.id) }
-    val values = remember(model, sn, client, free, rev) {
-        FicheExport.valuesFor(ctx, model, sn, client, free)
+    val values = remember(model, effectiveSn, lookup, free, rev) {
+        FicheExport.valuesFor(ctx, model, effectiveSn, lookup, free)
     }
     val kindOf = { src: String -> model.fields.firstOrNull { it.source == src }?.kind }
     val freeFields = model.fields.filter { it.kind == FicheModelStore.KIND_FREE }
     val shown = values.filter {
         it.source != "sn" && it.text != null && kindOf(it.source) != FicheModelStore.KIND_FREE
     }
-    // La section reste présente dès que le modèle a un champ autre que le SN : sans elle, un
-    // modèle vide n'aurait plus aucune entrée pour être réglé.
-    if (shown.isEmpty() && freeFields.isEmpty() && model.fields.none { it.source != "sn" }) return
     if (showModel) {
         FicheModelSheet(
             modelId = FicheModelStore.DEFAULT_CAPTURE_ID,
@@ -5519,15 +5603,9 @@ private fun FicheCaptureSection(file: File, sn: String?) {
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(modifier = Modifier.size(40.dp), onClick = { expanded = !expanded }) {
-                Icon(
-                    if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = if (expanded) "Replier la fiche capture" else "Déplier la fiche capture"
-                )
-            }
             Text("Fiche capture", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             Box {
                 IconButton(modifier = Modifier.size(40.dp), onClick = { menuOpen = true }) {
@@ -5542,39 +5620,90 @@ private fun FicheCaptureSection(file: File, sn: String?) {
                 }
             }
         }
-        if (expanded) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
-                shown.forEach { v ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            v.label, style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(0.42f),
-                        )
-                        Text(
-                            v.text.orEmpty(), style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(0.58f),
-                        )
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
+            if (lookupField != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Rechercher par", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Box {
+                        TextButton(onClick = { lookupMenuOpen = true }, modifier = Modifier.heightIn(min = 40.dp)) {
+                            Text(
+                                lookupField.label, style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Choisir le champ lié",
+                                modifier = Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = lookupMenuOpen, onDismissRequest = { lookupMenuOpen = false }) {
+                            baseFields.forEach { f ->
+                                DropdownMenuItem(
+                                    text = { Text(f.label) },
+                                    leadingIcon = if (f.source == lookupField.source) {
+                                        { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
+                                    } else null,
+                                    onClick = {
+                                        lookupMenuOpen = false
+                                        if (f.source != lookupSource) {
+                                            lookupSource = f.source
+                                            Settings.setFicheLookupField(ctx, persistKey, f.source)
+                                            lookupValue = if (f.source == "sn") sn.orEmpty() else ""
+                                        }
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
-                // Champs libres : valeur propre au groupe, écrite à la frappe.
-                freeFields.forEach { fld ->
-                    val gid = group?.id
-                    var draft by remember(gid, fld.source) { mutableStateOf(free[fld.source].orEmpty()) }
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = {
-                            draft = it
-                            if (gid != null) FicheFreeValues.set(ctx, gid, fld.source, it)
-                        },
-                        label = { Text(fld.label) },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.fillMaxWidth(),
+                OutlinedTextField(
+                    value = lookupValue,
+                    onValueChange = { lookupValue = it },
+                    label = { Text("Valeur (${lookupField.label})") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (lookupChecked && lookupValueTrim.isNotEmpty() && lookup == null) {
+                    Text(
+                        "Aucun enregistrement pour ${lookupField.label} = $lookupValueTrim",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Couleur.warning,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
                     )
                 }
+            }
+            shown.forEach { v ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        v.label, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(0.42f),
+                    )
+                    Text(
+                        v.text.orEmpty(), style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(0.58f),
+                    )
+                }
+            }
+            // Champs libres : valeur propre au groupe, écrite à la frappe.
+            freeFields.forEach { fld ->
+                val gid = group?.id
+                var draft by remember(gid, fld.source) { mutableStateOf(free[fld.source].orEmpty()) }
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        if (gid != null) FicheFreeValues.set(ctx, gid, fld.source, it)
+                    },
+                    label = { Text(fld.label) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

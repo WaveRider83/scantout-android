@@ -374,6 +374,40 @@ object FichesMachines {
         return all(ctx).firstOrNull { normKey(it.sn) == n }
     }
 
+    /**
+     * Retrouve une machine par un champ lié du modèle de fiche (source du champ : alias de rôle
+     * ou id de colonne de la table principale). Comparaison insensible casse/accents/espaces.
+     */
+    @Synchronized
+    fun findByField(ctx: Context, source: String, value: String): FicheMachine? {
+        migrateIfNeeded(ctx)
+        val t = table(ctx) ?: return null
+        val c = colsFor(t)
+        val col = columnFor(source, t, c) ?: return null
+        val row = com.ric.scantoutv5.FicheLookup.find(BaseTable.all(ctx, t.id), col, value) ?: return null
+        return rowToClient(ctx, t, row)
+    }
+
+    private fun columnFor(source: String, t: TableDef, c: Cols): String? {
+        t.fields.firstOrNull { it.id == source }?.let { return it.id }
+        val role = when (source) {
+            "sn" -> Col.SN
+            "client_nom", "client", "name" -> Col.NAME
+            "modele" -> Col.MODELE
+            "tva" -> Col.VAT
+            "telephone" -> Col.PHONE
+            "adresse" -> Col.ADDRLINE
+            "attention" -> Col.ATTENTION
+            "siren" -> Col.SIREN
+            "siret" -> Col.SIRET
+            "contrat" -> Col.CONTRACT
+            "wty_start", "wstart" -> Col.WSTART
+            "wty_end", "wend" -> Col.WEND
+            else -> null
+        }
+        return role?.let { if (c.has(it)) c[it] else null }
+    }
+
     /** Upsert : clé = SN non vide, sinon siret+nom, sinon siren+nom. */
     @Synchronized
     fun upsertAll(ctx: Context, rows: List<FicheMachine>): Int {

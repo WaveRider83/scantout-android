@@ -51,6 +51,8 @@ object Settings {
     private const val KEY_AUTO_CROP = "auto_crop_enabled"
     /** Motif regex (Kotlin) de recherche du n° de Work Order dans les PDF WOFR. Vide = défaut. */
     private const val KEY_WO_REF_PATTERN = "wo_ref_pattern"
+    /** Champ lié choisi pour la recherche de la fiche capture (par groupe ou par capture). */
+    private const val KEY_FICHE_LOOKUP = "fiche_lookup_"
 
     /** Jeu d'images du partage (une app tierce) et de la synchro locale (dossier SAF). */
     private const val KEY_SHARE_IMAGE_SET = "share_image_set"
@@ -493,6 +495,14 @@ object Settings {
         val net = motif?.trim().orEmpty()
         return if (net.isEmpty() || !WoReport.motifValide(net)) WoReport.MOTIF_DEFAUT else net
     }
+
+    /** Champ lié (source du modèle) utilisé pour retrouver l'enregistrement d'une fiche capture. */
+    fun ficheLookupField(context: Context, key: String): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FICHE_LOOKUP + key, null)
+
+    fun setFicheLookupField(context: Context, key: String, source: String) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_FICHE_LOOKUP + key, source).apply()
 }
 
 /**
