@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.Search
@@ -549,7 +549,7 @@ fun SettingsScreen(
 
                         ReglageId.MODELES -> {
                             NavRow(
-                                icon = Icons.Outlined.Description,
+                                icon = Icons.Outlined.Article,
                                 title = def.titre,
                                 subtitle = def.sousTitre,
                                 contentDesc = "Ouvrir les modèles de documents",

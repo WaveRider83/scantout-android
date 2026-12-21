@@ -393,7 +393,6 @@ object Settings {
             .apply()
     }
 
-    /** Sensibilité de détection de contours OCV : 0 = Faible, 1 = Normale (défaut), 2 = Élevée. */
     fun barcodesEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARCODES, true)
 

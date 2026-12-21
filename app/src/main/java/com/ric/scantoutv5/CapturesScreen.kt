@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,11 +59,9 @@ import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Checklist
-import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -70,6 +69,7 @@ import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Deselect
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.FilterList
@@ -88,7 +88,7 @@ import androidx.compose.material.icons.outlined.PostAdd
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
-import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.outlined.Rotate90DegreesCw
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Share
@@ -2950,7 +2950,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 IconButton(modifier = Modifier.size(48.dp), onClick = { filterOpen = !filterOpen }) {
                     Icon(Icons.Outlined.Search, modifier = Modifier.size(20.dp),
                         contentDescription = if (filterOpen) "Masquer le filtre" else "Filtrer",
-                        tint = if (filterOpen || filterText.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                        tint = if (filterOpen || filterText.isNotEmpty() || filterActiveOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                 }
                 IconButton(modifier = Modifier.size(48.dp), onClick = { selectionMode = true }) {
                     Icon(Icons.Outlined.Checklist, modifier = Modifier.size(20.dp), contentDescription = "Sélection multiple",
@@ -4487,6 +4487,12 @@ internal fun CaptureDetail(
 
     LaunchedEffect(file.absolutePath) { runOcr() }
 
+    val ambiguousTokens = remember(editedText) {
+        Regex("[A-Za-z0-9]{4,}").findAll(editedText).map { it.value }
+            .filter { t -> t.any { it.isDigit() } && (t.contains('O') || t.contains('0') || t.contains('o')) }
+            .distinct().toList()
+    }
+
 
 
     fun refreshAfterSelectionChange() {
@@ -4548,10 +4554,11 @@ internal fun CaptureDetail(
                 .replaceFirstChar { it.uppercase() }
         }
         var detailMenuOpen by remember { mutableStateOf(false) }
-        @Composable fun detailMenuItem(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color? = null, action: () -> Unit) {
+        @Composable fun detailMenuItem(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color? = null, enabled: Boolean = true, action: () -> Unit) {
             DropdownMenuItem(
                 text = { Text(label, color = tint ?: MaterialTheme.colorScheme.onSurface) },
                 leadingIcon = { Icon(icon, modifier = Modifier.size(20.dp), contentDescription = null, tint = tint ?: MaterialTheme.colorScheme.onSurfaceVariant) },
+                enabled = enabled,
                 onClick = { detailMenuOpen = false; action() }
             )
         }
@@ -4619,7 +4626,7 @@ internal fun CaptureDetail(
                             showOriginal = !showOriginal
                         }
                     }
-                    detailMenuItem(Icons.Outlined.AutoAwesome, "Re-analyser l'OCR") {
+                    detailMenuItem(Icons.Outlined.AutoAwesome, "Re-analyser l'OCR", enabled = !loading) {
                         if (OcrSelectionStore.loadText(context, file.name) != null) {
                             reanalyzeConfirm = true
                         } else {
@@ -4971,7 +4978,7 @@ internal fun CaptureDetail(
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Rotate90DegreesCw, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Pivoter", style = MaterialTheme.typography.labelMedium)
                 }
@@ -4982,7 +4989,7 @@ internal fun CaptureDetail(
                         label = { Text(if (showOriginal) "Original" else "Dérivé", style = MaterialTheme.typography.labelSmall) },
                         leadingIcon = { Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         modifier = Modifier.semantics {
-                            contentDescription = if (showOriginal) "Affichage original — toucher pour voir le dérivé q${Settings.optQuality(context)}" else "Affichage q${Settings.optQuality(context)} compressé — toucher pour voir l'original"
+                            stateDescription = if (showOriginal) "Affichage original — toucher pour voir le dérivé q${Settings.optQuality(context)}" else "Affichage q${Settings.optQuality(context)} compressé — toucher pour voir l'original"
                         }
                     )
                 }
@@ -5101,6 +5108,14 @@ internal fun CaptureDetail(
                             Text("Ambre = caractère à vérifier", style = MaterialTheme.typography.labelSmall, color = Couleur.texteSecondaire)
                         }
                     }
+                    if (ambiguousTokens.isNotEmpty()) {
+                        Text(
+                            "À vérifier (0/O) : " + ambiguousTokens.joinToString(", "),
+                            color = Couleur.accent,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        )
+                    }
                 }
             }
         }
@@ -5122,11 +5137,13 @@ internal fun CaptureDetail(
                 NoteBadge(sizeDp = 16)
                 Spacer(Modifier.width(6.dp))
                 Text("Notes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                Text(
-                    "${noteChamps.size} ligne${if (noteChamps.size > 1) "s" else ""}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (noteChamps.isNotEmpty()) {
+                    Text(
+                        "${noteChamps.size} ligne${if (noteChamps.size > 1) "s" else ""}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             Text(
                 if (estNdf) "Partagée avec la fiche NDF" else "Stockée avec la capture",

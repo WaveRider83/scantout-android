@@ -57,7 +57,7 @@ object Rayons {
     val Circle = RoundedCornerShape(50)
 }
 
-/**
+/*
  * Typographie — 4 niveaux documentés (les styles Material existants restent inchangés pour
  * ne pas modifier le rendu) :
  *  - Titre d'écran : headlineSmall (22 sp / 600), 1 par écran ;
@@ -66,4 +66,3 @@ object Rayons {
  *  - Méta : labelSmall (11 sp / 500, letterSpacing 0.4, MAJUSQUES).
  * Roboto par défaut ; FontFamily.Monospace réservé aux références WO / SN.
  */
-object Typographie

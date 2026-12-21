@@ -49,8 +49,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bedtime
-import androidx.compose.material.icons.outlined.Brightness6
 import androidx.compose.material.icons.outlined.CenterFocusStrong
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FlashAuto
@@ -2446,7 +2446,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         onClick = { menuOpen = false; camSheet = CamSheet.REGLAGES }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Outlined.Brightness6, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Outlined.DarkMode, contentDescription = null) },
                         text = { Text(if (Settings.darkTheme(context)) "Thème : sombre" else "Thème : clair") },
                         onClick = {
                             Settings.setDarkTheme(context, !Settings.darkTheme(context))

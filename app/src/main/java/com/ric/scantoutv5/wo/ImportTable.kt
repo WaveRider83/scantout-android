@@ -2,8 +2,6 @@ package com.ric.scantoutv5.wo
 
 import com.ric.scantoutv5.Texte
 
-import android.content.Context
-import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
@@ -310,71 +308,4 @@ object ImportTable {
         return md.take(12).joinToString("") { "%02x".format(it) }
     }
 
-}
-
-/** Profils de correspondance par signature de fichier (imports répétés en 1 tap). */
-data class ImportProfile(
-    val signature: String,
-    val savedAt: Long,
-    val headers: List<String>?,
-    val mapping: Map<Int, String>,
-)
-
-/** Mappings mémorisés (format de fichier -> colonnes->champs). Ancien format : {sig: {col: field}} ; nouveau : {sig: {map:{...}, headers:[...], savedAt:ts}}. Tous deux lisibles. */
-object ImportProfiles {
-    private const val FILE = "wo_import_profiles.json"
-    private fun file(ctx: Context) = File(ctx.filesDir, FILE)
-    private const val MAX = 50
-
-    private fun isNewFormat(o: org.json.JSONObject): Boolean = o.has("map")
-
-    private fun parseEntry(signature: String, o: org.json.JSONObject): ImportProfile {
-        return if (isNewFormat(o)) {
-            val m = o.getJSONObject("map")
-            val mapping = buildMap { for (k in m.keys()) put(k.toInt(), m.getString(k)) }
-            val headers = o.optJSONArray("headers")?.let { a -> (0 until a.length()).map { a.getString(it) } }
-            ImportProfile(signature, o.optLong("savedAt", 0L), headers, mapping)
-        } else {
-            val mapping = buildMap { for (k in o.keys()) put(k.toInt(), o.getString(k)) }
-            ImportProfile(signature, 0L, null, mapping)
-        }
-    }
-
-    private fun readRoot(ctx: Context): org.json.JSONObject =
-        runCatching { org.json.JSONObject(file(ctx).readText()) }.getOrElse { org.json.JSONObject() }
-
-    fun load(ctx: Context, signature: String): Map<Int, String>? = runCatching {
-        val o = readRoot(ctx).optJSONObject(signature) ?: return null
-        parseEntry(signature, o).mapping
-    }.getOrNull()
-
-    fun save(ctx: Context, signature: String, mapping: Map<Int, String>, headers: List<String>? = null) {
-        val root = readRoot(ctx)
-        val old = root.optJSONObject(signature)
-        val obj = org.json.JSONObject()
-        val m = org.json.JSONObject()
-        mapping.forEach { (k, v) -> m.put(k.toString(), v) }
-        obj.put("map", m)
-        val hdrs = headers ?: old?.optJSONArray("headers")
-        if (hdrs != null) obj.put("headers", hdrs)
-        obj.put("savedAt", System.currentTimeMillis())
-        root.put(signature, obj)
-        trim(root)
-        file(ctx).writeText(root.toString())
-    }
-
-    fun update(ctx: Context, signature: String, mapping: Map<Int, String>) = save(ctx, signature, mapping, null)
-
-    fun delete(ctx: Context, signature: String) {
-        val root = readRoot(ctx)
-        root.remove(signature)
-        file(ctx).writeText(root.toString())
-    }
-
-    private fun trim(root: org.json.JSONObject) {
-        val keys = root.keys().asSequence().toList()
-        if (keys.size <= MAX) return
-        val entries = keys.mapNotNull { k -> runCatching { k to (root.getJSONObject(k).optLong("savedAt", 0L)) }.getOrNull() }
-        entries.sortedBy { it.second }.take(entries.size - MAX).forEach { root.remove(it.first) }
-    }
 }

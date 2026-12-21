@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -474,7 +475,7 @@ private fun TotauxCard(t: TicketTotaux) {
             TotalLigne("Tickets", t.nb.toString())
             TotalLigne("TTC", Formats.euros(t.ttc))
             TotalLigne("TVA", Formats.euros(t.tva))
-            t.tvaParTaux.forEach { (taux, montant) -> TotalLigne("TVA ${Formats.pourcent(taux)}", Formats.euros(montant)) }
+            t.tvaParTaux.forEach { (taux, montant) -> TotalLigne("TVA ${pourcentFiche(taux)}", Formats.euros(montant)) }
             TotalLigne("Carte", Formats.euros(t.carte))
             TotalLigne("Hors carte", Formats.euros(t.horsCarte))
             if (t.sansMontant > 0) TotalLigne("Sans montant", "${t.sansMontant}")
@@ -643,7 +644,7 @@ private fun FicheEditor(
             }
             // TVA par taux : repliable, badge = nombre de taux saisis.
             Row(
-                Modifier.fillMaxWidth().clickable { tvaOuvert = !tvaOuvert }.padding(vertical = 4.dp),
+                Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable { tvaOuvert = !tvaOuvert }.padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("TVA par taux", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
@@ -859,6 +860,9 @@ private fun parseDouble(raw: String): Double? {
 private fun fmtNombre(x: Double): String =
     if (x == x.toLong().toDouble()) x.toLong().toString()
     else String.format(Locale.FRANCE, "%.2f", x)
+
+/** Rendu historique de la fiche ticket : un décimale fixe (« 20,0 % »), à ne pas aligner sur [Formats.pourcent] sans validation Ric. */
+private fun pourcentFiche(v: Double): String = v.toString().replace('.', ',') + " %"
 
 /** Résultat groupé de [TicketFicheScreen] : fiches, notes dynamiques et image. */
 private data class ChargeFiche(

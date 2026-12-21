@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -297,7 +298,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Row(
-                                    Modifier.weight(1f).clickable { renomOuvert = !renomOuvert }.padding(vertical = 8.dp),
+                                    Modifier.weight(1f).heightIn(min = 40.dp).clickable { renomOuvert = !renomOuvert }.padding(vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
