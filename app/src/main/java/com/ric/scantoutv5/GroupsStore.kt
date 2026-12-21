@@ -28,7 +28,8 @@ data class CaptureGroup(
     val parentId: String? = null, // null = racine ; sinon id du groupe parent (arborescence illimitée)
     val notes: String = "", // notes libres (fiche groupe)
     val textPage: String? = null, // page dont le texte OCR sert de texte de référence du groupe
-    val drafts: List<DocDraft> = emptyList() // brouillons de WO rattachés au groupe
+    val drafts: List<DocDraft> = emptyList(), // brouillons de WO rattachés au groupe
+    val ndf: Boolean = false // groupe déclaré « notes de frais » ; hérité par les descendants (parentId)
 )
 
 /**
@@ -47,21 +48,7 @@ object GroupsStore {
         val f = file(context)
         if (!f.isFile) return emptyList()
         return try {
-            val arr = JSONObject(f.readText()).getJSONArray("groups")
-            (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                CaptureGroup(
-                    id = o.getString("id"),
-                    name = o.getString("name"),
-                    createdAt = o.optLong("createdAt", System.currentTimeMillis()),
-                    pages = o.optJSONArray("pages")?.let { p -> (0 until p.length()).map { p.getString(it) } } ?: emptyList(),
-                    cover = o.optString("cover", "").ifBlank { null },
-                    parentId = o.optString("parentId", "").ifBlank { null }?.takeUnless { it == "null" },
-                    notes = o.optString("notes", ""),
-                    textPage = o.optString("textPage", "").ifBlank { null },
-                    drafts = parseDrafts(o.optJSONArray("drafts"))
-                )
-            }
+            parseGroups(f.readText())
         } catch (e: Exception) {
             // ne jamais écraser silencieusement un fichier illisible : on le conserve pour analyse/récupération
             runCatching {
@@ -72,8 +59,28 @@ object GroupsStore {
         }
     }
 
-    @Synchronized
-    private fun persist(context: Context, groups: List<CaptureGroup>, activeId: String? = null, clearActive: Boolean = false) {
+    /** Lecture pure d'un groups.json (sans Context) — verrouillée par les tests JVM. */
+    internal fun parseGroups(raw: String): List<CaptureGroup> {
+        val arr = JSONObject(raw).getJSONArray("groups")
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            CaptureGroup(
+                id = o.getString("id"),
+                name = o.getString("name"),
+                createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                pages = o.optJSONArray("pages")?.let { p -> (0 until p.length()).map { p.getString(it) } } ?: emptyList(),
+                cover = o.optString("cover", "").ifBlank { null },
+                parentId = o.optString("parentId", "").ifBlank { null }?.takeUnless { it == "null" },
+                notes = o.optString("notes", ""),
+                textPage = o.optString("textPage", "").ifBlank { null },
+                drafts = parseDrafts(o.optJSONArray("drafts")),
+                ndf = o.optBoolean("ndf", false),
+            )
+        }
+    }
+
+    /** Sérialisation pure des groupes ; la clé `ndf` n'est écrite que si vrai. */
+    internal fun serializeGroups(groups: List<CaptureGroup>): JSONArray {
         val arr = JSONArray()
         groups.forEach { g ->
             arr.put(JSONObject().apply {
@@ -82,6 +89,7 @@ object GroupsStore {
                 if (g.parentId != null) put("parentId", g.parentId)
                 if (g.notes.isNotBlank()) put("notes", g.notes)
                 if (g.textPage != null) put("textPage", g.textPage)
+                if (g.ndf) put("ndf", true)
                 if (g.drafts.isNotEmpty()) {
                     put("drafts", JSONArray().apply {
                         g.drafts.forEach { d ->
@@ -98,6 +106,12 @@ object GroupsStore {
                 put("pages", JSONArray(g.pages))
             })
         }
+        return arr
+    }
+
+    @Synchronized
+    private fun persist(context: Context, groups: List<CaptureGroup>, activeId: String? = null, clearActive: Boolean = false) {
+        val arr = serializeGroups(groups)
         val root = JSONObject().put("groups", arr)
         // ACTIVE_KEY : seule l'activation explicite (setActiveGroupId / suppressions) peut la modifier.
         // Sinon on conserve la valeur SUR DISQUE au moment de l'écriture — jamais la valeur relue
@@ -191,6 +205,39 @@ object GroupsStore {
         val updated = groups.map { if (it.id == id) it.copy(name = name.trim().ifBlank { it.name }) else it }
         persist(context, updated)
         updated.firstOrNull { it.id == id }?.let { SuggestIndex.setGroup(context, it) }
+    }
+
+    /** Déclare (ou retire) le groupe comme « groupe de notes de frais ». */
+    @Synchronized
+    fun setNdf(context: Context, id: String, ndf: Boolean) {
+        val (groups, active) = loadRaw(context)
+        persist(context, groups.map { if (it.id == id) it.copy(ndf = ndf) else it })
+    }
+
+    /**
+     * Vrai si [id] est un groupe NDF : soit déclaré lui-même, soit descendant d'un groupe
+     * déclaré (remontée de `parentId`). Fonction pure, testable en JVM.
+     */
+    fun estNdf(groups: List<CaptureGroup>, id: String?): Boolean {
+        if (id == null) return false
+        val byId = groups.associateBy { it.id }
+        val seen = HashSet<String>()
+        var cur = byId[id]
+        while (cur != null && seen.add(cur.id)) {
+            if (cur.ndf) return true
+            cur = cur.parentId?.let { byId[it] }
+        }
+        return false
+    }
+
+    @Synchronized
+    fun estNdf(context: Context, id: String?): Boolean = estNdf(load(context), id)
+
+    /** Vrai si la capture appartient à un groupe NDF (direct ou hérité). */
+    @Synchronized
+    fun captureEstNdf(context: Context, fileName: String): Boolean {
+        val groups = load(context)
+        return groups.filter { fileName in it.pages }.any { estNdf(groups, it.id) }
     }
 
     @Synchronized

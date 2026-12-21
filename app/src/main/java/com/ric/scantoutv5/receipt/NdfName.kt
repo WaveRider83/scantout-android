@@ -85,17 +85,21 @@ object NdfName {
     // ---------------------------------------------------------------- proposition
 
     /**
-     * Nom proposé pour une capture NDF : `2026-11-04_CHU`.
+     * Nom proposé pour une capture NDF : `2026-11-04_VILLE`.
      *
      * @param texteOcr texte OCR de la capture (peut être `null` : rien à lire).
      * @param dateDefaut date de repli quand l'OCR n'en porte pas (date EXIF/mtime de la capture).
+     * @param ville ville de la fiche NDF ([TicketFiche.ville]) : prioritaire quand elle est
+     *   lisible, sinon repli sur le lieu de l'en-tête ([lieuPropose]).
      * @return `null` si la date **ou** le lieu manquent — un nom tronqué serait pire qu'aucune
      *   proposition (l'UI laisse alors le nom courant, éditable).
      */
-    fun proposer(texteOcr: String?, dateDefaut: LocalDate? = null): String? {
+    fun proposer(texteOcr: String?, dateDefaut: LocalDate? = null, ville: String? = null): String? {
         val date = parseDate(texteOcr) ?: dateDefaut ?: return null
-        val lieu = lieuPropose(texteOcr) ?: return null
-        return "${date}_$lieu"
+        val segment = ville?.takeIf { it.isNotBlank() }?.let { slug(it) }?.takeIf { it.isNotEmpty() }
+            ?: lieuPropose(texteOcr)
+            ?: return null
+        return "${date}_$segment"
     }
 
     /** Lieu de la bande d'en-tête (table des lieux, sinon premier token), en slug. */

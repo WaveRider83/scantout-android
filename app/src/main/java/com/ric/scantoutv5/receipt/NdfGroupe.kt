@@ -25,6 +25,8 @@ data class CaptureNdfGroupe(
     val nom: String,
     val texteOcr: String? = null,
     val dateDefaut: LocalDate? = null,
+    /** Ville de la fiche NDF ; prioritaire sur le lieu d'en-tête quand elle est lisible. */
+    val ville: String? = null,
 )
 
 /** Proposition de renommage pour une capture ; `nomPropose == null` = non proposable. */
@@ -50,9 +52,10 @@ object NdfGroupe {
         fiches: Map<String, TicketFiche>,
         textes: Map<String, String?>,
         refuses: Set<String> = emptySet(),
+        groupeNdf: Boolean = false,
     ): List<String> = pages.filter { nom ->
         fiches.containsKey(nom) ||
-            (!refuses.contains(nom) && texteEstNdf(textes[nom]))
+            (!refuses.contains(nom) && (groupeNdf || texteEstNdf(textes[nom])))
     }
 
     /**
@@ -72,7 +75,7 @@ object NdfGroupe {
             if (NdfName.estNomNdf(c.nom)) {
                 return@map NomPropose(c.nom, null, "déjà au format")
             }
-            val base = NdfName.proposer(c.texteOcr, c.dateDefaut)
+            val base = NdfName.proposer(c.texteOcr, c.dateDefaut, c.ville)
                 ?: return@map NomPropose(c.nom, null, "date ou lieu illisible")
             // La base courante est « prise » par elle-même : on la réserve pour que deux captures
             // ne reçoivent jamais le même nom dans le lot.

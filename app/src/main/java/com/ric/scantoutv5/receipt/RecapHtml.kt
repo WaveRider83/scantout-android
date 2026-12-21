@@ -26,6 +26,8 @@ data class HtmlCapture(
     val ocr: String? = null,
     /** Date d'affichage préformatée pour le format « capture » (EXIF/mtime, jamais la fiche NDF). */
     val dateLabel: String? = null,
+    /** Date de la capture (EXIF/mtime) quand il n'y a pas de fiche datée : sert au tri chronologique. */
+    val dateCapture: java.time.LocalDate? = null,
     /** Champs de la fiche de la capture (modèle « fiche capture » du groupe parent). */
     val champs: List<Pair<String, String>> = emptyList(),
 )
@@ -78,9 +80,10 @@ object RecapHtml {
     }
 
     /**
-     * Groupe les captures par mois, du plus récent au plus ancien, chronologique à l'intérieur
-     * (date, puis heure, captures sans heure en fin de journée). Les captures sans fiche datée
-     * vont dans « Sans date » en dernier. Ordre stable entre captures de même date (ordre d'entrée).
+     * Groupe les captures par mois, **du plus ancien au plus récent** (décision Ric 21/12/2026),
+     * chronologique à l'intérieur (date, puis heure, captures sans heure en fin de journée). Les
+     * captures sans fiche datée vont dans « Sans date » en dernier, triées par date de capture
+     * (EXIF/mtime) quand elle est connue. Ordre stable entre captures de même date (ordre d'entrée).
      */
     fun grouperParMois(captures: List<HtmlCapture>): List<HtmlMois> {
         // Index d'entrée conservé comme départage stable entre captures de même date/heure.
@@ -93,12 +96,17 @@ object RecapHtml {
                 { it.index },
             )
         ).forEach { e -> parMois.getOrPut(java.time.YearMonth.from(e.value.fiche!!.date!!)) { mutableListOf() }.add(e) }
-        val out = parMois.entries.sortedByDescending { it.key }.map { (mois, liste) ->
+        val out = parMois.entries.sortedBy { it.key }.map { (mois, liste) ->
             val brut = mois.format(MOIS_FR)
             HtmlMois(brut.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.FRENCH) else it.toString() },
                 liste.map { it.value })
         }.toMutableList()
-        if (sansDate.isNotEmpty()) out += HtmlMois("Sans date", sansDate.map { it.value })
+        if (sansDate.isNotEmpty()) {
+            val tries = sansDate.sortedWith(
+                compareBy({ it.value.dateCapture ?: java.time.LocalDate.MAX }, { it.index })
+            )
+            out += HtmlMois("Sans date", tries.map { it.value })
+        }
         return out
     }
 
@@ -450,7 +458,7 @@ object RecapHtml {
                 append("</table></div>\n")
             }
             sections.forEach { sec ->
-                val blocs = if (fiches.isEmpty()) listOf(HtmlMois("", sec.captures)) else grouperParMois(sec.captures)
+                val blocs = grouperParMois(sec.captures)
                 val titre = sec.titre?.takeIf { it.isNotBlank() }
                 val gnotes = sec.notes?.takeIf { it.isNotBlank() }
                 if (titre != null) {

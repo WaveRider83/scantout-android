@@ -105,6 +105,22 @@ class NdfNameTest {
         assertNull(NdfName.proposer("04/11/2026"))
     }
 
+    @Test
+    fun `la ville de la fiche est prioritaire sur le lieu d'en-tete`() {
+        val texte = "ESSO LA CIOTAT\n13600 LA CIOTAT\n04/11/2026 12:32\nTOTAL TTC 8,58"
+        assertEquals("2026-11-04_LA-CIOTAT", NdfName.proposer(texte, ville = "La Ciotat"))
+        // Ville vide ou illisible (que de la ponctuation) : repli sur le lieu d'en-tête.
+        assertEquals("2026-11-04_ESSO", NdfName.proposer(texte, ville = "   "))
+        assertEquals("2026-11-04_ESSO", NdfName.proposer(texte, ville = "--"))
+    }
+
+    @Test
+    fun `ville de repli avec date photo quand l'OCR n'a pas de date`() {
+        val texte = "ESSO LA CIOTAT\nTOTAL TTC 8,58"
+        assertEquals("2026-12-01_LA-CIOTAT",
+            NdfName.proposer(texte, LocalDate.of(2026, 12, 1), ville = "La Ciotat"))
+    }
+
     // ------------------------------------------------------------------ contrôle
 
     @Test

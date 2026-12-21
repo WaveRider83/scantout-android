@@ -199,7 +199,14 @@ fun GroupEditScreen(
         // calculée hors du thread principal (NdfAuto.rememberBadges).
         // Un refus explicite ne réaffiche jamais de fiche (NdfAuto.badge/badges).
         val badgesNdf = NdfAuto.rememberBadges(context, group.pages, ocrTexts, version = reload)
-        val groupEstNdf = remember(badgesNdf) { badgesNdf.values.any { it != BadgeNdf.AUCUN } }
+        // Groupe déclaré « notes de frais » : lui-même ou un ancêtre (héritage parentId).
+        val ndfHerite = remember(group.id, group.parentId, reload) {
+            group.parentId?.let { pid -> GroupsStore.estNdf(context, pid) } ?: false
+        }
+        var ndfGroupe by remember(group.id, reload) { mutableStateOf(group.ndf) }
+        val groupEstNdf = remember(badgesNdf, ndfGroupe, ndfHerite) {
+            ndfGroupe || ndfHerite || badgesNdf.values.any { it != BadgeNdf.AUCUN }
+        }
         // Contrôle POST-HOC, lecture seule : captures détectées NDF dont le nom ne suit pas
         // AAAA-MM-JJ_LIEU. Aucun renommage automatique — le badge ne fait que signaler.
         val nbNomsHorsFormat = remember(captures, badgesNdf) {
@@ -619,6 +626,29 @@ fun GroupEditScreen(
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.padding(top = 4.dp)
                 )
+                // Groupe de notes de frais : toute capture du groupe devient NDF d'office (fiche
+                // auto + nom AAAA-MM-JJ_VILLE). Un sous-groupe hérite du parent (case verrouillée).
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Checkbox(
+                        checked = ndfHerite || ndfGroupe,
+                        enabled = !ndfHerite,
+                        onCheckedChange = { checked ->
+                            ndfGroupe = checked
+                            GroupsStore.setNdf(context, group.id, checked)
+                            reload++
+                        },
+                        modifier = Modifier.semantics { contentDescription = "Groupe de notes de frais" },
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text("Groupe de notes de frais", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            if (ndfHerite) "Hérité du groupe parent : chaque capture devient une NDF."
+                            else "Chaque capture du groupe devient une NDF (fiche auto, nom AAAA-MM-JJ_VILLE).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 // Photo de couverture
                 val effCover = GroupsStore.effectiveCover(group.copy(cover = coverSel), scansDir)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

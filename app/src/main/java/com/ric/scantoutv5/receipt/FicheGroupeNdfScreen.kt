@@ -387,6 +387,7 @@ private data class GroupeNdfCharge(
 
 private fun chargerGroupeNdf(context: android.content.Context, groupId: String): GroupeNdfCharge? {
     val group = GroupsStore.byId(context, groupId) ?: return null
+    val groupeNdf = GroupsStore.estNdf(context, groupId)
     val dir = CapturesStore.scansDir(context)
     val fichiers = group.pages
         .map { File(dir, it) }
@@ -399,7 +400,7 @@ private fun chargerGroupeNdf(context: android.content.Context, groupId: String):
     val refuses = NdfDetectStore.load(context)
         .filterValues { it.statut == StatutNdf.REFUS }
         .keys
-    val noms = NdfGroupe.perimetre(fichiers.map { it.name }, fiches, textes, refuses)
+    val noms = NdfGroupe.perimetre(fichiers.map { it.name }, fiches, textes, refuses, groupeNdf)
     val entrees = noms.mapNotNull { nom ->
         val fiche = fiches[nom]
             ?: textes[nom]?.takeIf { it.isNotBlank() }?.let { ticketFromRecord(ReceiptParser.parse(it)) }
@@ -415,7 +416,7 @@ private fun chargerGroupeNdf(context: android.content.Context, groupId: String):
                     Instant.ofEpochMilli(CapturesStore.photoTime(f)).atZone(ZoneId.systemDefault()).toLocalDate()
                 }.getOrNull()
             }
-            CaptureNdfGroupe(nom, textes[nom], datePhoto)
+            CaptureNdfGroupe(nom, textes[nom], datePhoto, fiches[nom]?.ville)
         },
         nomsPris = nomsPris,
     )

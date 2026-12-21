@@ -639,21 +639,26 @@ internal fun buildShareHtml(
         if (groupByPage.containsKey(name)) groupByPage[name]
         else allGroups.firstOrNull { it.pages.contains(name) }.also { groupByPage[name] = it }
 
-    fun captureOf(f: File) = com.ric.scantoutv5.receipt.HtmlCapture(
-        nom = f.name,
-        imageDataUri = imageDataUri(f),
-        fiche = fiches[f.name],
-        notes = notes[f.name].orEmpty(),
-        ocr = ocrTextOf(context, f),
-        dateLabel = runCatching {
-            val t = CapturesStore.exifTime(f) ?: f.lastModified()
-            java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE).format(java.util.Date(t))
-        }.getOrNull(),
-        // Fiche de la capture : modèle « fiche capture » du groupe parent.
-        champs = groupByPageOf(f.name)?.let { g ->
-            ficheCaptureLines(context, g.id, SnLinkStore.snOf(context, g.id))
-        }.orEmpty(),
-    )
+    fun captureOf(f: File): com.ric.scantoutv5.receipt.HtmlCapture {
+        val t = runCatching { CapturesStore.exifTime(f) ?: f.lastModified() }.getOrNull()
+        return com.ric.scantoutv5.receipt.HtmlCapture(
+            nom = f.name,
+            imageDataUri = imageDataUri(f),
+            fiche = fiches[f.name],
+            notes = notes[f.name].orEmpty(),
+            ocr = ocrTextOf(context, f),
+            dateLabel = t?.let {
+                java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE).format(java.util.Date(it))
+            },
+            dateCapture = t?.let {
+                java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            },
+            // Fiche de la capture : modèle « fiche capture » du groupe parent.
+            champs = groupByPageOf(f.name)?.let { g ->
+                ficheCaptureLines(context, g.id, SnLinkStore.snOf(context, g.id))
+            }.orEmpty(),
+        )
+    }
 
     val htmlSections = (sections ?: buildShareSections(context, files)).map { sec ->
         com.ric.scantoutv5.receipt.HtmlSection(
@@ -3972,6 +3977,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             onPick = { targetId ->
                 if (targetId != null) {
                     GroupsStore.addPage(context, targetId, imported.name)
+                    NdfAuto.surNouvelleCapture(context, imported)
                     refreshGroups()
                 }
                 importPending = null
@@ -3996,7 +4002,10 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             onConfirm = { name ->
                 val parentId = if (createAtRoot) null else activeGroupId
                 val g = GroupsStore.create(context, name, parentId = parentId)
-                imported?.let { GroupsStore.addPage(context, g.id, it.name) }
+                imported?.let {
+                    GroupsStore.addPage(context, g.id, it.name)
+                    NdfAuto.surNouvelleCapture(context, it)
+                }
                 markGroupActive(g.id)
                 refreshGroups()
                 toast(context, "Groupe « $name » créé")
@@ -4780,7 +4789,10 @@ internal fun CaptureDetail(
                             val all = GroupsStore.list(context)
                             val srcGroup = all.firstOrNull { file.name in it.pages }
                             val destGroup = srcGroup ?: all.firstOrNull { it.id == GroupsStore.activeGroupId(context) }
-                            if (destGroup != null) GroupsStore.addPage(context, destGroup.id, target.name)
+                            if (destGroup != null) {
+                                GroupsStore.addPage(context, destGroup.id, target.name)
+                                NdfAuto.surNouvelleCapture(context, target)
+                            }
                             AppToast.post(
                                 if (destGroup != null) "Nouvelle capture ajoutée à « ${destGroup.name} »"
                                 else "Nouvelle capture créée (aucun groupe)"

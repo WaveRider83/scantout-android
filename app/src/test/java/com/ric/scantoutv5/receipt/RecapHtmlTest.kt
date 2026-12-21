@@ -174,4 +174,78 @@ class RecapHtmlTest {
         )
         assertFalse(html.contains("class=\"dlbar\""))
     }
+
+    // ------------------------------------------------------- ordre chronologique
+
+    @Test
+    fun grouperParMois_moisCroissants_etSansDateEnDernier() {
+        val captures = listOf(
+            HtmlCapture("dec.jpg", fiche = fiche(date = LocalDate.of(2026, 12, 8), heure = LocalTime.of(9, 0))),
+            HtmlCapture("nov.jpg", fiche = fiche(date = LocalDate.of(2026, 11, 4), heure = LocalTime.of(12, 0))),
+            HtmlCapture("sans.jpg", dateCapture = LocalDate.of(2026, 10, 1)),
+            HtmlCapture("jan.jpg", fiche = fiche(date = LocalDate.of(2027, 1, 15), heure = LocalTime.of(8, 0))),
+        )
+        val mois = RecapHtml.grouperParMois(captures)
+        assertEquals(listOf("Novembre 2026", "Décembre 2026", "Janvier 2027", "Sans date"), mois.map { it.libelle })
+        assertEquals("nov.jpg", mois[0].captures.single().nom)
+        assertEquals("dec.jpg", mois[1].captures.single().nom)
+        assertEquals("jan.jpg", mois[2].captures.single().nom)
+        assertEquals("sans.jpg", mois[3].captures.single().nom)
+    }
+
+    @Test
+    fun grouperParMois_entreesCroissantesDansLeMois() {
+        val captures = listOf(
+            HtmlCapture("soir.jpg", fiche = fiche(date = LocalDate.of(2026, 12, 8), heure = LocalTime.of(19, 30))),
+            HtmlCapture("matin.jpg", fiche = fiche(date = LocalDate.of(2026, 12, 8), heure = LocalTime.of(7, 45))),
+            HtmlCapture("veille.jpg", fiche = fiche(date = LocalDate.of(2026, 12, 7), heure = LocalTime.of(22, 0))),
+        )
+        val mois = RecapHtml.grouperParMois(captures)
+        assertEquals(listOf("veille.jpg", "matin.jpg", "soir.jpg"), mois.single().captures.map { it.nom })
+    }
+
+    @Test
+    fun grouperParMois_sansFiche_trieParDateDeCapture() {
+        val captures = listOf(
+            HtmlCapture("recent.jpg", dateCapture = LocalDate.of(2026, 12, 20)),
+            HtmlCapture("ancien.jpg", dateCapture = LocalDate.of(2026, 12, 1)),
+            HtmlCapture("inconnu.jpg"),
+        )
+        val mois = RecapHtml.grouperParMois(captures)
+        assertEquals(listOf("Sans date"), mois.map { it.libelle })
+        assertEquals(listOf("ancien.jpg", "recent.jpg", "inconnu.jpg"), mois.single().captures.map { it.nom })
+    }
+
+    @Test
+    fun render_moisCroissantsDansLeDocument() {
+        val html = RecapHtml.render(
+            titre = "t",
+            sections = listOf(HtmlSection(null, null, listOf(
+                HtmlCapture("dec.jpg", fiche = fiche(date = LocalDate.of(2026, 12, 8))),
+                HtmlCapture("nov.jpg", fiche = fiche(date = LocalDate.of(2026, 11, 4))),
+                HtmlCapture("sans.jpg"),
+            ))),
+            genereLe = "g",
+        )
+        val iNov = html.indexOf("Novembre 2026")
+        val iDec = html.indexOf("Décembre 2026")
+        val iSans = html.indexOf("Sans date")
+        assertTrue(iNov in 0 until iDec)
+        assertTrue(iDec in 0 until iSans)
+        assertTrue(html.indexOf("nov.jpg") < html.indexOf("dec.jpg"))
+    }
+
+    @Test
+    fun render_sansFiche_trieChronologiquementSansTitresDeMois() {
+        val html = RecapHtml.render(
+            titre = "t",
+            sections = listOf(HtmlSection(null, null, listOf(
+                HtmlCapture("recent.jpg", dateCapture = LocalDate.of(2026, 12, 20)),
+                HtmlCapture("ancien.jpg", dateCapture = LocalDate.of(2026, 12, 1)),
+            ))),
+            genereLe = "g",
+        )
+        assertTrue(html.indexOf("ancien.jpg") < html.indexOf("recent.jpg"))
+        assertFalse(html.contains("Sans date"))
+    }
 }

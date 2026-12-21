@@ -41,6 +41,15 @@ class NdfGroupeTest {
         assertEquals(emptyList<String>(), NdfGroupe.perimetre(listOf("x.jpg"), emptyMap(), emptyMap()))
     }
 
+    @Test
+    fun perimetre_groupeNdf_toutesLesCapturesSaufRefus() {
+        val pages = listOf("a.jpg", "b.jpg", "c.jpg")
+        val perimetre = NdfGroupe.perimetre(
+            pages, emptyMap(), mapOf("a.jpg" to "BREF RIEN"), refuses = setOf("c.jpg"), groupeNdf = true,
+        )
+        assertEquals(listOf("a.jpg", "b.jpg"), perimetre)
+    }
+
     // ------------------------------------------------------------------ propositions
 
     @Test
@@ -100,6 +109,14 @@ class NdfGroupeTest {
             nomsPris = listOf("2026-11-04_ESSO.jpg"),
         )
         assertEquals("2026-11-04_ESSO_2", p[0].nomPropose)
+    }
+
+    @Test
+    fun propositions_utilisentLaVilleDeLaFiche() {
+        val p = NdfGroupe.propositions(
+            listOf(CaptureNdfGroupe("IMG_1.jpg", texteEsso, ville = "La Ciotat")),
+        )
+        assertEquals("2026-11-04_LA-CIOTAT", p[0].nomPropose)
     }
 
     @Test

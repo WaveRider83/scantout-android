@@ -9,6 +9,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.ric.scantoutv5.receipt.DetectionNdf
+import com.ric.scantoutv5.receipt.NdfGroupe
+import com.ric.scantoutv5.receipt.NdfName
 import com.ric.scantoutv5.receipt.ReceiptClassifier
 import com.ric.scantoutv5.receipt.ReceiptParser
 import com.ric.scantoutv5.receipt.StatutFiche
@@ -18,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -204,18 +207,48 @@ object NdfAuto {
      * Chemin NDF complet : **OCR forcé** si le texte manque (indépendant de `auto_analyze`), puis
      * classification et **création automatique** de la fiche (statut « en cours »).
      *
+     * Dans un **groupe déclaré NDF** (ou descendant, cf. [GroupsStore.captureEstNdf]) : la fiche
+     * est écrite d'office même si le classifieur ne reconnaît pas un ticket (décision Ric
+     * 21/12/2026) et la capture est renommée `AAAA-MM-JJ_VILLE` (date du ticket, ville de la
+     * fiche, repli lieu). Hors groupe NDF, rien ne change : le classifieur décide.
+     *
      * Pause/reprise : on attend que la priorité utilisateur retombe avant l'OCR, puis **une seconde
      * fois** avant d'écrire la fiche — une capture prise ou ouverte entre-temps reste prioritaire.
      */
     suspend fun analyserCapture(context: Context, file: File): TicketFiche? = withContext(ndfDispatcher) {
         ForegroundGate.awaitResume("ndf")
+        val groupeNdf = GroupsStore.captureEstNdf(context, file.name)
         val texte = OcrSelectionStore.textOf(context, file.name)
             ?: run {
-                if (!ocrCaptureFile(context, file)) return@withContext null
+                val ocrOk = ocrCaptureFile(context, file)
+                if (!ocrOk && !groupeNdf) return@withContext null
                 OcrSelectionStore.textOf(context, file.name)
             }
-            ?: return@withContext null
-        detecterTexte(context, file.name, texte)
+            ?: if (groupeNdf) "" else return@withContext null
+        detecterTexte(context, file.name, texte, forceNdf = groupeNdf)
+    }
+
+    /**
+     * Créations de captures **hors caméra** (import, dérivé « Nouvelle capture ») : dans un
+     * groupe NDF, déclenche le même chemin que la caméra (fiche auto + renommage). Hors groupe
+     * NDF, sans effet. Le gate unique `docDetectMode != OFF` reste souverain : OFF = silence total.
+     */
+    fun surNouvelleCapture(context: Context, file: File) {
+        if (Settings.docDetectMode(context) == Settings.DOC_DETECT_OFF) return
+        val appCtx = context.applicationContext
+        if (!GroupsStore.captureEstNdf(appCtx, file.name)) return
+        detectionScope.launch {
+            ForegroundGate.awaitResume("ndf")
+            val t0 = System.currentTimeMillis()
+            BackgroundWork.begin("ndf")
+            try {
+                analyserCapture(appCtx, file)
+            } catch (e: Exception) {
+                android.util.Log.w("ScantoutNdf", "détection NDF échouée pour ${file.name}", e)
+            } finally {
+                BackgroundWork.end("ndf", System.currentTimeMillis() - t0)
+            }
+        }
     }
 
     /**
@@ -224,13 +257,21 @@ object NdfAuto {
      * La pause utilisateur est vérifiée ici, juste avant l'écriture : c'est le moment où la fiche
      * devient visible (badge + écran Notes de frais), donc celui qui ne doit jamais voler le
      * contrôle à une capture en cours ou à une capture ouverte (exigence Ric 10/12).
+     *
+     * @param forceNdf capture d'un groupe NDF : fiche écrite même sans ticket reconnu, puis
+     *   renommage auto `AAAA-MM-JJ_VILLE` (jamais rétroactif : la fiche existante court-circuite).
      */
-    private suspend fun detecterTexte(context: Context, captureName: String, texte: String): TicketFiche? {
+    private suspend fun detecterTexte(
+        context: Context,
+        captureName: String,
+        texte: String,
+        forceNdf: Boolean = false,
+    ): TicketFiche? {
         // Fiche déjà créée (ou refusée) : on ne réécrit jamais par-dessus le travail de l'utilisateur.
         if (TicketsStore.has(context, captureName)) return null
         if (NdfDetectStore.etat(context, captureName)?.statut == StatutNdf.REFUS) return null
         val detection: DetectionNdf = ReceiptClassifier.classer(texte)
-        if (!detection.estTicket) return null
+        if (!detection.estTicket && !forceNdf) return null
         ForegroundGate.awaitResume("ndf")
         // Une seule classification + un seul parse pour créer la fiche : l'OCR n'est pas relancé.
         // Réf. externe : n° de WO du rapport d'intervention déposé pour la date de la fiche.
@@ -241,7 +282,34 @@ object NdfAuto {
             refExterne = base.refExterne ?: refAuto(context, date),
         )
         ecrireFiche(context, captureName, fiche)
+        if (forceNdf) {
+            renommerAuto(context, captureName, texte, fiche)?.let { nouveau ->
+                android.util.Log.d("ScantoutNdf", "renommage auto NDF $captureName -> $nouveau")
+            }
+        }
         return fiche
+    }
+
+    /**
+     * Renommage auto `AAAA-MM-JJ_VILLE` d'une capture NDF : date du ticket (OCR, repli date photo),
+     * ville de la fiche (repli lieu d'en-tête), désambiguïsation `NdfGroupe.nomLibre` contre les
+     * noms déjà pris, puis [CaptureRename.rename] (fichier, `scans_opt`, `groups.json`,
+     * `tickets.json`, `ocr_selection.json`). Nom déjà au format ou date+lieu introuvables ⇒
+     * aucun renommage.
+     */
+    private fun renommerAuto(context: Context, captureName: String, texte: String, fiche: TicketFiche): String? {
+        if (NdfName.estNomNdf(captureName)) return null
+        val dir = CapturesStore.scansDir(context)
+        val file = File(dir, captureName)
+        if (!file.isFile) return null
+        val base = NdfName.proposer(texte, datePhoto(context, captureName), fiche.ville) ?: return null
+        val groups = GroupsStore.list(context)
+        val pris = (dir.list()?.toSet().orEmpty() + groups.flatMap { it.pages })
+            .map { NdfGroupe.baseDe(it) }.toSet()
+        val nom = NdfGroupe.nomLibre(base, pris)
+        val target = CaptureRename.rename(context, file, nom) ?: return null
+        bump()
+        return target.name
     }
 
     /**
