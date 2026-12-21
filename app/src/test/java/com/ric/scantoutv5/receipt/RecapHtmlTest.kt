@@ -186,6 +186,9 @@ class RecapHtmlTest {
         assertTrue(html.contains("0x02014b50"))
         assertTrue(html.contains("0x06054b50"))
         assertTrue(html.contains("0x0800"))
+        // Date/heure DOS valides dans les en-têtes (0 = 1980-00-00 invalide).
+        assertTrue(html.contains("dosDate"))
+        assertTrue(html.contains("dosTime"))
         assertTrue(html.contains("data-zip=\"D_cembre_2026\""))
     }
 

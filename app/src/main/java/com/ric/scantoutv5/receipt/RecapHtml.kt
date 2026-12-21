@@ -249,6 +249,10 @@ object RecapHtml {
       }
       function zipStore(fichiers) {
         var parts = [], central = [], offset = 0, n = fichiers.length;
+        // Date/heure DOS valides (0 = « 1980-00-00 », refusé par certains dézippeurs).
+        var now = new Date();
+        var dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+        var dosDate = ((Math.max(1980, now.getFullYear()) - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
         function entete(taille, sig) {
           var b = new Uint8Array(taille);
           new DataView(b.buffer).setUint32(0, sig, true);
@@ -261,8 +265,8 @@ object RecapHtml {
           dv.setUint16(4, 20, true);       // version nécessaire
           dv.setUint16(6, 0x0800, true);   // flag bit 11 : noms UTF-8
           dv.setUint16(8, 0, true);        // méthode 0 = store
-          dv.setUint16(10, 0, true);       // heure
-          dv.setUint16(12, 0, true);       // date
+          dv.setUint16(10, dosTime, true); // heure
+          dv.setUint16(12, dosDate, true); // date
           dv.setUint32(14, crc, true);
           dv.setUint32(18, data.length, true);
           dv.setUint32(22, data.length, true);
@@ -274,8 +278,8 @@ object RecapHtml {
           cv.setUint16(6, 20, true);       // version nécessaire
           cv.setUint16(8, 0x0800, true);   // flag bit 11
           cv.setUint16(10, 0, true);       // méthode store
-          cv.setUint16(12, 0, true);
-          cv.setUint16(14, 0, true);
+          cv.setUint16(12, dosTime, true);
+          cv.setUint16(14, dosDate, true);
           cv.setUint32(16, crc, true);
           cv.setUint32(20, data.length, true);
           cv.setUint32(24, data.length, true);
