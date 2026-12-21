@@ -79,7 +79,7 @@ object FichesMachines {
     // Aucun identifiant de champ n'est écrit ici : une base recréée en change, et ils donnent à qui
     // lit le code la structure privée de l'utilisateur. Chaque colonne est donc retrouvée par son
     // INTITULÉ sur la table réellement présente. Les noms CH_* qui suivent sont des RÔLES.
-    enum class Col { SN, NAME, HOSPITAL, PHONE, EMAIL, VAT, SIREN, SIRET, CONTRACT, MODELE,
+    enum class Col { SN, NAME, HOSPITAL, PHONE, EMAIL, VAT, SIREN, SIRET, CONTRACT, MODELE, GTIN,
                      WSTART, WEND, ATTENTION, ADDRLINE, STREET, CP, CITY, POSTNO, DISTRICT }
 
     /** Intitulés reconnus pour chaque rôle, du plus précis au plus vague. */
@@ -93,6 +93,7 @@ object FichesMachines {
         Col.SIRET to listOf("siret"),
         Col.SIREN to listOf("siren"),
         Col.CONTRACT to listOf("contrat", "contract"),
+        Col.GTIN to listOf("gtin", "code produit", "codes produit", "code s produit", "ean", "code barre", "product code"),
         Col.MODELE to listOf("modele", "model", "product", "produit"),
         Col.WSTART to listOf("wty start", "warranty start", "debut garantie", "garantie debut"),
         Col.WEND to listOf("wty end", "warranty end", "fin garantie", "garantie fin"),
@@ -388,12 +389,13 @@ object FichesMachines {
         return rowToClient(ctx, t, row)
     }
 
-    private fun columnFor(source: String, t: TableDef, c: Cols): String? {
+    internal fun columnFor(source: String, t: TableDef, c: Cols): String? {
         t.fields.firstOrNull { it.id == source }?.let { return it.id }
         val role = when (source) {
             "sn" -> Col.SN
-            "client_nom", "client", "name" -> Col.NAME
-            "modele" -> Col.MODELE
+            "client_nom", "client", "customer", "name" -> Col.NAME
+            "modele", "model", "model_mes", "modelmes" -> Col.MODELE
+            "gtin", "code_produit", "code_produits", "ean" -> Col.GTIN
             "tva" -> Col.VAT
             "telephone" -> Col.PHONE
             "adresse" -> Col.ADDRLINE

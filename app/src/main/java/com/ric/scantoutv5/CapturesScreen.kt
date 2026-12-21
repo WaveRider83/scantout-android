@@ -2225,6 +2225,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         dragOverGroupId = null
         dragOverPage = null
         dragOverExit = false
+        edgeScroll = 0
         dragGroupDesc = collectDescendants(id)
         dragPoint.value = handle?.center ?: groupBounds[id]?.center ?: Offset.Zero
         dragArmed = true
@@ -5247,7 +5248,7 @@ internal fun CaptureDetail(
             }
         }
 
-        // ---- Carte Fiche capture (repliée par défaut) ------------------------------------
+        // ---- Carte Fiche capture (toujours dépliée) --------------------------------------
         FicheCaptureSection(file = file, sn = captureSn)
 
         // Case « Justificatif NDF » : pour les captures que la détection auto n'a pas classées
@@ -5548,30 +5549,47 @@ private fun FicheCaptureSection(file: File, sn: String?) {
     val model = remember(rev) { FicheModelStore.byId(ctx, FicheModelStore.DEFAULT_CAPTURE_ID) }
     if (model == null) return
     val group = remember(file.name, rev) { GroupsStore.groupsOf(ctx, file.name).firstOrNull() }
-    val baseFields = remember(model) {
-        model.fields.filter { it.kind == FicheModelStore.KIND_BASE }.distinctBy { it.source }
+    // Sources proposées à « Rechercher par » : les champs liés du modèle courant, puis les mêmes
+    // sources de base que le dialogue « + Ajouter un champ » (modèle, champs personnalisés,
+    // colonnes des tables) — sans doublon.
+    val lookupSources = remember(model, rev) {
+        val duModele = model.fields
+            .filter { it.kind == FicheModelStore.KIND_BASE }
+            .map { com.ric.scantoutv5.wo.FieldSource(it.source, it.label, "Modèle") }
+        val custom = runCatching { com.ric.scantoutv5.wo.CustomFields.list(ctx) }
+            .getOrDefault(emptyList())
+            .map { com.ric.scantoutv5.wo.FieldSource(it.id, it.label, "Personnalisé") }
+        val autres = runCatching { com.ric.scantoutv5.wo.BaseSchema.all(ctx) }
+            .getOrDefault(emptyList())
+            .flatMap { t ->
+                t.fields.map { f ->
+                    com.ric.scantoutv5.wo.FieldSource(f.id, f.label.ifBlank { f.id }, "Table ${t.label}")
+                }
+            }
+        (duModele + com.ric.scantoutv5.wo.TemplateSources.ALL + custom + autres)
+            .distinctBy { it.id }
     }
     val persistKey = group?.id ?: file.name
     var lookupSource by remember(persistKey, rev) {
         mutableStateOf(
-            Settings.ficheLookupField(ctx, persistKey)?.takeIf { s -> baseFields.any { it.source == s } }
-                ?: baseFields.firstOrNull { it.source == "sn" }?.source
-                ?: baseFields.firstOrNull()?.source
+            Settings.ficheLookupField(ctx, persistKey)?.takeIf { s -> lookupSources.any { it.id == s } }
+                ?: lookupSources.firstOrNull { it.id == "sn" }?.id
+                ?: lookupSources.firstOrNull()?.id
         )
     }
-    val lookupField = baseFields.firstOrNull { it.source == lookupSource } ?: baseFields.firstOrNull()
-    var lookupValue by remember(file.name, lookupField?.source, sn) {
-        mutableStateOf(if (lookupField?.source == "sn") sn.orEmpty() else "")
+    val lookupField = lookupSources.firstOrNull { it.id == lookupSource } ?: lookupSources.firstOrNull()
+    var lookupValue by remember(file.name, lookupField?.id, sn) {
+        mutableStateOf(if (lookupField?.id == "sn") sn.orEmpty() else "")
     }
     val lookupValueTrim = lookupValue.trim()
     var lookup by remember { mutableStateOf<com.ric.scantoutv5.wo.FicheMachine?>(null) }
     var lookupChecked by remember { mutableStateOf(false) }
-    LaunchedEffect(lookupField?.source, lookupValueTrim, rev) {
+    LaunchedEffect(lookupField?.id, lookupValueTrim, rev) {
         lookupChecked = false
         lookup = if (lookupValueTrim.isEmpty()) null else withContext(Dispatchers.IO) {
             runCatching {
-                if (lookupField?.source == "sn") com.ric.scantoutv5.wo.FichesMachines.findBySn(ctx, lookupValueTrim)
-                else com.ric.scantoutv5.wo.FichesMachines.findByField(ctx, lookupField?.source.orEmpty(), lookupValueTrim)
+                if (lookupField?.id == "sn") com.ric.scantoutv5.wo.FichesMachines.findBySn(ctx, lookupValueTrim)
+                else com.ric.scantoutv5.wo.FichesMachines.findByField(ctx, lookupField?.id.orEmpty(), lookupValueTrim)
             }.getOrNull()
         }
         lookupChecked = true
@@ -5579,7 +5597,7 @@ private fun FicheCaptureSection(file: File, sn: String?) {
     // Sn retenu pour la résolution : celui de l'enregistrement trouvé, ou la valeur tapée si on
     // cherche par SN (comportement historique : le SN affiché même absent de la base).
     val effectiveSn = lookup?.sn?.takeIf { it.isNotBlank() }
-        ?: if (lookupField?.source == "sn") lookupValueTrim.takeIf { it.isNotEmpty() } else null
+        ?: if (lookupField?.id == "sn") lookupValueTrim.takeIf { it.isNotEmpty() } else null
     val free = remember(group?.id, rev) { FicheFreeValues.of(ctx, group?.id) }
     val values = remember(model, effectiveSn, lookup, free, rev) {
         FicheExport.valuesFor(ctx, model, effectiveSn, lookup, free)
@@ -5638,18 +5656,18 @@ private fun FicheCaptureSection(file: File, sn: String?) {
                                 modifier = Modifier.size(18.dp))
                         }
                         DropdownMenu(expanded = lookupMenuOpen, onDismissRequest = { lookupMenuOpen = false }) {
-                            baseFields.forEach { f ->
+                            lookupSources.forEach { f ->
                                 DropdownMenuItem(
                                     text = { Text(f.label) },
-                                    leadingIcon = if (f.source == lookupField.source) {
+                                    leadingIcon = if (f.id == lookupField.id) {
                                         { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
                                     } else null,
                                     onClick = {
                                         lookupMenuOpen = false
-                                        if (f.source != lookupSource) {
-                                            lookupSource = f.source
-                                            Settings.setFicheLookupField(ctx, persistKey, f.source)
-                                            lookupValue = if (f.source == "sn") sn.orEmpty() else ""
+                                        if (f.id != lookupSource) {
+                                            lookupSource = f.id
+                                            Settings.setFicheLookupField(ctx, persistKey, f.id)
+                                            lookupValue = if (f.id == "sn") sn.orEmpty() else ""
                                         }
                                     }
                                 )
