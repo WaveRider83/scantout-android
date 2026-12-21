@@ -152,9 +152,9 @@ object RecapHtml {
     .ocrbloc .copy.ok { background: #dcfce7; border-color: #86efac; color: #166534; }
     .ocrbloc pre.ocr { padding-right: 80px; }
     img.zoomable { cursor: zoom-in; }
-    .dl { display: inline-block; margin: 4px 0 0; padding: 3px 9px; font-size: 11px; line-height: 1.4;
-          color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 6px;
-          text-decoration: none; }
+    .dl { display: inline-block; align-self: flex-start; margin: 4px 0 0; padding: 3px 9px; font-size: 11px;
+          line-height: 1.4; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4;
+          border-radius: 6px; text-decoration: none; }
     .dl:hover { background: #ccfbf1; }
     .dlbar { margin: 0 0 14px; font-size: 12px; }
     .dlbar a { font-weight: 600; }
@@ -470,8 +470,11 @@ object RecapHtml {
     .groupe-notes { margin: -4px 0 10px; color: #4b5563; font-size: 13px; font-style: italic; }
     .carte { display: flex; gap: 14px; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px;
              padding: 12px; margin-bottom: 12px; }
-    .carte img { width: 240px; max-width: 40%; height: auto; border-radius: 8px; object-fit: contain;
-                 background: #f3f4f6; align-self: flex-start; }
+    .carte .media { width: 240px; max-width: 40%; flex: 0 0 auto; display: flex; flex-direction: column;
+                    align-items: flex-start; gap: 4px; align-self: flex-start; }
+    .carte .media img { width: 100%; height: auto; border-radius: 8px; object-fit: contain;
+                        background: #f3f4f6; display: block; }
+    .carte .media .dl { align-self: flex-start; }
     .infos { flex: 1; min-width: 0; }
     .nom { font-weight: 600; font-size: 14px; margin-bottom: 6px; word-break: break-word; }
     .infos table { border-collapse: collapse; font-size: 13px; }
@@ -487,6 +490,10 @@ object RecapHtml {
     .alerte { color: #b91c1c; font-size: 13px; margin-top: 6px; }
     pre.ocr { white-space: pre-wrap; word-break: break-word; margin: 4px 0 0; max-height: 280px; overflow: auto;
           background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; font-size: 12px; }
+    @media (max-width: 560px) {
+      .carte { flex-direction: column; }
+      .carte .media { width: 100%; max-width: 100%; }
+    }
     @media print { body { background: #fff; padding: 0; } .carte, .totaux { break-inside: avoid; } }
     """ + CSS_UI
 
@@ -652,7 +659,9 @@ object RecapHtml {
     /** Une carte du récap (image + informations + notes + OCR replié). */
     private fun carteHtml(c: HtmlCapture, titre: String): String = buildString {
         append("<article class=\"carte\">\n")
-        appendImage(c)
+        // Image + lien « Télécharger » dans UNE colonne (.media) : sans ce conteneur, le lien
+        // devenait un troisième enfant flex de .carte et occupait une colonne à lui seul.
+        appendMedia(c)
         append("<div class=\"infos\">\n<div class=\"nom\">").append(echapper(c.nom)).append("</div>\n")
         appendValid(titre, c.nom)
         val f = c.fiche
@@ -735,6 +744,17 @@ object RecapHtml {
         append("<label class=\"valid\"><input type=\"checkbox\" class=\"validbox\" data-cle=\"")
             .append(echapper("valid_$titre|$nom"))
             .append("\" onchange=\"sValid(this)\"> Validée</label>\n")
+    }
+
+    /**
+     * Colonne média d'une carte NDF : l'image et son lien « Télécharger » empilés dans un même
+     * enfant flex (`div.media`) pour que `.infos` reste la deuxième et dernière colonne.
+     */
+    private fun StringBuilder.appendMedia(c: HtmlCapture) {
+        if (c.imageDataUri.isNullOrBlank()) return
+        append("<div class=\"media\">\n")
+        appendImage(c)
+        append("</div>\n")
     }
 
     /**

@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -52,6 +53,8 @@ import com.ric.scantoutv5.GroupsStore
 import com.ric.scantoutv5.NdfAuto
 import com.ric.scantoutv5.NdfDetectStore
 import com.ric.scantoutv5.OcrSelectionStore
+import com.ric.scantoutv5.ShareFormatDialog
+import com.ric.scantoutv5.ShareSection
 import com.ric.scantoutv5.StatutNdf
 import com.ric.scantoutv5.TicketsStore
 import kotlinx.coroutines.Dispatchers
@@ -104,6 +107,8 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
     var editeurGroupe by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf(false) }
     var analyseEnCours by remember { mutableStateOf(false) }
+    var moisPartage by remember { mutableStateOf<RecapMois?>(null) }
+    var doublonsOuverts by remember { mutableStateOf(false) }
 
     // Rattrapage NDF (fiche + nom des captures déjà présentes) quand le groupe est déclaré NDF.
     // [NdfAuto.revision] change dès qu'une fiche ou un nom automatisé arrive (backfill en fond) :
@@ -145,6 +150,18 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
     val mois = remember(data) { RecapNdf.grouperParMois(data?.entrees.orEmpty()) }
     val applicables = remember(data) { data?.propositions?.filter { it.aAppliquer }.orEmpty() }
     val nonProposables = remember(data) { data?.propositions?.count { it.nomPropose == null } ?: 0 }
+    val groupesDoublons = remember(data) {
+        NdfDoublons.doublons(data?.entrees?.associate { it.nom to it.fiche }.orEmpty())
+    }
+
+    if (doublonsOuverts) {
+        DoublonsNdfEcran(
+            groupes = groupesDoublons,
+            onClose = { doublonsOuverts = false },
+            onResolu = { reload++ },
+        )
+        return
+    }
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -231,6 +248,12 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
             LazyColumn(Modifier.fillMaxSize()) {
                 item(key = "totaux-groupe") {
                     TotauxGroupeCompact(totaux)
+                }
+
+                if (groupesDoublons.isNotEmpty()) {
+                    item(key = "grp-doublons") {
+                        BanniereDoublons(groupesDoublons) { doublonsOuverts = true }
+                    }
                 }
 
                 if (applicables.isNotEmpty()) {
@@ -327,6 +350,17 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                IconButton(
+                                    onClick = { moisPartage = rm },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Share,
+                                        contentDescription = "Partager ${RecapNdf.libelleMois(rm.mois)}",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                         items(rm.entrees, key = { "grp-${it.nom}" }) { e ->
@@ -343,6 +377,25 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                 item(key = "bas") { Spacer(Modifier.height(24.dp)) }
             }
         }
+    }
+
+    // Partage limité à un mois du récap du groupe : une seule section « <groupe> — <mois> ».
+    moisPartage?.let { rm ->
+        val dirScans = CapturesStore.scansDir(context)
+        val fichiers = rm.entrees.mapNotNull { e -> File(dirScans, e.nom).takeIf { it.isFile } }
+        val groupeNom = data?.nomGroupe?.takeIf { it.isNotBlank() }
+        val titreSection = listOfNotNull(groupeNom, RecapNdf.libelleMois(rm.mois)).joinToString(" — ")
+        ShareFormatDialog(
+            files = fichiers,
+            sectionsOverride = listOf(
+                ShareSection(
+                    titreSection,
+                    "${rm.entrees.size} fiche(s) · ${euros(rm.totaux().ttc)} TTC",
+                    fichiers,
+                ),
+            ),
+            onDismiss = { moisPartage = null },
+        )
     }
 
     if (confirmation) {

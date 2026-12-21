@@ -12,9 +12,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
-/** Bouton copier discret pour trailingIcon de champ texte : icône fine, copie la valeur dans le presse-papier. */
+/**
+ * Bouton copier discret pour trailingIcon de champ texte : icône fine, copie la valeur dans le
+ * presse-papier. [label] personnalise la description d'accessibilité (« Copier Date »…) ;
+ * [buttonSize] / [iconSize] permettent une variante compacte (champs denses, fiche NDF).
+ */
 @Composable
-fun CopyIconButton(modifier: Modifier = Modifier, text: String) {
+fun CopyIconButton(
+    modifier: Modifier = Modifier,
+    text: String,
+    label: String = "Copier",
+    buttonSize: androidx.compose.ui.unit.Dp = 48.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 16.dp,
+) {
     val context = LocalContext.current
     IconButton(onClick = {
         if (text.isNotEmpty()) {
@@ -22,11 +32,11 @@ fun CopyIconButton(modifier: Modifier = Modifier, text: String) {
             cm.setPrimaryClip(ClipData.newPlainText("texte", text))
             AppToast.post("Copié")
         }
-    }, modifier = modifier.size(48.dp)) {
+    }, modifier = modifier.size(buttonSize)) {
         Icon(
             Icons.Default.ContentCopy,
-            contentDescription = "Copier",
-            modifier = Modifier.size(16.dp),
+            contentDescription = label,
+            modifier = Modifier.size(iconSize),
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
         )
     }

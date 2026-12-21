@@ -21,11 +21,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +64,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import com.ric.scantoutv5.AppToast
+import com.ric.scantoutv5.NdfAuto
 import com.ric.scantoutv5.ShareFormatDialog
 import com.ric.scantoutv5.ShareSection
 
@@ -80,6 +82,10 @@ import com.ric.scantoutv5.ShareSection
  *
  * Source de vérité : `TicketsStore` (fiches) + `OcrSelectionStore` (notes de capture, rotations,
  * recadrages). Aucune analyse OCR n'est lancée ici, aucune fiche n'est créée ni renommée.
+ *
+ * L'ancien écran « Notes de frais » (classement OCR de toutes les captures) a été retiré
+ * (retour Ric 21/12/2026) : ce récap est l'unique vue NDF. Les doublons de fiches sont signalés
+ * par une bannière ([NdfDoublons]) et chaque titre de mois porte son bouton de partage.
  */
 @Composable
 fun RecapNdfScreen(onClose: () -> Unit) {
@@ -89,11 +95,12 @@ fun RecapNdfScreen(onClose: () -> Unit) {
     var rotations by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var crops by remember { mutableStateOf<Map<String, FloatArray>>(emptyMap()) }
     var reload by remember { mutableIntStateOf(0) }
-    // Fiche NDF ouverte (nom de capture) / écran de classement OCR des captures.
+    // Fiche NDF ouverte (nom de capture) / import WO / partage d'un mois / gestion des doublons.
     var ficheOuverte by remember { mutableStateOf<String?>(null) }
-    var classement by remember { mutableStateOf(false) }
     var importerWo by remember { mutableStateOf(false) }
     var showShare by remember { mutableStateOf(false) }
+    var moisPartage by remember { mutableStateOf<RecapMois?>(null) }
+    var doublonsOuverts by remember { mutableStateOf(false) }
     var purgerEnCours by remember { mutableStateOf(false) }
     var confirmerPurge by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -125,14 +132,6 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                 captureName = nom,
                 onClose = { ficheOuverte = null; reload++ },
             )
-        }
-        return
-    }
-    // Classement OCR des captures (écran historique) : accessible depuis cet écran, même jeu de
-    // données, aucun second « monde » NDF.
-    if (classement) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            ReceiptScreen(onClose = { classement = false; reload++ })
         }
         return
     }
@@ -190,8 +189,40 @@ fun RecapNdfScreen(onClose: () -> Unit) {
         )
     }
 
+    // Partage limité à un mois (bouton sur le titre du mois) : même dialogue que le partage
+    // global, une seule section.
+    moisPartage?.let { rm ->
+        val dirScans = CapturesStore.scansDir(context)
+        val fichiers = rm.entrees.mapNotNull { e -> File(dirScans, e.nom).takeIf { it.isFile } }
+        ShareFormatDialog(
+            files = fichiers,
+            sectionsOverride = listOf(
+                ShareSection(
+                    RecapNdf.libelleMois(rm.mois),
+                    "${rm.entrees.size} fiche(s) · ${euros(rm.totaux().ttc)} TTC",
+                    fichiers,
+                ),
+            ),
+            onDismiss = { moisPartage = null },
+        )
+    }
+
     val totaux = remember(entrees) { RecapNdf.totaux(entrees) }
     val mois = remember(entrees) { RecapNdf.grouperParMois(entrees) }
+    val groupesDoublons = remember(entrees) {
+        NdfDoublons.doublons(entrees.associate { it.nom to it.fiche })
+    }
+
+    if (doublonsOuverts) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            DoublonsNdfEcran(
+                groupes = groupesDoublons,
+                onClose = { doublonsOuverts = false },
+                onResolu = { reload++ },
+            )
+        }
+        return
+    }
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -223,9 +254,6 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                 IconButton(onClick = { showShare = true }, enabled = entrees.isNotEmpty()) {
                     Icon(Icons.Default.Share, contentDescription = "Partager le récap (format au choix)")
                 }
-                IconButton(onClick = { classement = true }) {
-                    Icon(Icons.Default.RequestQuote, contentDescription = "Analyse des captures")
-                }
             }
             HorizontalDivider()
 
@@ -246,6 +274,11 @@ fun RecapNdfScreen(onClose: () -> Unit) {
             }
 
             LazyColumn(Modifier.fillMaxSize()) {
+                if (groupesDoublons.isNotEmpty()) {
+                    item(key = "doublons") {
+                        BanniereDoublons(groupesDoublons) { doublonsOuverts = true }
+                    }
+                }
                 item(key = "totaux-globaux") {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                         TotauxCard(titre = "Total du récap", t = totaux, detailPaiement = true)
@@ -268,6 +301,17 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            IconButton(
+                                onClick = { moisPartage = rm },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = "Partager ${RecapNdf.libelleMois(rm.mois)}",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         TotauxCard(titre = "Totaux du mois", t = rm.totaux(), detailPaiement = false)
                     }
@@ -478,4 +522,253 @@ private fun euros(v: Double?): String = v?.let { String.format(Locale.FRANCE, "%
 
 private fun pourcent(v: Double): String =
     (if (v == v.toLong().toDouble()) v.toLong().toString() else String.format(Locale.FRANCE, "%.1f", v)) + " %"
+
+// ------------------------------------------------------------------ doublons NDF
+
+/** Bannière discrète signalant les fiches NDF en double ; un tap ouvre la gestion des doublons. */
+@Composable
+internal fun BanniereDoublons(groupes: List<GroupeDoublon>, onOpen: () -> Unit) {
+    if (groupes.isEmpty()) return
+    val n = groupes.sumOf { it.captures.size - 1 }
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable(onClick = onOpen),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Default.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "$n doublon(s) NDF",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+                Text(
+                    "Même date · montant · lieu ou même référence — toucher pour fusionner ou supprimer.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+        }
+    }
+}
+
+private enum class ActionDoublon { FUSIONNER, SUPPRIMER }
+
+/**
+ * Écran « Doublons NDF » : liste chaque groupe de fiches en double (raison, captures avec nom,
+ * date·heure, lieu, TTC, réf., statut) et propose **Fusionner** (complète la fiche gardée avec
+ * les champs vides des autres) ou **Supprimer les fiches en double** (ne garde qu'une fiche).
+ *
+ * Ce qui est écrit : la fiche conservée est mise à jour, les autres fiches sortent de
+ * `tickets.json` (`.bak` automatique par [TicketsStore]) et ces captures sont marquées
+ * `REFUS` ([NdfAuto.refuser]) pour qu'aucune analyse/partage ne recrée de fiche. **Aucune image
+ * n'est supprimée du disque** et aucune capture n'est retirée de son groupe.
+ */
+@Composable
+internal fun DoublonsNdfEcran(
+    groupes: List<GroupeDoublon>,
+    onClose: () -> Unit,
+    onResolu: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf<Pair<GroupeDoublon, ActionDoublon>?>(null) }
+    BackHandler { onClose() }
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("Doublons NDF", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        "${groupes.size} groupe(s) · aucune image supprimée du disque",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            HorizontalDivider()
+            if (groupes.isEmpty()) {
+                Text(
+                    "Aucun doublon NDF.",
+                    Modifier.padding(24.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                return@Column
+            }
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(groupes, key = { it.cle }) { g ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                if (g.raison == RaisonDoublon.REFERENCE) "Même référence externe"
+                                else "Même date, montant et lieu",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.tertiary,
+                            )
+                            g.captures.forEach { (nom, f) ->
+                                Column {
+                                    Text(
+                                        nom,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val detail = listOfNotNull(
+                                        dateHeure(f),
+                                        f.lieu?.takeIf { it.isNotBlank() },
+                                        f.ttc?.let { euros(it) },
+                                        f.refExterne?.takeIf { it.isNotBlank() }?.let { "réf. $it" },
+                                        if (f.statut == StatutFiche.EN_COURS) "en cours" else "dispo",
+                                    ).joinToString(" · ")
+                                    Text(
+                                        detail,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { pending = g to ActionDoublon.FUSIONNER }) {
+                                    Text("Fusionner")
+                                }
+                                TextButton(onClick = { pending = g to ActionDoublon.SUPPRIMER }) {
+                                    Text("Supprimer les fiches en double")
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "bas") { Spacer(Modifier.height(24.dp)) }
+            }
+        }
+    }
+    pending?.let { (groupe, action) ->
+        ConfirmationDoublon(
+            groupe = groupe,
+            action = action,
+            onDismiss = { pending = null },
+            onConfirmer = { gardee ->
+                pending = null
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val autres = groupe.captures.filter { it.first != gardee }.map { it.second }
+                            if (action == ActionDoublon.FUSIONNER) {
+                                val actuelle = TicketsStore.load(context)
+                                val base = actuelle[gardee] ?: groupe.captures.first { it.first == gardee }.second
+                                TicketsStore.put(context, gardee, NdfDoublons.fusionner(base, autres))
+                            }
+                            // Capture conservée, image intacte ; les autres captures sont refusées :
+                            // leur fiche sort de `tickets.json` et la détection ne la recrée plus.
+                            groupe.captures.filter { it.first != gardee }.forEach { (nom, _) ->
+                                NdfAuto.refuser(context, nom)
+                            }
+                            true
+                        }.getOrDefault(false)
+                    }
+                    AppToast.post(if (ok) "Doublon résolu" else "Échec — doublon non résolu")
+                    onResolu()
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ConfirmationDoublon(
+    groupe: GroupeDoublon,
+    action: ActionDoublon,
+    onDismiss: () -> Unit,
+    onConfirmer: (String) -> Unit,
+) {
+    var gardee by remember(groupe.cle) { mutableStateOf(groupe.captures.first().first) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (action == ActionDoublon.FUSIONNER) "Fusionner les fiches ?"
+                else "Supprimer les fiches en double ?"
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    if (action == ActionDoublon.FUSIONNER)
+                        "La fiche conservée est complétée par les champs vides des autres ; elle garde son statut et ses notes. Les autres fiches sont supprimées."
+                    else
+                        "Une seule fiche est conservée ; les autres fiches sont supprimées."
+                )
+                Text("Fiche conservée :", style = MaterialTheme.typography.labelMedium)
+                groupe.captures.forEach { (nom, f) ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { gardee = nom },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = gardee == nom, onClick = { gardee = nom })
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                nom,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${dateHeure(f)} · ${f.ttc?.let { euros(it) } ?: "montant ?"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "Aucune image n'est supprimée du disque ; les captures en trop sont marquées refusées. Backup tickets.json (.bak) écrit avant modification.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirmer(gardee) }) {
+                Text(if (action == ActionDoublon.FUSIONNER) "Fusionner" else "Supprimer")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },
+    )
+}
 

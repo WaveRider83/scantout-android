@@ -151,6 +151,51 @@ class RecapHtmlTest {
     }
 
     @Test
+    fun carte_limageEtLeLienDansUnMemeMedia_infosEnDeuxiemeColonne() {
+        val html = RecapHtml.render(
+            titre = "x",
+            sections = listOf(HtmlSection(null, null, listOf(
+                HtmlCapture("a.jpg", imageDataUri = "data:image/jpeg;base64,AAAA", fiche = fiche()),
+            ))),
+            genereLe = "g",
+        )
+        // Structure : .carte > .media > img, puis .media > a.dl, puis .infos (2e colonne).
+        val iCarte = html.indexOf("<article class=\"carte\">")
+        val iMedia = html.indexOf("<div class=\"media\">", iCarte)
+        val iImg = html.indexOf("<img class=\"zoomable\"", iMedia)
+        val iDl = html.indexOf("<a class=\"dl\"", iImg)
+        val iInfos = html.indexOf("<div class=\"infos\">", iDl)
+        assertTrue(iCarte in 0 until iMedia)
+        assertTrue(iMedia in 0 until iImg)
+        assertTrue(iImg in 0 until iDl)
+        assertTrue(iDl in 0 until iInfos)
+        // Le lien est fermé et .media refermé avant .infos (pas de 3e colonne dans .carte).
+        val entreDlEtInfos = html.substring(iDl, iInfos)
+        assertTrue(entreDlEtInfos.contains("</a>"))
+        assertTrue(entreDlEtInfos.contains("</div>"))
+        // Le CSS place .media en colonne et le lien aligné à gauche (pas pleine largeur).
+        assertTrue(html.contains(".carte .media {"))
+        assertTrue(html.contains(".carte .media img { width: 100%;"))
+        assertTrue(html.contains(".carte .media .dl { align-self: flex-start; }"))
+        assertTrue(html.contains("align-self: flex-start;"))
+    }
+
+    @Test
+    fun renderCapture_gardeLeLienSousLImageDansLaColonne() {
+        val html = RecapHtml.renderCapture(
+            titre = "x",
+            sections = listOf(HtmlSection(null, null, listOf(
+                HtmlCapture("a.jpg", imageDataUri = "data:image/jpeg;base64,AAAA"),
+            ))),
+            genereLe = "g",
+        )
+        assertFalse(html.contains("<div class=\"media\">"))
+        val iImg = html.indexOf("<img class=\"zoomable\"")
+        val iDl = html.indexOf("<a class=\"dl\"", iImg)
+        assertTrue(iImg >= 0 && iDl > iImg)
+    }
+
+    @Test
     fun laBarreProposeLeTelechargementDeToutesLesImagesDuGroupe() {
         val html = RecapHtml.render(
             titre = "x",

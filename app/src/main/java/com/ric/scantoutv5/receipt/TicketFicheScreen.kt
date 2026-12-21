@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ric.scantoutv5.CaptureNotes
 import com.ric.scantoutv5.CapturesStore
+import com.ric.scantoutv5.CopyIconButton
 import com.ric.scantoutv5.ForegroundPriority
 import com.ric.scantoutv5.GroupsStore
 import com.ric.scantoutv5.NdfAuto
@@ -411,6 +412,7 @@ private fun FicheEditor(
                     onChange(fiche.copy(date = it.trim().takeIf { s -> s.isNotEmpty() }?.let { s -> runCatching { LocalDate.parse(s) }.getOrNull() }))
                 },
                 label = { Text("Date (AAAA-MM-JJ)") },
+                trailingIcon = copieSiVide(dateText, "Date"),
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
@@ -421,6 +423,7 @@ private fun FicheEditor(
                     onChange(fiche.copy(heure = it.trim().takeIf { s -> s.isNotEmpty() }?.let { s -> runCatching { LocalTime.parse(s) }.getOrNull() }))
                 },
                 label = { Text("Heure (HH:mm)") },
+                trailingIcon = copieSiVide(heureText, "Heure"),
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
@@ -429,16 +432,19 @@ private fun FicheEditor(
             value = fiche.lieu.orEmpty(),
             onValueChange = { onChange(fiche.copy(lieu = it.takeIf { v -> v.isNotBlank() })) },
             label = { Text("Lieu") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            trailingIcon = copieSiVide(fiche.lieu.orEmpty(), "Lieu"),
         )
         OutlinedTextField(
             value = fiche.ville.orEmpty(),
             onValueChange = { onChange(fiche.copy(ville = it.takeIf { v -> v.isNotBlank() })) },
             label = { Text("Ville") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            trailingIcon = copieSiVide(fiche.ville.orEmpty(), "Ville"),
         )
         OutlinedTextField(
             value = fiche.type.orEmpty(),
             onValueChange = { onChange(fiche.copy(type = it.takeIf { v -> v.isNotBlank() })) },
             label = { Text("Type") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            trailingIcon = copieSiVide(fiche.type.orEmpty(), "Type"),
         )
         OutlinedTextField(
             value = ttcText,
@@ -447,6 +453,7 @@ private fun FicheEditor(
                 onChange(fiche.copy(ttc = parseDouble(it)))
             },
             label = { Text("Montant TTC (€)") },
+            trailingIcon = copieSiVide(ttcText, "Montant TTC"),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -500,11 +507,13 @@ private fun FicheEditor(
             value = fiche.refExterne.orEmpty(),
             onValueChange = { onChange(fiche.copy(refExterne = it.takeIf { v -> v.isNotBlank() })) },
             label = { Text("Référence externe") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            trailingIcon = copieSiVide(fiche.refExterne.orEmpty(), "Référence"),
         )
         OutlinedTextField(
             value = fiche.noteAnomalie.orEmpty(),
             onValueChange = { onChange(fiche.copy(noteAnomalie = it.takeIf { v -> v.isNotBlank() })) },
             label = { Text("Note d'anomalie") }, modifier = Modifier.fillMaxWidth(),
+            trailingIcon = copieSiVide(fiche.noteAnomalie.orEmpty(), "Note d'anomalie"),
         )
 
         // Notes dynamiques de la capture : lignes nom facultatif + valeur libre. Stockées avec
@@ -539,6 +548,20 @@ private fun FicheEditor(
         }
         TextButton(onClick = { onChampsChange(champs + TicketChamp(nom = null, valeur = "")) }) {
             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une note")
+        }
+    }
+}
+
+/**
+ * Bouton copie compact (40 dp / icône 18 dp) accroché à droite d'un champ NDF quand sa valeur est
+ * non vide — discret, il ne prend pas le focus du champ et copie exactement le texte affiché
+ * (date ISO `AAAA-MM-JJ`, heure `HH:mm`, texte saisi).
+ */
+@Composable
+private fun copieSiVide(valeur: String, champ: String): (@Composable () -> Unit) {
+    return {
+        if (valeur.isNotBlank()) {
+            CopyIconButton(text = valeur, label = "Copier $champ", buttonSize = 40.dp, iconSize = 18.dp)
         }
     }
 }
