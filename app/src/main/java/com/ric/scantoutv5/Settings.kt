@@ -55,7 +55,6 @@ object Settings {
     /** Jeu d'images du partage (une app tierce) et de la synchro locale (dossier SAF). */
     private const val KEY_SHARE_IMAGE_SET = "share_image_set"
     private const val KEY_EXPORT_IMAGE_SET = "export_image_set"
-    private const val KEY_OVERLAY_RIGID = "overlay_rigid_prior"
 
     /** Détection document : 0 = OFF (défaut), 1 = OpenCV, 2 = ML Kit. */
     const val DOC_DETECT_OFF = 0
@@ -395,17 +394,6 @@ object Settings {
     }
 
     /** Sensibilité de détection de contours OCV : 0 = Faible, 1 = Normale (défaut), 2 = Élevée. */
-    /**
-     * Prior de forme rigide de l'overlay (P3) — **flag de terrain, OFF par défaut** : le tracker
-     * reste alors exactement celui validé en P2. À retirer du code après la session S22/S25
-     * (décision Ric, plan #198).
-     */
-    fun overlayRigidPrior(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_OVERLAY_RIGID, false)
-
-    fun setOverlayRigidPrior(context: Context, value: Boolean) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_OVERLAY_RIGID, value).apply()
-
     fun barcodesEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BARCODES, true)
 

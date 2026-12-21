@@ -5,7 +5,9 @@ import com.ric.scantoutv5.theme.Rayons
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,18 +22,27 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.ManageSearch
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Save
 import android.widget.Toast
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -107,6 +118,7 @@ fun TicketFicheScreen(
     var champsDirty by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expanded by remember { mutableStateOf<String?>(null) }
     var dirty by remember { mutableStateOf(false) }
+    var menuFiche by remember { mutableStateOf(false) }
     var rotations by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var crops by remember { mutableStateOf<Map<String, FloatArray>>(emptyMap()) }
 
@@ -236,14 +248,19 @@ fun TicketFicheScreen(
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = { close() }) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
                 }
                 Column(Modifier.weight(1f)) {
-                    Text("Fiche NDF", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Fiche NDF",
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Text(
                         if (captureName != null) captureName else "Groupe · ${names.size} capture(s)",
                         style = MaterialTheme.typography.labelSmall,
@@ -252,8 +269,43 @@ fun TicketFicheScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = { persist() }) {
-                    Icon(Icons.Outlined.Save, contentDescription = "Enregistrer")
+                FilledTonalButton(
+                    onClick = { persist() },
+                    enabled = dirty || champsDirty.isNotEmpty(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(40.dp),
+                ) {
+                    Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Enregistrer", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                if (captureName != null) {
+                    Box {
+                        IconButton(modifier = Modifier.size(48.dp), onClick = { menuFiche = true }) {
+                            Icon(
+                                Icons.Outlined.MoreVert,
+                                contentDescription = "Options de la fiche NDF",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        DropdownMenu(expanded = menuFiche, onDismissRequest = { menuFiche = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Supprimer la fiche (refus)") },
+                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
+                                colors = MenuDefaults.itemColors(
+                                    textColor = MaterialTheme.colorScheme.error,
+                                    leadingIconColor = MaterialTheme.colorScheme.error,
+                                ),
+                                onClick = {
+                                    menuFiche = false
+                                    val nom = captureName
+                                    fiches = fiches - nom
+                                    NdfAuto.refuser(context, nom)
+                                    onClose()
+                                },
+                            )
+                        }
+                    }
                 }
             }
             HorizontalDivider()
@@ -265,7 +317,12 @@ fun TicketFicheScreen(
                 return@Column
             }
             if (fiches.isEmpty()) {
-                Text("Aucune capture NDF dans ce groupe.", Modifier.padding(24.dp))
+                Text(
+                    "Aucun ticket dans ce groupe.",
+                    Modifier.padding(24.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 return@Column
             }
 
@@ -275,69 +332,109 @@ fun TicketFicheScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TotauxCard(totaux)
-                fiches.keys.forEach { name ->
-                    val fiche = fiches.getValue(name)
-                    val ouvert = expanded == name
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            Modifier.weight(1f).clickable { expanded = if (ouvert) null else name },
+                if (names.size > 1) {
+                    // Mode groupe : une ligne par fiche (date · lieu · montant + statut), actions dans ⋮.
+                    fiches.keys.forEach { name ->
+                        val fiche = fiches.getValue(name)
+                        val ouvert = expanded == name
+                        var ligneMenu by remember(name) { mutableStateOf(false) }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { expanded = if (ouvert) null else name }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                listOfNotNull(
-                                    fiche.date?.toString() ?: name,
-                                    fiche.lieu,
-                                    fiche.type,
-                                ).joinToString(" · "),
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                fiche.ttc?.let { Formats.euros(it) } ?: "montant ?",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            // Statut de la fiche : « en cours » (créée automatiquement, pas encore
-                            // relue) → « dispo » (relue, prête pour la note de frais).
-                            Text(
-                                if (fiche.statut == StatutFiche.EN_COURS) "en cours" else "dispo",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = if (fiche.statut == StatutFiche.EN_COURS) {
-                                    MaterialTheme.colorScheme.tertiary
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                            )
-                        }
-                        // Refus manuel = suppression de la fiche : elle sort de `tickets.json` et la
-                        // détection ne la recréera plus (mémorisé en REFUS par NdfAuto).
-                        IconButton(onClick = {
-                            fiches = fiches - name
-                            NdfAuto.refuser(context, name)
-                            if (expanded == name) expanded = null
-                        }) {
-                            Icon(
-                                Icons.Outlined.DeleteOutline,
-                                contentDescription = "Supprimer la fiche (refus)",
-                                tint = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                        if (names.size > 1) {
-                            IconButton(onClick = { expanded = if (ouvert) null else name }) {
-                                Icon(
-                                    if (ouvert) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                    contentDescription = if (ouvert) "Replier" else "Déplier la fiche",
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    listOfNotNull(
+                                        fiche.date?.toString() ?: name,
+                                        fiche.lieu,
+                                        fiche.ttc?.let { Formats.euros(it) } ?: "montant ?",
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                // Statut de la fiche : « en cours » (créée automatiquement, pas encore
+                                // relue) → « dispo » (relue, prête pour la note de frais).
+                                Text(
+                                    if (fiche.statut == StatutFiche.EN_COURS) "en cours" else "dispo",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (fiche.statut == StatutFiche.EN_COURS) {
+                                        MaterialTheme.colorScheme.tertiary
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
                                 )
                             }
+                            Icon(
+                                if (ouvert) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = if (ouvert) "Replier la fiche" else "Déplier la fiche",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Box {
+                                IconButton(modifier = Modifier.size(48.dp), onClick = { ligneMenu = true }) {
+                                    Icon(
+                                        Icons.Outlined.MoreVert,
+                                        contentDescription = "Actions sur la fiche",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                DropdownMenu(expanded = ligneMenu, onDismissRequest = { ligneMenu = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (ouvert) "Replier" else "Modifier") },
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                                        onClick = {
+                                            ligneMenu = false
+                                            expanded = if (ouvert) null else name
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Supprimer la fiche (refus)") },
+                                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
+                                        colors = MenuDefaults.itemColors(
+                                            textColor = MaterialTheme.colorScheme.error,
+                                            leadingIconColor = MaterialTheme.colorScheme.error,
+                                        ),
+                                        onClick = {
+                                            ligneMenu = false
+                                            fiches = fiches - name
+                                            NdfAuto.refuser(context, name)
+                                            if (expanded == name) expanded = null
+                                        },
+                                    )
+                                }
+                            }
                         }
+                        if (ouvert) {
+                            key(name) {
+                                // Image du ticket, zoomable au pincement dans la fiche.
+                                TicketImageZoom(
+                                    captureName = name,
+                                    rotation = rotations[name] ?: 0,
+                                    crop = crops[name],
+                                )
+                                FicheEditor(
+                                    fiche = fiche,
+                                    champs = champsParCapture[name].orEmpty(),
+                                    onChampsChange = { nouveaux ->
+                                        champsParCapture = champsParCapture + (name to nouveaux)
+                                        champsDirty = champsDirty + name
+                                    },
+                                    onChoisirRef = { wo -> appliquerRef(name, wo) },
+                                ) { maj ->
+                                    fiches = fiches + (name to maj)
+                                    dirty = true
+                                }
+                            }
+                        }
+                        HorizontalDivider()
                     }
-                    if (captureName != null || ouvert) {
+                } else {
+                    // Mode capture : image + fiche directement (la suppression est dans l'en-tête).
+                    fiches.forEach { (name, fiche) ->
                         key(name) {
-                            // Image du ticket, zoomable au pincement dans la fiche.
                             TicketImageZoom(
                                 captureName = name,
                                 rotation = rotations[name] ?: 0,
@@ -357,7 +454,6 @@ fun TicketFicheScreen(
                             }
                         }
                     }
-                    HorizontalDivider()
                 }
                 Spacer(Modifier.height(24.dp))
             }
@@ -394,7 +490,27 @@ private fun TotalLigne(label: String, valeur: String) {
     }
 }
 
-/** Éditeur de tous les champs d'une fiche + notes dynamiques (notes = données de la capture). */
+/** Carte de section de la fiche NDF : titre discret + contenu. */
+@Composable
+private fun CarteFiche(titre: String, content: @Composable () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = Rayons.Card,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                titre,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            content()
+        }
+    }
+}
+
+/** Éditeur des champs d'une fiche en 4 cartes : Identité, Montant, Référence WO, Notes. */
 @Composable
 private fun FicheEditor(
     fiche: TicketFiche,
@@ -407,6 +523,7 @@ private fun FicheEditor(
     val scope = rememberCoroutineScope()
     var candidatsWo by remember { mutableStateOf<List<WoRapport>?>(null) }
     var infoWo by remember { mutableStateOf<String?>(null) }
+    var tvaOuvert by remember { mutableStateOf(false) }
     // États texte locaux pour les champs numériques/dates : permettent une saisie libre sans
     // perdre les caractères intermédiaires d'une valeur encore incomplète. Initialisés une seule
     // fois par composition (l'éditeur est encadré par key(captureName)), pas re-keyés sur la
@@ -428,138 +545,200 @@ private fun FicheEditor(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = dateText,
-                onValueChange = {
-                    dateText = it
-                    onChange(fiche.copy(date = it.trim().takeIf { s -> s.isNotEmpty() }?.let { s -> runCatching { LocalDate.parse(s) }.getOrNull() }))
-                },
-                label = { Text("Date (AAAA-MM-JJ)") },
-                trailingIcon = copieSiVide(dateText, "Date"),
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedTextField(
-                value = heureText,
-                onValueChange = {
-                    heureText = it
-                    onChange(fiche.copy(heure = it.trim().takeIf { s -> s.isNotEmpty() }?.let { s -> runCatching { LocalTime.parse(s) }.getOrNull() }))
-                },
-                label = { Text("Heure (HH:mm)") },
-                trailingIcon = copieSiVide(heureText, "Heure"),
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        OutlinedTextField(
-            value = fiche.lieu.orEmpty(),
-            onValueChange = { onChange(fiche.copy(lieu = it.takeIf { v -> v.isNotBlank() })) },
-            label = { Text("Lieu") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            trailingIcon = copieSiVide(fiche.lieu.orEmpty(), "Lieu"),
-        )
-        OutlinedTextField(
-            value = fiche.ville.orEmpty(),
-            onValueChange = { onChange(fiche.copy(ville = it.takeIf { v -> v.isNotBlank() })) },
-            label = { Text("Ville") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            trailingIcon = copieSiVide(fiche.ville.orEmpty(), "Ville"),
-        )
-        OutlinedTextField(
-            value = fiche.type.orEmpty(),
-            onValueChange = { onChange(fiche.copy(type = it.takeIf { v -> v.isNotBlank() })) },
-            label = { Text("Type") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            trailingIcon = copieSiVide(fiche.type.orEmpty(), "Type"),
-        )
-        OutlinedTextField(
-            value = ttcText,
-            onValueChange = {
-                ttcText = it
-                onChange(fiche.copy(ttc = parseDouble(it)))
-            },
-            label = { Text("Montant TTC (€)") },
-            trailingIcon = copieSiVide(ttcText, "Montant TTC"),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Text("Paiement", style = MaterialTheme.typography.labelMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(selected = fiche.carte == null, onClick = { onChange(fiche.copy(carte = null)) }, label = { Text("Non renseigné") })
-            FilterChip(selected = fiche.carte == true, onClick = { onChange(fiche.copy(carte = true)) }, label = { Text("Carte") })
-            FilterChip(selected = fiche.carte == false, onClick = { onChange(fiche.copy(carte = false)) }, label = { Text("Espèces") })
-        }
-
-        // TVA par taux : lignes éditables (taux % + montant).
-        Text("TVA par taux", style = MaterialTheme.typography.labelMedium)
-        fun publierTva() {
-            onChange(fiche.copy(tvaParTaux = tvaRows.map { TicketsTva(taux = it.taux, montant = it.montant) }))
-        }
-        tvaRows.forEachIndexed { index, ligne ->
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // ── 1. Identité ────────────────────────────────────────────────────────────────
+        CarteFiche("Identité") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = ligne.tauxText,
-                    onValueChange = { v ->
-                        tvaRows[index] = ligne.copy(taux = parseDouble(v) ?: ligne.taux, tauxText = v)
-                        publierTva()
+                    value = dateText,
+                    onValueChange = {
+                        dateText = it
+                        onChange(fiche.copy(date = it.trim().takeIf { s -> s.isNotEmpty() }?.let { s -> runCatching { LocalDate.parse(s) }.getOrNull() }))
                     },
-                    label = { Text("Taux %") }, singleLine = true, modifier = Modifier.weight(1f),
+                    label = { Text("Date") },
+                    placeholder = { Text("AAAA-MM-JJ") },
+                    trailingIcon = copieSiVide(dateText, "Date"),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
-                    value = ligne.montantText,
-                    onValueChange = { v ->
-                        tvaRows[index] = ligne.copy(montant = parseDouble(v), montantText = v)
-                        publierTva()
+                    value = heureText,
+                    onValueChange = {
+                        heureText = it
+                        onChange(fiche.copy(heure = it.trim().takeIf { s -> s.isNotEmpty() }?.let { s -> runCatching { LocalTime.parse(s) }.getOrNull() }))
                     },
-                    label = { Text("Montant") }, singleLine = true, modifier = Modifier.weight(1f),
+                    label = { Text("Heure") },
+                    placeholder = { Text("HH:mm") },
+                    trailingIcon = copieSiVide(heureText, "Heure"),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = {
-                    tvaRows.removeAt(index)
+            }
+            OutlinedTextField(
+                value = fiche.lieu.orEmpty(),
+                onValueChange = { onChange(fiche.copy(lieu = it.takeIf { v -> v.isNotBlank() })) },
+                label = { Text("Lieu") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                trailingIcon = copieSiVide(fiche.lieu.orEmpty(), "Lieu"),
+            )
+            OutlinedTextField(
+                value = fiche.ville.orEmpty(),
+                onValueChange = { onChange(fiche.copy(ville = it.takeIf { v -> v.isNotBlank() })) },
+                label = { Text("Ville") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                trailingIcon = copieSiVide(fiche.ville.orEmpty(), "Ville"),
+            )
+            OutlinedTextField(
+                value = fiche.type.orEmpty(),
+                onValueChange = { onChange(fiche.copy(type = it.takeIf { v -> v.isNotBlank() })) },
+                label = { Text("Type") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                trailingIcon = copieSiVide(fiche.type.orEmpty(), "Type"),
+            )
+        }
+
+        // ── 2. Montant ─────────────────────────────────────────────────────────────────
+        CarteFiche("Montant") {
+            OutlinedTextField(
+                value = ttcText,
+                onValueChange = {
+                    ttcText = it
+                    onChange(fiche.copy(ttc = parseDouble(it)))
+                },
+                label = { Text("Montant TTC (€)") },
+                trailingIcon = copieSiVide(ttcText, "Montant TTC"),
+                textStyle = MaterialTheme.typography.titleMedium,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val paiement = listOf(
+                "nd" to "Non renseigné",
+                "carte" to "Carte",
+                "especes" to "Espèces",
+            )
+            val selPaiement = when (fiche.carte) {
+                null -> "nd"
+                true -> "carte"
+                false -> "especes"
+            }
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                paiement.forEachIndexed { i, (valeur, libelle) ->
+                    SegmentedButton(
+                        selected = selPaiement == valeur,
+                        onClick = {
+                            onChange(
+                                fiche.copy(
+                                    carte = when (valeur) {
+                                        "carte" -> true
+                                        "especes" -> false
+                                        else -> null
+                                    }
+                                )
+                            )
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = i, count = paiement.size),
+                        icon = {},
+                        label = { Text(libelle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+            }
+            fun publierTva() {
+                onChange(fiche.copy(tvaParTaux = tvaRows.map { TicketsTva(taux = it.taux, montant = it.montant) }))
+            }
+            // TVA par taux : repliable, badge = nombre de taux saisis.
+            Row(
+                Modifier.fillMaxWidth().clickable { tvaOuvert = !tvaOuvert }.padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("TVA par taux", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                if (tvaRows.isNotEmpty()) {
+                    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = Rayons.Pill) {
+                        Text(
+                            tvaRows.size.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+                Icon(
+                    if (tvaOuvert) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (tvaOuvert) "Replier la TVA par taux" else "Déplier la TVA par taux",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (tvaOuvert) {
+                tvaRows.forEachIndexed { index, ligne ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = ligne.tauxText,
+                            onValueChange = { v ->
+                                tvaRows[index] = ligne.copy(taux = parseDouble(v) ?: ligne.taux, tauxText = v)
+                                publierTva()
+                            },
+                            label = { Text("Taux %") }, singleLine = true, modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = ligne.montantText,
+                            onValueChange = { v ->
+                                tvaRows[index] = ligne.copy(montant = parseDouble(v), montantText = v)
+                                publierTva()
+                            },
+                            label = { Text("Montant") }, singleLine = true, modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = {
+                            tvaRows.removeAt(index)
+                            publierTva()
+                        }) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Retirer la ligne TVA")
+                        }
+                    }
+                }
+                TextButton(onClick = {
+                    tvaRows.add(TvaUiRow(taux = 20.0, tauxText = "20", montant = null, montantText = ""))
                     publierTva()
                 }) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Retirer la ligne TVA")
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une ligne TVA")
                 }
             }
         }
-        TextButton(onClick = {
-            tvaRows.add(TvaUiRow(taux = 20.0, tauxText = "20", montant = null, montantText = ""))
-            publierTva()
-        }) {
-            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une ligne TVA")
-        }
 
-        OutlinedTextField(
-            value = fiche.refExterne.orEmpty(),
-            onValueChange = { onChange(fiche.copy(refExterne = it.takeIf { v -> v.isNotBlank() })) },
-            label = { Text("Référence externe") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            trailingIcon = copieSiVide(fiche.refExterne.orEmpty(), "Référence"),
-        )
-        val dateRef = fiche.date
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(
-                enabled = dateRef != null,
-                onClick = {
-                    infoWo = null
-                    scope.launch {
-                        val cands = withContext(Dispatchers.IO) {
-                            runCatching { WoStore.candidats(WoStore.load(ctx), dateRef) }.getOrDefault(emptyList())
-                        }
-                        when {
-                            cands.isEmpty() -> infoWo = "Aucun WOFR à cette date"
-                            cands.size == 1 -> {
-                                onChoisirRef(cands[0].wo)
-                                Toast.makeText(ctx, "Référence liée : ${cands[0].wo}", Toast.LENGTH_SHORT).show()
+        // ── 3. Référence WO ───────────────────────────────────────────────────────────
+        CarteFiche("Référence WO") {
+            OutlinedTextField(
+                value = fiche.refExterne.orEmpty(),
+                onValueChange = { onChange(fiche.copy(refExterne = it.takeIf { v -> v.isNotBlank() })) },
+                label = { Text("Réf. externe") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                trailingIcon = copieSiVide(fiche.refExterne.orEmpty(), "Référence"),
+            )
+            val dateRef = fiche.date
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    enabled = dateRef != null,
+                    onClick = {
+                        infoWo = null
+                        scope.launch {
+                            val cands = withContext(Dispatchers.IO) {
+                                runCatching { WoStore.candidats(WoStore.load(ctx), dateRef) }.getOrDefault(emptyList())
                             }
-                            else -> candidatsWo = cands
+                            when {
+                                cands.isEmpty() -> infoWo = "Aucun WOFR à cette date"
+                                cands.size == 1 -> {
+                                    onChoisirRef(cands[0].wo)
+                                    Toast.makeText(ctx, "Référence liée : ${cands[0].wo}", Toast.LENGTH_SHORT).show()
+                                }
+                                else -> candidatsWo = cands
+                            }
                         }
-                    }
-                },
-            ) { Text("Chercher dans les PDF") }
-            infoWo?.let { m ->
-                Text(
-                    m,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                    },
+                ) {
+                    Icon(Icons.Outlined.ManageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Lier un WO")
+                }
+                infoWo?.let { m ->
+                    Text(
+                        m,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         candidatsWo?.let { cands ->
@@ -603,45 +782,49 @@ private fun FicheEditor(
                 confirmButton = { TextButton(onClick = { candidatsWo = null }) { Text("Annuler") } },
             )
         }
-        OutlinedTextField(
-            value = fiche.noteAnomalie.orEmpty(),
-            onValueChange = { onChange(fiche.copy(noteAnomalie = it.takeIf { v -> v.isNotBlank() })) },
-            label = { Text("Note d'anomalie") }, modifier = Modifier.fillMaxWidth(),
-            trailingIcon = copieSiVide(fiche.noteAnomalie.orEmpty(), "Note d'anomalie"),
-        )
 
-        // Notes dynamiques de la capture : lignes nom facultatif + valeur libre. Stockées avec
-        // l'OCR de la capture ([CaptureNotes]) : les mêmes lignes s'éditent depuis la fiche
-        // capture, ce ne sont pas des copies.
-        Text("Notes dynamiques", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-        Text(
-            "Enregistrées avec la capture — visibles aussi dans la fiche capture et dans tous les exports.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        champs.forEachIndexed { index, champ ->
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = champ.nom.orEmpty(),
-                    onValueChange = { v ->
-                        onChampsChange(champs.toMutableList().also { it[index] = champ.copy(nom = v.takeIf { n -> n.isNotBlank() }) })
-                    },
-                    label = { Text("Nom (optionnel)") }, singleLine = true, modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = champ.valeur,
-                    onValueChange = { v ->
-                        onChampsChange(champs.toMutableList().also { it[index] = champ.copy(valeur = v) })
-                    },
-                    label = { Text("Valeur") }, singleLine = true, modifier = Modifier.weight(1.4f),
-                )
-                IconButton(onClick = { onChampsChange(champs.filterIndexed { i, _ -> i != index }) }) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Retirer la ligne")
+        // ── 4. Notes ───────────────────────────────────────────────────────────────────
+        CarteFiche("Notes") {
+            OutlinedTextField(
+                value = fiche.noteAnomalie.orEmpty(),
+                onValueChange = { onChange(fiche.copy(noteAnomalie = it.takeIf { v -> v.isNotBlank() })) },
+                label = { Text("Note d'anomalie") }, modifier = Modifier.fillMaxWidth(),
+                trailingIcon = copieSiVide(fiche.noteAnomalie.orEmpty(), "Note d'anomalie"),
+            )
+
+            // Notes dynamiques de la capture : lignes nom facultatif + valeur libre. Stockées avec
+            // l'OCR de la capture ([CaptureNotes]) : les mêmes lignes s'éditent depuis la fiche
+            // capture, ce ne sont pas des copies.
+            Text("Notes dynamiques", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Text(
+                "Enregistrées avec la capture, visibles dans tous les exports.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            champs.forEachIndexed { index, champ ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = champ.nom.orEmpty(),
+                        onValueChange = { v ->
+                            onChampsChange(champs.toMutableList().also { it[index] = champ.copy(nom = v.takeIf { n -> n.isNotBlank() }) })
+                        },
+                        label = { Text("Nom (optionnel)") }, singleLine = true, modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = champ.valeur,
+                        onValueChange = { v ->
+                            onChampsChange(champs.toMutableList().also { it[index] = champ.copy(valeur = v) })
+                        },
+                        label = { Text("Valeur") }, singleLine = true, modifier = Modifier.weight(1.4f),
+                    )
+                    IconButton(onClick = { onChampsChange(champs.filterIndexed { i, _ -> i != index }) }) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Retirer la ligne")
+                    }
                 }
             }
-        }
-        TextButton(onClick = { onChampsChange(champs + TicketChamp(nom = null, valeur = "")) }) {
-            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une note")
+            TextButton(onClick = { onChampsChange(champs + TicketChamp(nom = null, valeur = "")) }) {
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une note")
+            }
         }
     }
 }

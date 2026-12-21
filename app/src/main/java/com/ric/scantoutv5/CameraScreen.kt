@@ -314,8 +314,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
     // Les deux analyseurs partagent l'executor « doc-detect » et UN SEUL est attaché à la fois.
     var docMode by remember { mutableStateOf(Settings.docDetectMode(context)) }
     var frameMargin by remember { mutableStateOf(Settings.docFrameMargin(context)) }
-    // Flag de terrain P3 (prior de forme rigide de l'overlay) : OFF par défaut.
-    var overlayRigid by remember { mutableStateOf(Settings.overlayRigidPrior(context)) }
     // Flag d'outillage P4 (capture « shake » de calibration gyro) : OFF par défaut.
     val docFrameState = remember { mutableStateOf<DocFrame?>(null) }
     // Trait ancré (double tap sur un long bord) : overlay + pastille dédiés.
@@ -1534,7 +1532,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         var verticalTilt by remember { mutableStateOf(Float.NaN) }
         // null = téléphone à plat, ligne masquée ; sinon dans le seuil (≤ 1,5°) ou non
         var niveauLevel by remember { mutableStateOf<Boolean?>(null) }
-        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, rigidPrior = overlayRigid, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad, frozen = overlayFrozen, analyzer = docAnalyzer, floating = floatingFrame, magnetState = docMagnetState, guideState = docGuideState, alignedState = guideAlignedState, simple = true)
+        DocOverlay(docNeedsFrames, docFrameState, overlayResetTick, niveauLevel == true, heldQuadState = rememberUpdatedState(heldQuad), drawnQuad = drawnQuad, frozen = overlayFrozen, analyzer = docAnalyzer, floating = floatingFrame, magnetState = docMagnetState, guideState = docGuideState, alignedState = guideAlignedState, simple = true)
         // Réticule de visée (mode « visée ») : déplaçable, tap = verrouiller sur la cible.
         if (aimMode) {
             androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
@@ -2174,7 +2172,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     stateColor = detStateColor,
                     engine = if (docMode == Settings.DOC_DETECT_MLKIT) Settings.DOC_DETECT_MLKIT
                              else Settings.DOC_DETECT_OPENCV,
-                    rigid = overlayRigid,
                     autoCrop = autoCrop,
                     margin = frameMargin,
                     onMargin = { m ->
@@ -2188,7 +2185,6 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         Settings.setDocDetectMode(context, m)
                         AppToast.post("Moteur : ${if (m == Settings.DOC_DETECT_MLKIT) "ML Kit" else "OCV"}")
                     },
-                    onRigid = { overlayRigid = it; Settings.setOverlayRigidPrior(context, it) },
                     onAutoCrop = { autoCrop = it; Settings.setAutoCrop(context, it) },
                     onDismiss = { camSheet = null },
                 )

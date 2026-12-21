@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PostAdd
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Share
@@ -174,6 +175,7 @@ fun GroupEditScreen(
         val batchScope = androidx.compose.runtime.rememberCoroutineScope()
         var coverSel by remember { mutableStateOf(group.cover) }
         var showShare by remember { mutableStateOf(false) }
+        var menuHeader by remember { mutableStateOf(false) }
         // Proposition d'actualisation intelligente à la coche NDF (nombre de captures du sous-arbre).
         var propActualisation by remember { mutableStateOf<Int?>(null) }
         // Analyse NDF explicite (bouton du groupe NDF) : progression globale + état du bouton.
@@ -232,25 +234,76 @@ fun GroupEditScreen(
             )
         }
         Column(Modifier.fillMaxSize().imePadding()) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            ) {
                 IconButton(modifier = Modifier.size(48.dp), onClick = { flushSave.value(); onClose() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour") }
-                Text("Fiche groupe", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Groupe",
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        name.trim().ifEmpty { group.name },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 // État de synchronisation du groupe ouvert (remplace le bouton « Synchroniser ce
                 // groupe », décision Ric 18/12) : simple voyant, sans action.
                 GroupSyncIcon(group = group, name = name, notes = notes)
-                IconButton(modifier = Modifier.size(48.dp), onClick = { showShare = true }) { Icon(Icons.Outlined.Share, contentDescription = "Partager le groupe") }
-                if (groupEstNdf) {
-                    IconButton(modifier = Modifier.size(48.dp), onClick = { showFiche = true }) { Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = "Fiche NDF du groupe") }
+                FilledTonalButton(
+                    onClick = { showShare = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(40.dp),
+                ) {
+                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Partager", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
-                onCreateDocument?.let { act ->
-                    IconButton(modifier = Modifier.size(48.dp), onClick = { act(groupId) }) { Icon(Icons.Outlined.PostAdd, contentDescription = "Créer un document pour ce groupe") }
-                }
-                onOpenTemplates?.let { act ->
-                    IconButton(modifier = Modifier.size(48.dp), onClick = act) { Icon(Icons.AutoMirrored.Outlined.Article, contentDescription = "Modèles de documents") }
-                }
-                onOpenBase?.let { act ->
-                    IconButton(modifier = Modifier.size(48.dp), onClick = act) { Icon(Icons.Outlined.TableChart, contentDescription = "Base locale") }
+                Box {
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { menuHeader = true }) {
+                        Icon(
+                            Icons.Outlined.MoreVert,
+                            contentDescription = "Options du groupe",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    DropdownMenu(expanded = menuHeader, onDismissRequest = { menuHeader = false }) {
+                        if (groupEstNdf) {
+                            DropdownMenuItem(
+                                text = { Text("Fiche NDF") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = null) },
+                                onClick = { menuHeader = false; showFiche = true },
+                            )
+                        }
+                        onCreateDocument?.let { act ->
+                            DropdownMenuItem(
+                                text = { Text("Créer un document") },
+                                leadingIcon = { Icon(Icons.Outlined.PostAdd, contentDescription = null) },
+                                onClick = { menuHeader = false; act(groupId) },
+                            )
+                        }
+                        onOpenTemplates?.let { act ->
+                            DropdownMenuItem(
+                                text = { Text("Modèles") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Article, contentDescription = null) },
+                                onClick = { menuHeader = false; act() },
+                            )
+                        }
+                        onOpenBase?.let { act ->
+                            DropdownMenuItem(
+                                text = { Text("Base locale") },
+                                leadingIcon = { Icon(Icons.Outlined.TableChart, contentDescription = null) },
+                                onClick = { menuHeader = false; act() },
+                            )
+                        }
+                    }
                 }
             }
             // ── Identité de la fiche : SN et champs du modèle, calculés une fois ───────────────
@@ -337,6 +390,32 @@ fun GroupEditScreen(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // ── Nom + Notes ───────────────────────────────────────────────────────────
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it },
+                    label = { Text("Nom du groupe") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
+                OutlinedTextField(
+                    value = notes, onValueChange = { notes = it },
+                    label = { Text("Notes") },
+                    placeholder = { Text("Ex. machine, client, consignes…") },
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Notes" }, minLines = 5, maxLines = 12,
+                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), notes) })
+                if (calcLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else SuggestionChips(allSuggestions, modifier = Modifier.fillMaxWidth(), rememberKey = "notes", onPick = { tok ->
+                    notes = if (notes.isBlank()) tok else if (notes.contains(tok)) notes else notes.trimEnd() + "\n" + tok
+                })
+                Text(
+                    "Créé le ${SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE).format(Date(group.createdAt))} · ${group.pages.size} page(s)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                // ── N° de série ───────────────────────────────────────────────────────────
+                Text(
+                    "N° de série",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 // ── Champ principal : le SN, EN HAUT, TOUJOURS ────────────────────────────
                 // Même sans lecture, la ligne existe : un champ qui disparaît laisse croire qu'il
                 // n'est pas dans le modèle, alors qu'il attend simplement un numéro.
@@ -530,12 +609,6 @@ fun GroupEditScreen(
                     )
                     else -> {}
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("Champs de la fiche", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { showModel = true }) { Text("Modèle…") }
-                }
-                FicheFieldsSection(model = gmodel, groupId = group.id, sn = ficheSn, client = ficheClient)
                 if (otherTables.isNotEmpty()) {
                     Text(
                         "Ce numéro existe dans : " + otherTables.joinToString(", ") { it.label },
@@ -612,30 +685,13 @@ fun GroupEditScreen(
                         }
                     }
                 }
-                Text(
-                    "Créé le ${SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE).format(Date(group.createdAt))} · ${group.pages.size} page(s)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = name, onValueChange = { name = it },
-                    label = { Text("Nom du groupe") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
-                OutlinedTextField(
-                    value = notes, onValueChange = { notes = it },
-                    label = { Text("Notes") },
-                    placeholder = { Text("Ex. machine, client, consignes…") },
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Notes" }, minLines = 5, maxLines = 12,
-                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), notes) })
-                if (calcLoading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) else SuggestionChips(allSuggestions, modifier = Modifier.fillMaxWidth(), rememberKey = "notes", onPick = { tok ->
-                    notes = if (notes.isBlank()) tok else if (notes.contains(tok)) notes else notes.trimEnd() + "\n" + tok
-                })
-                Text(
-                    "Personnalisation",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
+                // ── Champs de la fiche ────────────────────────────────────────────────────
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("Champs de la fiche", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { showModel = true }) { Text("Modèle…") }
+                }
+                FicheFieldsSection(model = gmodel, groupId = group.id, sn = ficheSn, client = ficheClient)
                 // Groupe de notes de frais : toute capture du groupe devient NDF d'office (fiche
                 // auto + nom AAAA-MM-JJ_VILLE). Un sous-groupe hérite du parent (case verrouillée).
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -663,10 +719,10 @@ fun GroupEditScreen(
                                 }
                             }
                         },
-                        modifier = Modifier.semantics { contentDescription = "Groupe de notes de frais" },
+                        modifier = Modifier.semantics { contentDescription = "Groupe NDF" },
                     )
                     Column(Modifier.weight(1f)) {
-                        Text("Groupe de notes de frais", style = MaterialTheme.typography.bodyMedium)
+                        Text("Groupe NDF", style = MaterialTheme.typography.bodyMedium)
                         Text(
                             if (ndfHerite) "Hérité du groupe parent : chaque capture devient une NDF."
                             else "Chaque capture du groupe devient une NDF (fiche auto, nom AAAA-MM-JJ_VILLE).",
@@ -701,6 +757,13 @@ fun GroupEditScreen(
                         )
                     }
                 }
+                // ── Apparence ─────────────────────────────────────────────────────────────
+                Text(
+                    "Apparence",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
                 // Photo de couverture
                 val effCover = GroupsStore.effectiveCover(group.copy(cover = coverSel), scansDir)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

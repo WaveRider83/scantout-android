@@ -1,5 +1,6 @@
 package com.ric.scantoutv5.receipt
 
+import com.ric.scantoutv5.theme.Couleur
 import com.ric.scantoutv5.theme.Rayons
 
 import androidx.activity.compose.BackHandler
@@ -9,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,15 +21,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material.icons.outlined.UploadFile
-import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +76,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import com.ric.scantoutv5.AppToast
 import com.ric.scantoutv5.NdfAuto
+import com.ric.scantoutv5.Settings
 import com.ric.scantoutv5.ShareFormatDialog
 import com.ric.scantoutv5.ShareSection
 
@@ -104,6 +115,27 @@ fun RecapNdfScreen(onClose: () -> Unit) {
     var doublonsOuverts by remember { mutableStateOf(false) }
     var purgerEnCours by remember { mutableStateOf(false) }
     var confirmerPurge by remember { mutableStateOf(false) }
+    var menuOuvert by remember { mutableStateOf(false) }
+    var moisMenu by remember { mutableStateOf<String?>(null) }
+    // Mois dépliés : mémorisés dans Settings.expandedGroups sous des clés « ndf:<mois> » (les
+    // identifiants de groupes de l'Historique ne sont jamais touchés) ; repliés par défaut.
+    var moisOuverts by remember {
+        mutableStateOf(
+            Settings.expandedGroups(context)
+                .filter { it.startsWith("ndf:") }
+                .map { it.removePrefix("ndf:") }
+                .toSet()
+        )
+    }
+    fun basculerMois(cle: String) {
+        val ids = Settings.expandedGroups(context)
+        val next = if (cle in moisOuverts) moisOuverts - cle else moisOuverts + cle
+        moisOuverts = next
+        Settings.setExpandedGroups(
+            context,
+            ids.filter { !it.startsWith("ndf:") }.toSet() + next.map { "ndf:$it" },
+        )
+    }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(reload) {
@@ -152,12 +184,13 @@ fun RecapNdfScreen(onClose: () -> Unit) {
             title = { Text("Re-analyser la bibliothèque ?") },
             text = {
                 Text(
-                    "Les fiches NDF qui ne correspondent plus au classifieur strict (date + montant) seront supprimées. " +
-                        "Un backup tickets.json horodaté est écrit avant toute suppression. Le type de capture (photo / étiquette / ticket / document) est recalculé pour toutes les captures OCR."
+                    "Les fiches hors classifieur strict (date + montant) sont supprimées — backup tickets.json horodaté avant."
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    onClick = {
                     confirmerPurge = false
                     purgerEnCours = true
                     scope.launch {
@@ -228,32 +261,71 @@ fun RecapNdfScreen(onClose: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onClose) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
                 }
                 Column(Modifier.weight(1f)) {
-                    Text("Récap notes de frais", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(
-                        if (chargement) "Chargement…" else "${totaux.nb} fiche(s) · ${Formats.euros(totaux.ttc)}",
+                        "Notes de frais",
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (chargement) "Chargement…" else "${totaux.nb} fiches · ${Formats.euros(totaux.ttc)} TTC",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = { importerWo = true }) {
-                    Icon(Icons.Outlined.UploadFile, contentDescription = "Importer un rapport WO (PDF)")
+                FilledTonalButton(
+                    onClick = { showShare = true },
+                    enabled = entrees.isNotEmpty(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(40.dp),
+                ) {
+                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Partager", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
-                IconButton(onClick = { confirmerPurge = true }, enabled = !purgerEnCours && entrees.isNotEmpty()) {
-                    if (purgerEnCours) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Outlined.CleaningServices, contentDescription = "Re-analyser la bibliothèque (purger les fausses fiches)")
+                Box {
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { menuOuvert = true }) {
+                        Icon(
+                            Icons.Outlined.MoreVert,
+                            contentDescription = "Options du récap NDF",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
                     }
-                }
-                IconButton(onClick = { showShare = true }, enabled = entrees.isNotEmpty()) {
-                    Icon(Icons.Outlined.Share, contentDescription = "Partager le récap (format au choix)")
+                    DropdownMenu(expanded = menuOuvert, onDismissRequest = { menuOuvert = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Importer un rapport WO") },
+                            leadingIcon = { Icon(Icons.Outlined.UploadFile, contentDescription = null) },
+                            onClick = { menuOuvert = false; importerWo = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Re-analyser la bibliothèque") },
+                            leadingIcon = {
+                                if (purgerEnCours) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Outlined.CleaningServices, contentDescription = null)
+                                }
+                            },
+                            enabled = !purgerEnCours && entrees.isNotEmpty(),
+                            onClick = { menuOuvert = false; confirmerPurge = true },
+                        )
+                        if (groupesDoublons.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("Gérer les doublons (${groupesDoublons.sumOf { it.captures.size - 1 }})") },
+                                leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                                onClick = { menuOuvert = false; doublonsOuverts = true },
+                            )
+                        }
+                    }
                 }
             }
             HorizontalDivider()
@@ -265,65 +337,108 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                 return@Column
             }
             if (entrees.isEmpty()) {
-                Text(
-                    "Aucune fiche NDF. Les fiches sont créées automatiquement après capture (mode Notes de frais).",
-                    Modifier.padding(24.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(
+                    Modifier.fillMaxWidth().padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.ReceiptLong,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(48.dp),
+                    )
+                    Text("Aucune fiche", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Capture un ticket : la fiche se crée toute seule.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 return@Column
             }
 
             LazyColumn(Modifier.fillMaxSize()) {
+                item(key = "totaux-globaux") {
+                    TotauxHero(totaux)
+                }
                 if (groupesDoublons.isNotEmpty()) {
                     item(key = "doublons") {
                         BanniereDoublons(groupesDoublons) { doublonsOuverts = true }
                     }
                 }
-                item(key = "totaux-globaux") {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        TotauxCard(titre = "Total du récap", t = totaux, detailPaiement = true)
-                    }
-                }
                 mois.forEach { rm ->
-                    item(key = "mois-${rm.mois ?: "sans-date"}") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                RecapNdf.libelleMois(rm.mois),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                "${rm.entrees.size} fiche(s)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            IconButton(
-                                onClick = { moisPartage = rm },
-                                modifier = Modifier.size(36.dp),
+                    val cleMois = rm.mois?.toString() ?: "sans-date"
+                    val ouvert = cleMois in moisOuverts
+                    item(key = "mois-$cleMois") {
+                        val tm = rm.totaux()
+                        Column {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .padding(start = 12.dp, end = 4.dp, top = 6.dp)
+                                    .clickable { basculerMois(cleMois) },
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                Text(
+                                    "${RecapNdf.libelleMois(rm.mois)} · ${rm.entrees.size} " +
+                                        (if (rm.entrees.size > 1) "fiches" else "fiche") +
+                                        " · ${Formats.euros(tm.ttc)} TTC",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                                 Icon(
-                                    Icons.Outlined.Share,
-                                    contentDescription = "Partager ${RecapNdf.libelleMois(rm.mois)}",
-                                    modifier = Modifier.size(18.dp),
+                                    if (ouvert) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (ouvert) "Replier ${RecapNdf.libelleMois(rm.mois)}"
+                                        else "Déplier ${RecapNdf.libelleMois(rm.mois)}",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Box {
+                                    IconButton(modifier = Modifier.size(48.dp), onClick = { moisMenu = cleMois }) {
+                                        Icon(
+                                            Icons.Outlined.MoreVert,
+                                            contentDescription = "Options du mois ${RecapNdf.libelleMois(rm.mois)}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = moisMenu == cleMois,
+                                        onDismissRequest = { moisMenu = null },
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Partager ${RecapNdf.libelleMois(rm.mois)}") },
+                                            leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                                            onClick = { moisMenu = null; moisPartage = rm },
+                                        )
+                                    }
+                                }
+                            }
+                            if (ouvert) {
+                                val htMois = tm.ttc - tm.tva
+                                Text(
+                                    "HT ${Formats.euros(htMois)} · TVA ${Formats.euros(tm.tva)} · " +
+                                        "Carte ${Formats.euros(tm.carte)} · Hors carte ${Formats.euros(tm.horsCarte)}" +
+                                        (if (tm.sansMontant > 0) " · ${tm.sansMontant} sans montant" else ""),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 16.dp, end = 12.dp, bottom = 4.dp),
                                 )
                             }
                         }
-                        TotauxCard(titre = "Totaux du mois", t = rm.totaux(), detailPaiement = false)
                     }
-                    items(rm.entrees, key = { it.nom }) { e ->
-                        LigneRecap(
-                            entree = e,
-                            rotation = rotations[e.nom] ?: 0,
-                            crop = crops[e.nom],
-                            onOpen = { ficheOuverte = e.nom },
-                        )
-                        HorizontalDivider(Modifier.padding(start = 108.dp, end = 12.dp))
+                    if (ouvert) {
+                        items(rm.entrees, key = { it.nom }) { e ->
+                            LigneRecap(
+                                entree = e,
+                                rotation = rotations[e.nom] ?: 0,
+                                crop = crops[e.nom],
+                                onOpen = { ficheOuverte = e.nom },
+                            )
+                            HorizontalDivider(Modifier.padding(start = 78.dp, end = 12.dp))
+                        }
                     }
                 }
                 item(key = "bas") { Spacer(Modifier.height(24.dp)) }
@@ -339,7 +454,7 @@ private data class RecapChargee(
     val crops: Map<String, FloatArray>,
 )
 
-/** Une fiche du récap : vignette à gauche, informations à droite. */
+/** Une fiche du récap : vignette 56 dp, 2 lignes (Lieu · Type / date · montant), chevron. */
 @Composable
 internal fun LigneRecap(
     entree: RecapEntree,
@@ -351,92 +466,60 @@ internal fun LigneRecap(
     val fiche = entree.fiche
     val file = remember(entree.nom) { File(CapturesStore.scansDir(context), entree.nom) }
     val notes = remember(entree.notes) { NotesCapture.lignes(entree.notes) }
+    val titre = listOfNotNull(fiche.lieu ?: entree.nom, fiche.type?.takeIf { it.isNotBlank() }).joinToString(" · ")
+    val sousTitre = buildString {
+        append(Formats.dateHeure(fiche))
+        append(" · ")
+        append(fiche.ttc?.let { Formats.euros(it) } ?: "montant ?")
+        if (fiche.statut == StatutFiche.EN_COURS) append(" · en cours")
+    }
+    val notesTexte = listOfNotNull(
+        notes.joinToString(" · ").takeIf { it.isNotBlank() },
+        fiche.noteAnomalie?.takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
 
     Row(
         Modifier.fillMaxWidth()
             .clickable(onClick = onOpen)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Top,
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Vignette(context = context, file = file, rotation = rotation, crop = crop)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    Formats.dateHeure(fiche),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    if (fiche.statut == StatutFiche.EN_COURS) "en cours" else "dispo",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = if (fiche.statut == StatutFiche.EN_COURS) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                )
-            }
             Text(
-                fiche.lieu ?: entree.nom,
+                titre,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val sousTitre = listOfNotNull(fiche.ville, fiche.type).filter { it.isNotBlank() }.joinToString(" · ")
-            if (sousTitre.isNotEmpty()) {
-                Text(
-                    sousTitre,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
             Text(
-                fiche.ttc?.let { Formats.euros(it) } ?: "montant ?",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 2.dp),
+                sousTitre,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (fiche.statut == StatutFiche.EN_COURS) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            if (fiche.tvaParTaux.isNotEmpty()) {
-                Text(
-                    fiche.tvaParTaux.joinToString(" · ") { "TVA ${Formats.pourcent(it.taux)} : ${Formats.euros(it.montant)}" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            // Notes dynamiques de la capture (mêmes données que la fiche et les exports).
-            if (notes.isNotEmpty()) {
-                Text(
-                    notes.joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            fiche.noteAnomalie?.takeIf { it.isNotBlank() }?.let {
-                Text(
-                    "⚠ $it",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        }
+        // Notes dynamiques / anomalie : simple repère (le détail s'ouvre dans la fiche).
+        if (notesTexte.isNotEmpty()) {
+            Icon(
+                Icons.Outlined.StickyNote2,
+                contentDescription = "Notes : $notesTexte",
+                tint = Couleur.accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(4.dp))
         }
         Icon(
             Icons.Outlined.ChevronRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp),
         )
     }
 }
@@ -460,8 +543,8 @@ private fun Vignette(
         }
     }
     Box(
-        Modifier.size(width = 86.dp, height = 112.dp)
-            .clip(Rayons.Micro)
+        Modifier.size(width = 56.dp, height = 56.dp)
+            .clip(Rayons.Small)
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
@@ -476,25 +559,51 @@ private fun Vignette(
     }
 }
 
-/** Bloc de totaux : TTC, TVA, **détail par taux de TVA**, et (option) carte / hors carte. */
+/** Carte Totaux héro : TTC en headlineSmall, ligne secondaire HT · TVA, paiement derrière « Détail ». */
 @Composable
-internal fun TotauxCard(titre: String, t: TicketTotaux, detailPaiement: Boolean) {
+internal fun TotauxHero(t: TicketTotaux) {
+    var detail by remember { mutableStateOf(false) }
+    val ht = t.ttc - t.tva
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = Rayons.Card,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(titre, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            TotalLigne("Tickets", t.nb.toString())
-            TotalLigne("TTC", Formats.euros(t.ttc))
-            TotalLigne("TVA", Formats.euros(t.tva))
-            t.tvaParTaux.forEach { (taux, montant) -> TotalLigne("TVA ${Formats.pourcent(taux)}", Formats.euros(montant)) }
-            if (detailPaiement) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "TTC",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        Formats.euros(t.ttc),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "HT ${Formats.euros(ht)} · TVA ${Formats.euros(t.tva)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(onClick = { detail = !detail }) {
+                    Text(if (detail) "Réduire" else "Détail", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            if (detail) {
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                TotalLigne("Tickets", t.nb.toString())
+                t.tvaParTaux.forEach { (taux, montant) ->
+                    TotalLigne("TVA ${Formats.pourcent(taux)}", Formats.euros(montant))
+                }
                 TotalLigne("Carte", Formats.euros(t.carte))
                 TotalLigne("Hors carte", Formats.euros(t.horsCarte))
+                if (t.sansMontant > 0) TotalLigne("Sans montant", "${t.sansMontant}")
             }
-            if (t.sansMontant > 0) TotalLigne("Sans montant", "${t.sansMontant}")
         }
     }
 }
@@ -520,41 +629,30 @@ internal fun BanniereDoublons(groupes: List<GroupeDoublon>, onOpen: () -> Unit) 
     if (groupes.isEmpty()) return
     val n = groupes.sumOf { it.captures.size - 1 }
     Surface(
-        color = MaterialTheme.colorScheme.tertiaryContainer,
+        color = Couleur.warning.copy(alpha = 0.14f),
         shape = Rayons.Card,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable(onClick = onOpen),
     ) {
         Row(
-            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                Icons.Outlined.Warning,
+                Icons.Outlined.ContentCopy,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                tint = Couleur.warning,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "$n doublon(s) NDF",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                )
-                Text(
-                    "Même date · montant · lieu ou même référence — toucher pour fusionner ou supprimer.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Icon(
-                Icons.Outlined.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+            Text(
+                if (n > 1) "$n doublons possibles" else "1 doublon possible",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Couleur.warning,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            Text("Voir ›", style = MaterialTheme.typography.labelMedium, color = Couleur.warning)
         }
     }
 }

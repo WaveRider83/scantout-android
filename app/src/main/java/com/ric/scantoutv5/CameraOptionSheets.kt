@@ -260,11 +260,9 @@ fun DetectionSheet(
     stateLabel: String,
     stateColor: Color,
     engine: Int, // Settings.DOC_DETECT_OPENCV / DOC_DETECT_MLKIT
-    rigid: Boolean,
     autoCrop: Boolean,
     margin: Float,
     onEngine: (Int) -> Unit,
-    onRigid: (Boolean) -> Unit,
     onMargin: (Float) -> Unit,
     onAutoCrop: (Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -276,12 +274,6 @@ fun DetectionSheet(
                 onEngine(if (i == 1) Settings.DOC_DETECT_MLKIT else Settings.DOC_DETECT_OPENCV)
             }
         }
-        CamOptionRow(
-            Icons.Outlined.Tune,
-            "Prior de forme rigide",
-            "stabilise les coins sur une page plane",
-            if (rigid) CAM_ACCENT else null,
-        ) { CamSwitch(rigid, onRigid) }
         CamOptionRow(
             Icons.Outlined.GridOn,
             "Recadrage auto (quad)",
@@ -372,7 +364,7 @@ fun CameraSettingsSheet(
         ) { Icon(Icons.Outlined.ChevronRight, contentDescription = "Ouvrir", tint = CAM_DIM) }
         CamSectionLabel("Détection")
         CamOptionRow(
-            Icons.Outlined.DocumentScanner, "Moteur · prior rigide · recadrage · calib",
+            Icons.Outlined.DocumentScanner, "Moteur · recadrage · calib",
             "réglages de détection document", null, onClick = { onOpen(CamSheet.DETECTION) },
         ) { Icon(Icons.Outlined.ChevronRight, contentDescription = "Ouvrir", tint = CAM_DIM) }
         CamSectionLabel("Mise au point")

@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
@@ -36,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -63,6 +66,10 @@ import java.util.Locale
  *  - **Fichiers** affiche des mesures réelles (espace utilisé, nombre de captures et de groupes),
  *    sans aucune opération d'écriture ;
  *  - **À propos** réutilise `AboutDialog` (version + vérification de mise à jour).
+ *
+ * Organisation (direction « HUD ardoise ») : un champ **Rechercher un réglage** en tête filtre
+ * localement les lignes sur titre + sous-titre ; 6 sections — Apparence, Caméra (Avancé replié),
+ * Historique, Partage & export, Notes de frais, Données. Sous-titres sur 1 ligne.
  *
  * Aucune opération lourde n'est lancée sans action explicite : les compteurs sont lus une fois à
  * l'ouverture (lecture seule), l'export local n'a lieu que sur appui ou sur le réglage visible
@@ -86,6 +93,8 @@ fun SettingsScreen(
     val context = LocalContext.current
     var showAbout by remember { mutableStateOf(false) }
     var stats by remember { mutableStateOf<FilesStats?>(null) }
+    var recherche by remember { mutableStateOf("") }
+    var advanced by remember { mutableStateOf(false) }
     val versionName = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?" }
             .getOrDefault("?")
@@ -115,412 +124,510 @@ fun SettingsScreen(
                 ) { Text("Fermer", style = MaterialTheme.typography.titleMedium) }
             }
 
-            SectionTitle("Interface")
-            var darkTheme by remember { mutableStateOf(Settings.darkTheme(context)) }
-            SettingChoice(
-                title = "Thème",
-                subtitle = "S'applique à tous les écrans ; le HUD caméra reste sombre",
-                options = listOf("1" to "Sombre", "0" to "Clair"),
-                selected = if (darkTheme) "1" else "0",
-                onSelect = { v ->
-                    val wantDark = v == "1"
-                    if (wantDark != darkTheme) {
-                        Settings.setDarkTheme(context, wantDark)
-                        darkTheme = wantDark
-                        (context as? android.app.Activity)?.recreate()
-                    }
-                },
+            // Recherche locale sur titre + sous-titre : les réglages restent trouvables sans défilement.
+            val q = recherche.trim()
+            OutlinedTextField(
+                value = recherche,
+                onValueChange = { recherche = it },
+                placeholder = { Text("Rechercher un réglage") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 4.dp)
+                    .semantics { contentDescription = "Rechercher un réglage" },
             )
 
-            SectionTitle("Prise de vue")
-            var detection by remember { mutableStateOf(Settings.docDetectMode(context) != Settings.DOC_DETECT_OFF) }
-            SettingSwitch(
-                title = "Détection automatique",
-                subtitle = "Cadre le document à la prise et propose le recadrage",
-                checked = detection,
-                onChange = {
-                    Settings.setDocDetectMode(context, if (it) Settings.DOC_DETECT_OPENCV else Settings.DOC_DETECT_OFF)
-                    detection = it
-                },
-            )
-            var autoCrop by remember { mutableStateOf(Settings.autoCrop(context)) }
-            SettingSwitch(
-                title = "Recadrage automatique",
-                subtitle = "Le cadre fiable sert au rendu ; rien n'est cuit dans la photo",
-                checked = autoCrop,
-                onChange = { Settings.setAutoCrop(context, it); autoCrop = it },
-            )
-            var grid by remember { mutableStateOf(Settings.gridEnabled(context)) }
-            SettingSwitch(
-                title = "Grille de cadrage",
-                subtitle = "Repères de composition sur l'aperçu",
-                checked = grid,
-                onChange = { Settings.setGridEnabled(context, it); grid = it },
-            )
-            var niveau by remember { mutableStateOf(Settings.niveauEnabled(context)) }
-            SettingSwitch(
-                title = "Niveau",
-                subtitle = "Horizon et angle vertical mesurés par le gyroscope",
-                checked = niveau,
-                onChange = { Settings.setNiveauEnabled(context, it); niveau = it },
-            )
-            var eco by remember { mutableStateOf(Settings.ecoCameraEnabled(context)) }
-            SettingSwitch(
-                title = "Économie caméra",
-                subtitle = "Coupe l'aperçu quand l'écran est inactif",
-                checked = eco,
-                onChange = { Settings.setEcoCameraEnabled(context, it); eco = it },
-            )
+            var derniereSection: String? = null
+            REGLAGES.forEach { def ->
+                val correspond = q.isEmpty() ||
+                    def.titre.contains(q, ignoreCase = true) ||
+                    def.sousTitre.contains(q, ignoreCase = true)
+                if (!correspond) return@forEach
+                // « Avancé » : replié par défaut ; masqué pendant une recherche (ses lignes
+                // apparaissent directement si elles correspondent).
+                if (def.id == ReglageId.AVANCE && q.isNotEmpty()) return@forEach
+                if (def.id in REGLAGES_AVANCES && q.isEmpty() && !advanced) return@forEach
+                if (def.section != derniereSection) {
+                    SectionTitle(def.section)
+                    derniereSection = def.section
+                }
+                key(def.id) {
+                    when (def.id) {
+                        ReglageId.THEME -> {
+                            var darkTheme by remember { mutableStateOf(Settings.darkTheme(context)) }
+                            SettingChoice(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                options = listOf("1" to "Sombre", "0" to "Clair"),
+                                selected = if (darkTheme) "1" else "0",
+                                onSelect = { v ->
+                                    val wantDark = v == "1"
+                                    if (wantDark != darkTheme) {
+                                        Settings.setDarkTheme(context, wantDark)
+                                        darkTheme = wantDark
+                                        (context as? android.app.Activity)?.recreate()
+                                    }
+                                },
+                            )
+                        }
 
-            // ── Réglages avancés : repliés par défaut ────────────────────────────────
-            // Onze réglages qu'on ne touche pas en prise de vue. Les laisser dépliés ferait un
-            // mur d'interrupteurs et noierait les cinq qui comptent sur le terrain.
-            SectionTitle("Avancé")
-            var advanced by remember { mutableStateOf(false) }
-            NavRow(
-                icon = Icons.Outlined.Tune,
-                title = if (advanced) "Replier les réglages avancés" else "Réglages avancés",
-                subtitle = "Moteur, marge, mise au point, haptique, compression, veille",
-                contentDesc = if (advanced) "Replier les réglages avancés" else "Déplier les réglages avancés",
-                onClick = { advanced = !advanced },
-            )
-            if (advanced) {
-                var engine by remember { mutableStateOf(if (Settings.docDetectMode(context) == Settings.DOC_DETECT_MLKIT) "mlkit" else "ocv") }
-                SettingChoice(
-                    title = "Moteur de détection",
-                    subtitle = "Contour papier, ou boîtes de texte",
-                    options = listOf("ocv" to "OpenCV", "mlkit" to "ML Kit"),
-                    selected = engine,
-                    onSelect = {
-                        engine = it
-                        Settings.setDocDetectMode(
-                            context,
-                            if (it == "mlkit") Settings.DOC_DETECT_MLKIT else Settings.DOC_DETECT_OPENCV,
-                        )
-                    },
-                )
-                var margin by remember { mutableStateOf(Settings.docFrameMargin(context)) }
-                SettingSlider(
-                    title = "Marge du cadre",
-                    subtitle = "Élargit ou resserre le cadre détecté, sans toucher à la détection",
-                    value = margin,
-                    range = Settings.MARGIN_MIN..Settings.MARGIN_MAX,
-                    steps = ((Settings.MARGIN_MAX - Settings.MARGIN_MIN) * 2f).toInt() - 1,
-                    fmt = { if (it > 0f) "+${"%.1f".format(it)} %" else "${"%.1f".format(it)} %" },
-                    onChange = { m ->
-                        val v = (m * 2f).roundToInt() / 2f
-                        margin = v
-                        Settings.setDocFrameMargin(context, v)
-                    },
-                )
-                var rigid by remember { mutableStateOf(Settings.overlayRigidPrior(context)) }
-                SettingSwitch(
-                    title = "Prior de forme rigide",
-                    subtitle = "Stabilise les coins sur une page plane",
-                    checked = rigid,
-                    onChange = { Settings.setOverlayRigidPrior(context, it); rigid = it },
-                )
-                var denseGrid by remember { mutableStateOf(Settings.denseGrid(context)) }
-                SettingSwitch(
-                    title = "Grille dense",
-                    subtitle = "Maillage fin plutôt que tiers",
-                    checked = denseGrid,
-                    onChange = { Settings.setDenseGrid(context, it); denseGrid = it },
-                )
-                var badge by remember { mutableStateOf(Settings.levelBadgeEnabled(context)) }
-                SettingSwitch(
-                    title = "Indicateur « droit »",
-                    subtitle = "Pastille d'aplomb dans le viseur",
-                    checked = badge,
-                    onChange = { Settings.setLevelBadgeEnabled(context, it); badge = it },
-                )
-                var stab by remember { mutableStateOf(Settings.stabAuto(context)) }
-                SettingSwitch(
-                    title = "Stabilisation au maintien",
-                    subtitle = "Déclenche après stabilisation, l'appui long garde son effet",
-                    checked = stab,
-                    onChange = { Settings.setStabAuto(context, it); stab = it },
-                )
-                var tapFocus by remember { mutableStateOf(Settings.tapFocus(context)) }
-                SettingSwitch(
-                    title = "Mise au point au tap",
-                    subtitle = "Un appui sur l'aperçu fait la mise au point à cet endroit",
-                    checked = tapFocus,
-                    onChange = { Settings.setTapFocus(context, it); tapFocus = it },
-                )
-                var haptics by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
-                SettingSwitch(
-                    title = "Retour haptique",
-                    subtitle = "Vibration courte à la prise",
-                    checked = haptics,
-                    onChange = { Settings.setHapticsEnabled(context, it); haptics = it },
-                )
-                var ecoTimeout by remember { mutableStateOf(Settings.ecoCameraTimeout(context).toString()) }
-                SettingChoice(
-                    title = "Veille caméra après",
-                    subtitle = "Délai avant de couper l'aperçu",
-                    options = EcoIdle.PRESETS.map { it.toString() to EcoIdle.label(it) },
-                    selected = ecoTimeout,
-                    onSelect = { ecoTimeout = it; Settings.setEcoCameraTimeout(context, it.toInt()) },
-                )
-                var optQuality by remember { mutableStateOf(Settings.optQuality(context).toString()) }
-                SettingChoice(
-                    title = "Qualité d'optimisation",
-                    subtitle = "Poids de la version allégée produite par la compression",
-                    options = listOf("60" to "Économe", "75" to "Équilibré", "85" to "Max"),
-                    selected = optQuality,
-                    onSelect = { optQuality = it; Settings.setOptQuality(context, it.toInt()) },
-                )
-                var compress by remember { mutableStateOf(Settings.autoCompress(context)) }
-                SettingSwitch(
-                    title = "Compression automatique",
-                    subtitle = "Produit une version allégée, l'originale est conservée",
-                    checked = compress,
-                    onChange = { Settings.setAutoCompress(context, it); compress = it },
-                )
-                var barcodes by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
-                SettingSwitch(
-                    title = "Lecture des codes-barres",
-                    subtitle = "Décode le code de série et les QR à la prise",
-                    checked = barcodes,
-                    onChange = { Settings.setBarcodesEnabled(context, it); barcodes = it },
-                )
-            }
+                        ReglageId.AFFICHAGE -> {
+                            var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
+                            SettingChoice(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                options = listOf(
+                                    "GRID" to "Vignettes",
+                                    "LIST" to "Liste",
+                                    "COMPACT" to "Détails compacts",
+                                    "DETAIL" to "Grandes cartes",
+                                ),
+                                selected = viewMode,
+                                onSelect = { viewMode = it; Settings.setViewMode(context, it) },
+                            )
+                        }
 
-            SectionTitle("Historique")
-            var viewMode by remember { mutableStateOf(Settings.viewMode(context)) }
-            SettingChoice(
-                title = "Affichage",
-                subtitle = "Vignettes, liste, détails compacts ou grandes cartes",
-                options = listOf(
-                    "GRID" to "Vignettes",
-                    "LIST" to "Liste",
-                    "COMPACT" to "Détails compacts",
-                    "DETAIL" to "Grandes cartes",
-                ),
-                selected = viewMode,
-                onSelect = { viewMode = it; Settings.setViewMode(context, it) },
-            )
-            var orderMode by remember { mutableStateOf(Settings.orderMode(context)) }
-            SettingChoice(
-                title = "Tri",
-                subtitle = "Ordre des captures dans l'historique",
-                options = listOf(
-                    Settings.ORDER_DATE_DESC to "Plus récentes",
-                    Settings.ORDER_DATE_ASC to "Plus anciennes",
-                    Settings.ORDER_NAME to "Nom",
-                    Settings.ORDER_TYPE to "Type",
-                    Settings.ORDER_CUSTOM to "Manuel",
-                ),
-                selected = orderMode,
-                onSelect = { orderMode = it; Settings.setOrderMode(context, it) },
-            )
-            var doubts by remember { mutableStateOf(Settings.highlightDoubts(context)) }
-            SettingSwitch(
-                title = "Doutes surlignés",
-                subtitle = "Souligne les valeurs incertaines du texte reconnu",
-                checked = doubts,
-                onChange = { Settings.setHighlightDoubts(context, it); doubts = it },
-            )
-            var qrZone by remember { mutableStateOf(Settings.showBarcodeZone(context)) }
-            SettingSwitch(
-                title = "Zone code-barres visible",
-                subtitle = "Encadre la zone lue dans la fiche",
-                checked = qrZone,
-                onChange = { Settings.setShowBarcodeZone(context, it); qrZone = it },
-            )
-            var snPair by remember { mutableStateOf(Settings.snBarcodePair(context)) }
-            SettingSwitch(
-                title = "Numéro de série ↔ code-barres",
-                subtitle = "Signale un SN qui ne correspond pas au code lu",
-                checked = snPair,
-                onChange = { Settings.setSnBarcodePair(context, it); snPair = it },
-            )
-            var ocrThumbs by remember { mutableStateOf(Settings.ocrUnderThumbs(context)) }
-            SettingSwitch(
-                title = "Texte OCR sous les vignettes",
-                subtitle = "Affiche le texte reconnu dans la grille",
-                checked = ocrThumbs,
-                onChange = { Settings.setOcrUnderThumbs(context, it); ocrThumbs = it },
-            )
+                        ReglageId.TRI -> {
+                            var orderMode by remember { mutableStateOf(Settings.orderMode(context)) }
+                            SettingChoice(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                options = listOf(
+                                    Settings.ORDER_DATE_DESC to "Plus récentes",
+                                    Settings.ORDER_DATE_ASC to "Plus anciennes",
+                                    Settings.ORDER_NAME to "Nom",
+                                    Settings.ORDER_TYPE to "Type",
+                                    Settings.ORDER_CUSTOM to "Manuel",
+                                ),
+                                selected = orderMode,
+                                onSelect = { orderMode = it; Settings.setOrderMode(context, it) },
+                            )
+                        }
 
-            SectionTitle("Partage")
-            var shareFormat by remember { mutableStateOf(Settings.shareFormat(context)) }
-            SettingChoice(
-                title = "Format",
-                subtitle = "Ce que produit « Partager »",
-                options = ShareFormat.entries.map { it.key to it.label },
-                selected = shareFormat,
-                onSelect = { shareFormat = it; Settings.setShareFormat(context, it) },
-            )
-            var shareSet by remember { mutableStateOf(Settings.shareImageSet(context).key) }
-            SettingChoice(
-                title = "Images jointes au partage",
-                subtitle = "Distinct du jeu poussé vers le dossier d'export",
-                options = ImageSet.entries.map { it.key to it.label },
-                selected = shareSet,
-                onSelect = {
-                    shareSet = it
-                    ImageSet.entries.firstOrNull { e -> e.key == it }?.let { e -> Settings.setShareImageSet(context, e) }
-                },
-            )
-            // Style de page HTML retiré (décision Ric 21/12/2026) : le format NDF s'applique
-            // automatiquement dès que la sélection contient des fiches / un groupe NDF
-            // (resolveShareHtmlStyle, côté buildShareHtml). Plus de choix utilisateur à mémoriser.
-            var pdfLayout by remember { mutableStateOf(Settings.pdfLayout(context)) }
-            SettingChoice(
-                title = "Mise en page PDF",
-                subtitle = "Nombre de captures par page",
-                options = listOf("2x2" to "4 / page", "2x1" to "2 / page", "2x3" to "6 / page", "1" to "Pleine page"),
-                selected = pdfLayout,
-                onSelect = { pdfLayout = it; Settings.setPdfLayout(context, it) },
-            )
-            var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context).toString()) }
-            SettingChoice(
-                title = "Qualité PDF",
-                subtitle = "Côté le plus long, en pixels",
-                options = listOf("800" to "Légère", "1280" to "Standard", "1600" to "Max"),
-                selected = pdfQuality,
-                onSelect = { pdfQuality = it; Settings.setPdfQualityMaxDim(context, it.toInt()) },
-            )
+                        ReglageId.GRILLE_DENSE -> {
+                            var denseGrid by remember { mutableStateOf(Settings.denseGrid(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = denseGrid,
+                                onChange = { Settings.setDenseGrid(context, it); denseGrid = it },
+                            )
+                        }
 
-            SectionTitle("Notes de frais")
-            var motifWo by remember { mutableStateOf(Settings.woRefPattern(context)) }
-            var motifMsg by remember { mutableStateOf<String?>(null) }
-            var motifErreur by remember { mutableStateOf(false) }
-            Card(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = motifWo,
-                        onValueChange = { motifWo = it; motifMsg = null; motifErreur = false },
-                        label = { Text("Motif de référence PDF") },
-                        placeholder = { Text(WoReport.MOTIF_DEFAUT, fontFamily = FontFamily.Monospace) },
-                        supportingText = { Text("vide = motif par défaut (WOFR-00012345 / WOFR_00012345)") },
-                        isError = motifErreur,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        onClick = {
-                            if (Settings.setWoRefPattern(context, motifWo)) {
-                                motifWo = Settings.woRefPattern(context)
-                                motifErreur = false
-                                motifMsg = if (motifWo.isEmpty()) "Motif par défaut rétabli" else "Motif enregistré"
-                            } else {
-                                motifErreur = true
-                                motifMsg = "Motif invalide : regex impossible à compiler, ancien motif conservé"
+                        ReglageId.DETECTION -> {
+                            var detection by remember { mutableStateOf(Settings.docDetectMode(context) != Settings.DOC_DETECT_OFF) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = detection,
+                                onChange = {
+                                    Settings.setDocDetectMode(context, if (it) Settings.DOC_DETECT_OPENCV else Settings.DOC_DETECT_OFF)
+                                    detection = it
+                                },
+                            )
+                        }
+
+                        ReglageId.AUTO_CROP -> {
+                            var autoCrop by remember { mutableStateOf(Settings.autoCrop(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = autoCrop,
+                                onChange = { Settings.setAutoCrop(context, it); autoCrop = it },
+                            )
+                        }
+
+                        ReglageId.GRILLE -> {
+                            var grid by remember { mutableStateOf(Settings.gridEnabled(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = grid,
+                                onChange = { Settings.setGridEnabled(context, it); grid = it },
+                            )
+                        }
+
+                        ReglageId.NIVEAU -> {
+                            var niveau by remember { mutableStateOf(Settings.niveauEnabled(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = niveau,
+                                onChange = { Settings.setNiveauEnabled(context, it); niveau = it },
+                            )
+                        }
+
+                        ReglageId.BARCODES -> {
+                            var barcodes by remember { mutableStateOf(Settings.barcodesEnabled(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = barcodes,
+                                onChange = { Settings.setBarcodesEnabled(context, it); barcodes = it },
+                            )
+                        }
+
+                        ReglageId.AVANCE -> {
+                            NavRow(
+                                icon = Icons.Outlined.Tune,
+                                title = if (advanced) "Replier les réglages avancés" else "Réglages avancés",
+                                subtitle = def.sousTitre,
+                                contentDesc = if (advanced) "Replier les réglages avancés" else "Déplier les réglages avancés",
+                                onClick = { advanced = !advanced },
+                            )
+                        }
+
+                        ReglageId.ENGINE -> {
+                            var engine by remember {
+                                mutableStateOf(if (Settings.docDetectMode(context) == Settings.DOC_DETECT_MLKIT) "mlkit" else "ocv")
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Enregistrer") }
-                    motifMsg?.let { m ->
-                        Text(
-                            m,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (motifErreur) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                        )
+                            SettingChoice(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                options = listOf("ocv" to "OpenCV", "mlkit" to "ML Kit"),
+                                selected = engine,
+                                onSelect = {
+                                    engine = it
+                                    Settings.setDocDetectMode(
+                                        context,
+                                        if (it == "mlkit") Settings.DOC_DETECT_MLKIT else Settings.DOC_DETECT_OPENCV,
+                                    )
+                                },
+                            )
+                        }
+
+                        ReglageId.MARGE -> {
+                            var margin by remember { mutableStateOf(Settings.docFrameMargin(context)) }
+                            SettingSlider(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                value = margin,
+                                range = Settings.MARGIN_MIN..Settings.MARGIN_MAX,
+                                steps = ((Settings.MARGIN_MAX - Settings.MARGIN_MIN) * 2f).toInt() - 1,
+                                fmt = { v -> (if (v > 0f) "+" else "") + "%.1f".format(v) + " %" },
+                                onChange = { m ->
+                                    val v = (m * 2f).roundToInt() / 2f
+                                    margin = v
+                                    Settings.setDocFrameMargin(context, v)
+                                },
+                            )
+                        }
+
+                        ReglageId.DROIT -> {
+                            var badge by remember { mutableStateOf(Settings.levelBadgeEnabled(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = badge,
+                                onChange = { Settings.setLevelBadgeEnabled(context, it); badge = it },
+                            )
+                        }
+
+                        ReglageId.STAB -> {
+                            var stab by remember { mutableStateOf(Settings.stabAuto(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = stab,
+                                onChange = { Settings.setStabAuto(context, it); stab = it },
+                            )
+                        }
+
+                        ReglageId.TAP_FOCUS -> {
+                            var tapFocus by remember { mutableStateOf(Settings.tapFocus(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = tapFocus,
+                                onChange = { Settings.setTapFocus(context, it); tapFocus = it },
+                            )
+                        }
+
+                        ReglageId.HAPTICS -> {
+                            var haptics by remember { mutableStateOf(Settings.hapticsEnabled(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = haptics,
+                                onChange = { Settings.setHapticsEnabled(context, it); haptics = it },
+                            )
+                        }
+
+                        ReglageId.ECO_CAM -> {
+                            var eco by remember { mutableStateOf(Settings.ecoCameraEnabled(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = eco,
+                                onChange = { Settings.setEcoCameraEnabled(context, it); eco = it },
+                            )
+                        }
+
+                        ReglageId.ECO_TIMEOUT -> {
+                            var ecoTimeout by remember { mutableStateOf(Settings.ecoCameraTimeout(context).toString()) }
+                            SettingChoice(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                options = EcoIdle.PRESETS.map { it.toString() to EcoIdle.label(it) },
+                                selected = ecoTimeout,
+                                onSelect = { ecoTimeout = it; Settings.setEcoCameraTimeout(context, it.toInt()) },
+                            )
+                        }
+
+                        ReglageId.OPT_QUALITY -> {
+                            var optQuality by remember { mutableStateOf(Settings.optQuality(context).toString()) }
+                            SettingChoice(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                options = listOf("60" to "Économe", "75" to "Équilibré", "85" to "Max"),
+                                selected = optQuality,
+                                onSelect = { optQuality = it; Settings.setOptQuality(context, it.toInt()) },
+                            )
+                        }
+
+                        ReglageId.COMPRESS -> {
+                            var compress by remember { mutableStateOf(Settings.autoCompress(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = compress,
+                                onChange = { Settings.setAutoCompress(context, it); compress = it },
+                            )
+                        }
+
+                        ReglageId.DOUBTS -> {
+                            var doubts by remember { mutableStateOf(Settings.highlightDoubts(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = doubts,
+                                onChange = { Settings.setHighlightDoubts(context, it); doubts = it },
+                            )
+                        }
+
+                        ReglageId.QR_ZONE -> {
+                            var qrZone by remember { mutableStateOf(Settings.showBarcodeZone(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = qrZone,
+                                onChange = { Settings.setShowBarcodeZone(context, it); qrZone = it },
+                            )
+                        }
+
+                        ReglageId.SN_PAIR -> {
+                            var snPair by remember { mutableStateOf(Settings.snBarcodePair(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = snPair,
+                                onChange = { Settings.setSnBarcodePair(context, it); snPair = it },
+                            )
+                        }
+
+                        ReglageId.OCR_THUMBS -> {
+                            var ocrThumbs by remember { mutableStateOf(Settings.ocrUnderThumbs(context)) }
+                            SettingSwitch(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                checked = ocrThumbs,
+                                onChange = { Settings.setOcrUnderThumbs(context, it); ocrThumbs = it },
+                            )
+                        }
+
+                        ReglageId.SHARE_FORMAT -> {
+                            var shareFormat by remember { mutableStateOf(Settings.shareFormat(context)) }
+                            SettingChoice(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                options = ShareFormat.entries.map { it.key to it.label },
+                                selected = shareFormat,
+                                onSelect = { shareFormat = it; Settings.setShareFormat(context, it) },
+                            )
+                        }
+
+                        ReglageId.SHARE_IMAGES -> {
+                            var shareSet by remember { mutableStateOf(Settings.shareImageSet(context).key) }
+                            SettingChoice(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                options = ImageSet.entries.map { it.key to it.label },
+                                selected = shareSet,
+                                onSelect = {
+                                    shareSet = it
+                                    ImageSet.entries.firstOrNull { e -> e.key == it }?.let { e -> Settings.setShareImageSet(context, e) }
+                                },
+                            )
+                        }
+
+                        ReglageId.PDF_LAYOUT -> {
+                            // Style de page HTML retiré (décision Ric 21/12/2026) : le format NDF
+                            // s'applique automatiquement dès que la sélection contient des fiches /
+                            // un groupe NDF (resolveShareHtmlStyle, côté buildShareHtml).
+                            var pdfLayout by remember { mutableStateOf(Settings.pdfLayout(context)) }
+                            SettingChoice(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                options = listOf("2x2" to "4 / page", "2x1" to "2 / page", "2x3" to "6 / page", "1" to "Pleine page"),
+                                selected = pdfLayout,
+                                onSelect = { pdfLayout = it; Settings.setPdfLayout(context, it) },
+                            )
+                        }
+
+                        ReglageId.PDF_QUALITY -> {
+                            var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context).toString()) }
+                            SettingChoice(
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                options = listOf("800" to "Légère", "1280" to "Standard", "1600" to "Max"),
+                                selected = pdfQuality,
+                                onSelect = { pdfQuality = it; Settings.setPdfQualityMaxDim(context, it.toInt()) },
+                            )
+                        }
+
+                        ReglageId.EXPORT_LOCAL -> {
+                            // Pas de section « Publication » : « Export local » est la seule maison
+                            // de ces réglages (dossier, images exportées, synchro à l'ouverture).
+                            PublishFolderSection()
+                        }
+
+                        ReglageId.MOTIF_WO -> {
+                            var motifWo by remember { mutableStateOf(Settings.woRefPattern(context)) }
+                            var motifMsg by remember { mutableStateOf<String?>(null) }
+                            var motifErreur by remember { mutableStateOf(false) }
+                            Card(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = motifWo,
+                                        onValueChange = { motifWo = it; motifMsg = null; motifErreur = false },
+                                        label = { Text("Motif de référence PDF") },
+                                        placeholder = { Text(WoReport.MOTIF_DEFAUT, fontFamily = FontFamily.Monospace) },
+                                        supportingText = { Text("vide = motif par défaut (WOFR-00012345 / WOFR_00012345)") },
+                                        isError = motifErreur,
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Button(
+                                        onClick = {
+                                            if (Settings.setWoRefPattern(context, motifWo)) {
+                                                motifWo = Settings.woRefPattern(context)
+                                                motifErreur = false
+                                                motifMsg = if (motifWo.isEmpty()) "Motif par défaut rétabli" else "Motif enregistré"
+                                            } else {
+                                                motifErreur = true
+                                                motifMsg = "Motif invalide : regex impossible à compiler, ancien motif conservé"
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text("Enregistrer") }
+                                    motifMsg?.let { m ->
+                                        Text(
+                                            m,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (motifErreur) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        ReglageId.BASE -> {
+                            NavRow(
+                                icon = Icons.AutoMirrored.Outlined.List,
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                contentDesc = "Ouvrir la gestion de la base locale",
+                                onClick = onOpenBase,
+                            )
+                        }
+
+                        ReglageId.MODELES -> {
+                            NavRow(
+                                icon = Icons.Outlined.Description,
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                contentDesc = "Ouvrir les modèles de documents",
+                                onClick = onOpenTemplates,
+                            )
+                        }
+
+                        ReglageId.FICHIERS -> {
+                            val s = stats
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (s == null) {
+                                        Text("Mesure en cours…", style = MaterialTheme.typography.bodyMedium)
+                                    } else {
+                                        Text(
+                                            "Espace utilisé : ${formatBytes(s.totalBytes)}",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                        Text(
+                                            "Captures : ${s.captures} (${formatBytes(s.scansBytes)})",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            "Groupes : ${s.groups}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            "Base locale : ${formatBytes(s.baseBytes)}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        "Écrit images, OCR, HTML et PDF sous le dossier choisi ; rien n'est supprimé.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+
+                        ReglageId.A_PROPOS -> {
+                            Column {
+                                Text(
+                                    "Scantout v$versionName",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                )
+                                NavRow(
+                                    icon = Icons.Outlined.Info,
+                                    title = def.titre,
+                                    subtitle = def.sousTitre,
+                                    contentDesc = "Vérifier les mises à jour",
+                                    trailing = if (AvailableUpdate.info != null) {
+                                        {
+                                            Icon(
+                                                Icons.Outlined.SystemUpdate,
+                                                contentDescription = "Mise à jour disponible",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = { showAbout = true },
+                                )
+                            }
+                        }
                     }
                 }
             }
-
-            // Pas de section « Publication » : « Export local », plus bas, est deja la seule
-            // maison de ces deux reglages (dossier, images exportees, synchronisation a
-            // l'ouverture). Les remonter ici aurait cree exactement les deux verites que cet
-            // ecran doit faire disparaitre.
-
-            SectionTitle("Base")
-            NavRow(
-                icon = Icons.AutoMirrored.Outlined.List,
-                title = "Tables et champs",
-                subtitle = "Tables locales, import d'un tableau, liaisons .xlsx",
-                contentDesc = "Ouvrir la gestion de la base locale",
-                onClick = onOpenBase,
-            )
-
-            SectionTitle("Modèles")
-            NavRow(
-                icon = Icons.Outlined.Description,
-                title = "Modèles de documents",
-                subtitle = "Modèles de bons de travail, champs et mapping",
-                contentDesc = "Ouvrir les modèles de documents",
-                onClick = onOpenTemplates,
-            )
-
-            SectionTitle("Export local")
-            PublishFolderSection()
-
-            SectionTitle("Fichiers")
-            val s = stats
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (s == null) {
-                        Text("Mesure en cours…", style = MaterialTheme.typography.bodyMedium)
-                    } else {
-                        Text(
-                            "Espace utilisé : ${formatBytes(s.totalBytes)}",
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                        Text(
-                            "Captures : ${s.captures} (${formatBytes(s.scansBytes)})",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            "Groupes : ${s.groups}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            "Base locale : ${formatBytes(s.baseBytes)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "L'export local écrit, directement sous le dossier choisi, l'arborescence des " +
-                            "groupes (images originales + versions compressées, texte OCR, HTML et fiche " +
-                            "PDF par groupe) : bouton nuage de l'historique, « Synchroniser tous les " +
-                            "groupes » ci-dessus, ou réglage « Synchroniser à l'ouverture ». Le partage " +
-                            "système (« Partager ce groupe… », fiche du groupe) reste un envoi manuel. " +
-                            "Rien n'est supprimé : dans le dossier d'export, seul un fichier de même nom " +
-                            "est remplacé ; les captures et les groupes du téléphone ne sont jamais " +
-                            "touchés.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            SectionTitle("À propos")
-            Text(
-                "Scantout v$versionName",
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(bottom = 4.dp),
-            )
-            NavRow(
-                icon = Icons.Outlined.Info,
-                title = "Version et mises à jour",
-                subtitle = "Vérifier s'il existe une version plus récente",
-                contentDesc = "Vérifier les mises à jour",
-                trailing = if (AvailableUpdate.info != null) {
-                    {
-                        Icon(
-                            Icons.Outlined.SystemUpdate,
-                            contentDescription = "Mise à jour disponible",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                } else null,
-                onClick = { showAbout = true },
-            )
 
             Spacer(Modifier.height(24.dp))
         }
@@ -528,6 +635,70 @@ fun SettingsScreen(
 
     if (showAbout) AboutDialog(onDismiss = { showAbout = false })
 }
+
+// ---------------------------------------------------------------- table des réglages (filtre)
+
+private enum class ReglageId {
+    THEME, AFFICHAGE, TRI, GRILLE_DENSE,
+    DETECTION, AUTO_CROP, GRILLE, NIVEAU, BARCODES, AVANCE,
+    ENGINE, MARGE, DROIT, STAB, TAP_FOCUS, HAPTICS, ECO_CAM, ECO_TIMEOUT, OPT_QUALITY, COMPRESS,
+    DOUBTS, QR_ZONE, SN_PAIR, OCR_THUMBS,
+    SHARE_FORMAT, SHARE_IMAGES, PDF_LAYOUT, PDF_QUALITY, EXPORT_LOCAL,
+    MOTIF_WO,
+    BASE, MODELES, FICHIERS, A_PROPOS,
+}
+
+/** Lignes de la section Caméra repliées derrière « Réglages avancés ». */
+private val REGLAGES_AVANCES = setOf(
+    ReglageId.ENGINE, ReglageId.MARGE, ReglageId.DROIT, ReglageId.STAB, ReglageId.TAP_FOCUS,
+    ReglageId.HAPTICS, ReglageId.ECO_CAM, ReglageId.ECO_TIMEOUT, ReglageId.OPT_QUALITY, ReglageId.COMPRESS,
+)
+
+private data class ReglageDef(val id: ReglageId, val section: String, val titre: String, val sousTitre: String)
+
+/** Source unique du filtre « Rechercher un réglage » : titre + sous-titre (1 ligne chacun). */
+private val REGLAGES: List<ReglageDef> = listOf(
+    // Apparence
+    ReglageDef(ReglageId.THEME, "Apparence", "Thème", "S'applique à tous les écrans ; HUD caméra sombre"),
+    ReglageDef(ReglageId.AFFICHAGE, "Apparence", "Affichage", "Vignettes, liste, compactes ou grandes cartes"),
+    ReglageDef(ReglageId.TRI, "Apparence", "Tri", "Ordre des captures dans l'historique"),
+    ReglageDef(ReglageId.GRILLE_DENSE, "Apparence", "Grille dense", "Maillage fin plutôt que tiers"),
+    // Caméra
+    ReglageDef(ReglageId.DETECTION, "Caméra", "Détection automatique", "Cadre le document à la prise"),
+    ReglageDef(ReglageId.AUTO_CROP, "Caméra", "Recadrage automatique", "Applique le cadre fiable aux rendus"),
+    ReglageDef(ReglageId.GRILLE, "Caméra", "Grille de cadrage", "Repères de composition sur l'aperçu"),
+    ReglageDef(ReglageId.NIVEAU, "Caméra", "Niveau", "Horizon et angle mesurés par le gyroscope"),
+    ReglageDef(ReglageId.BARCODES, "Caméra", "Lecture des codes-barres", "Décode le code de série et les QR à la prise"),
+    ReglageDef(ReglageId.AVANCE, "Caméra", "Réglages avancés", "Moteur, mise au point, haptique, veille, compression"),
+    ReglageDef(ReglageId.ENGINE, "Caméra", "Moteur de détection", "Contour papier, ou boîtes de texte"),
+    ReglageDef(ReglageId.MARGE, "Caméra", "Marge du cadre", "Élargit ou resserre le cadre détecté"),
+    ReglageDef(ReglageId.DROIT, "Caméra", "Indicateur « droit »", "Pastille d'aplomb dans le viseur"),
+    ReglageDef(ReglageId.STAB, "Caméra", "Stabilisation au maintien", "Déclenche après stabilisation"),
+    ReglageDef(ReglageId.TAP_FOCUS, "Caméra", "Mise au point au tap", "Un appui sur l'aperçu fait le point"),
+    ReglageDef(ReglageId.HAPTICS, "Caméra", "Retour haptique", "Vibration courte à la prise"),
+    ReglageDef(ReglageId.ECO_CAM, "Caméra", "Économie caméra", "Coupe l'aperçu quand l'écran est inactif"),
+    ReglageDef(ReglageId.ECO_TIMEOUT, "Caméra", "Veille caméra après", "Délai avant de couper l'aperçu"),
+    ReglageDef(ReglageId.OPT_QUALITY, "Caméra", "Qualité d'optimisation", "Poids de la version allégée compressée"),
+    ReglageDef(ReglageId.COMPRESS, "Caméra", "Compression automatique", "Produit une version allégée, garde l'original"),
+    // Historique
+    ReglageDef(ReglageId.DOUBTS, "Historique", "Doutes surlignés", "Souligne les valeurs incertaines de l'OCR"),
+    ReglageDef(ReglageId.QR_ZONE, "Historique", "Zone code-barres visible", "Encadre la zone lue dans la fiche"),
+    ReglageDef(ReglageId.SN_PAIR, "Historique", "Numéro de série ↔ code-barres", "Signale un SN qui ne correspond pas au code lu"),
+    ReglageDef(ReglageId.OCR_THUMBS, "Historique", "Texte OCR sous les vignettes", "Affiche le texte reconnu dans la grille"),
+    // Partage & export
+    ReglageDef(ReglageId.SHARE_FORMAT, "Partage & export", "Format", "Ce que produit « Partager »"),
+    ReglageDef(ReglageId.SHARE_IMAGES, "Partage & export", "Images jointes au partage", "Distinct du jeu poussé vers l'export"),
+    ReglageDef(ReglageId.PDF_LAYOUT, "Partage & export", "Mise en page PDF", "Nombre de captures par page"),
+    ReglageDef(ReglageId.PDF_QUALITY, "Partage & export", "Qualité PDF", "Côté le plus long, en pixels"),
+    ReglageDef(ReglageId.EXPORT_LOCAL, "Partage & export", "Export local", "Dossier, images exportées, synchro"),
+    // Notes de frais
+    ReglageDef(ReglageId.MOTIF_WO, "Notes de frais", "Motif de référence PDF", "Motif du n° WO lu dans les rapports PDF"),
+    // Données
+    ReglageDef(ReglageId.BASE, "Données", "Tables et champs", "Tables locales, import de tableau, liaisons .xlsx"),
+    ReglageDef(ReglageId.MODELES, "Données", "Modèles de documents", "Modèles de bons de travail, champs et mapping"),
+    ReglageDef(ReglageId.FICHIERS, "Données", "Fichiers", "Espace utilisé, captures et groupes"),
+    ReglageDef(ReglageId.A_PROPOS, "Données", "Version et mises à jour", "Vérifier s'il existe une version plus récente"),
+)
 
 /** Ligne de réglage booléen : libellé, explication courte, interrupteur à droite. */
 @Composable
@@ -548,11 +719,13 @@ private fun SettingSwitch(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
         ) {
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(title, style = MaterialTheme.typography.bodyMedium)
                 Text(
                     subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Switch(checked = checked, onCheckedChange = onChange)
@@ -576,11 +749,13 @@ private fun SettingChoice(
             .semantics { contentDescription = title },
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(title, style = MaterialTheme.typography.bodyMedium)
             Text(
                 subtitle,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(6.dp))
             Row(
@@ -619,11 +794,13 @@ private fun SettingSlider(
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.bodyLarge)
+                    Text(title, style = MaterialTheme.typography.bodyMedium)
                     Text(
                         subtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Text(fmt(value), style = MaterialTheme.typography.labelLarge)
@@ -638,7 +815,7 @@ private fun SectionTitle(text: String) {
     Spacer(Modifier.height(16.dp))
     Text(
         text.uppercase(Locale.FRANCE),
-        style = MaterialTheme.typography.labelLarge,
+        style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(bottom = 6.dp),
     )
@@ -667,8 +844,14 @@ private fun NavRow(
             Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
             Spacer(Modifier.size(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(title, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             trailing?.invoke()
             Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)

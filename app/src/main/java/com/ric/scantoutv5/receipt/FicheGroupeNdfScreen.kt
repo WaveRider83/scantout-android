@@ -4,7 +4,10 @@ import com.ric.scantoutv5.theme.Rayons
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,17 +18,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -109,6 +117,9 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
     var confirmation by remember { mutableStateOf(false) }
     var analyseEnCours by remember { mutableStateOf(false) }
     var moisPartage by remember { mutableStateOf<RecapMois?>(null) }
+    var moisMenu by remember { mutableStateOf<String?>(null) }
+    var menuHeader by remember { mutableStateOf(false) }
+    var renomOuvert by remember { mutableStateOf(false) }
     var doublonsOuverts by remember { mutableStateOf(false) }
 
     // Rattrapage NDF (fiche + nom des captures déjà présentes) quand le groupe est déclaré NDF.
@@ -166,7 +177,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            // En-tête compact sur une ligne : retour, titre + groupe, N fiches · TTC, Analyser, éditeur.
+            // En-tête : retour, titre + N fiches · TTC, Analyser (tonal primaire), ⋮ (modifier les fiches).
             Row(
                 Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -174,22 +185,22 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                 IconButton(onClick = onClose) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
                 }
-                Text(
-                    data?.nomGroupe?.takeIf { it.isNotBlank() }?.let { "NDF · $it" } ?: "Fiche NDF",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (data != null) {
+                Column(Modifier.weight(1f)) {
                     Text(
-                        "${totaux.nb} fiche(s) · ${Formats.euros(totaux.ttc)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        data?.nomGroupe?.takeIf { it.isNotBlank() }?.let { "NDF · $it" } ?: "Fiche NDF",
+                        style = MaterialTheme.typography.headlineSmall,
                         maxLines = 1,
-                        modifier = Modifier.padding(start = 6.dp),
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (data != null) {
+                        Text(
+                            "${totaux.nb} fiches · ${Formats.euros(totaux.ttc)} TTC",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (data?.estNdf == true) {
                     FilledTonalButton(
@@ -204,18 +215,33 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                         },
                         enabled = !analyseEnCours,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.padding(start = 6.dp).height(34.dp),
+                        modifier = Modifier.height(40.dp),
                     ) {
                         if (analyseEnCours) {
                             CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                         } else {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text("Analyser", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                     }
                 }
                 if (data != null) {
-                    IconButton(onClick = { editeurGroupe = true }) {
-                        Icon(Icons.Outlined.Edit, contentDescription = "Modifier les fiches du groupe")
+                    Box {
+                        IconButton(modifier = Modifier.size(48.dp), onClick = { menuHeader = true }) {
+                            Icon(
+                                Icons.Outlined.MoreVert,
+                                contentDescription = "Options de la fiche de groupe",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        DropdownMenu(expanded = menuHeader, onDismissRequest = { menuHeader = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Modifier les fiches du groupe") },
+                                leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                                onClick = { menuHeader = false; editeurGroupe = true },
+                            )
+                        }
                     }
                 }
             }
@@ -238,7 +264,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
             }
             if (data.entrees.isEmpty() && data.propositions.isEmpty()) {
                 Text(
-                    "Aucune capture NDF dans ce groupe.",
+                    "Aucun ticket dans ce groupe.",
                     Modifier.padding(24.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -248,7 +274,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
 
             LazyColumn(Modifier.fillMaxSize()) {
                 item(key = "totaux-groupe") {
-                    TotauxGroupeCompact(totaux)
+                    TotauxGroupeLigne(totaux)
                 }
 
                 if (groupesDoublons.isNotEmpty()) {
@@ -258,75 +284,104 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                 }
 
                 if (applicables.isNotEmpty()) {
-                    item(key = "lot-titre") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    // Bannière actionnable 1 ligne : N noms proposés · Tout cocher · Appliquer.
+                    // La liste des propositions ne s'affiche que dépliée.
+                    item(key = "lot-banniere") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = Rayons.Card,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                         ) {
-                            Text(
-                                "Renommage en lot",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Spacer(Modifier.weight(1f))
-                            if (nonProposables > 0) {
+                            Row(
+                                Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    Modifier.weight(1f).clickable { renomOuvert = !renomOuvert }.padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        if (applicables.size > 1) "${applicables.size} noms proposés" else "1 nom proposé",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        if (renomOuvert) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = if (renomOuvert) "Replier les noms proposés" else "Déplier les noms proposés",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    onClick = {
+                                        selection = if (selection.size == applicables.size) emptySet()
+                                        else applicables.map { it.nomActuel }.toSet()
+                                    },
+                                ) {
+                                    Text(
+                                        if (selection.size == applicables.size && applicables.isNotEmpty()) "Tout décocher" else "Tout cocher",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Button(
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(34.dp),
+                                    onClick = { confirmation = true },
+                                    enabled = selection.isNotEmpty(),
+                                ) {
+                                    Text("Appliquer (${selection.size})", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                    if (renomOuvert) {
+                        if (nonProposables > 0) {
+                            item(key = "lot-nonprop") {
                                 Text(
                                     "$nonProposables à renommer à la main",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp),
                                 )
                             }
                         }
-                    }
-                    item(key = "lot-actions") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TextButton(onClick = {
-                                selection = if (selection.size == applicables.size) emptySet()
-                                else applicables.map { it.nomActuel }.toSet()
-                            }) {
-                                Text(if (selection.size == applicables.size && applicables.isNotEmpty()) "Tout désélectionner" else "Tout sélectionner")
-                            }
-                            Spacer(Modifier.weight(1f))
-                            Button(onClick = { confirmation = true }, enabled = selection.isNotEmpty()) {
-                                Text("Appliquer (${selection.size})")
-                            }
-                        }
-                    }
-                    items(applicables, key = { "prop-${it.nomActuel}" }) { p ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable {
-                                    selection = if (p.nomActuel in selection) selection - p.nomActuel
-                                    else selection + p.nomActuel
+                        items(applicables, key = { "prop-${it.nomActuel}" }) { p ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable {
+                                        selection = if (p.nomActuel in selection) selection - p.nomActuel
+                                        else selection + p.nomActuel
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = p.nomActuel in selection,
+                                    onCheckedChange = {
+                                        selection = if (p.nomActuel in selection) selection - p.nomActuel
+                                        else selection + p.nomActuel
+                                    },
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        p.nomActuel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        p.nomPropose.orEmpty(),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
-                                .padding(horizontal = 12.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = p.nomActuel in selection,
-                                onCheckedChange = {
-                                    selection = if (p.nomActuel in selection) selection - p.nomActuel
-                                    else selection + p.nomActuel
-                                },
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    p.nomActuel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    p.nomPropose.orEmpty(),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
                         }
                     }
@@ -337,30 +392,36 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                         item(key = "grp-mois-${rm.mois ?: "sans-date"}") {
                             val tm = remember(rm) { rm.totaux() }
                             Row(
-                                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+                                Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    RecapNdf.libelleMois(rm.mois),
+                                    "${RecapNdf.libelleMois(rm.mois)} · ${rm.entrees.size} " +
+                                        (if (rm.entrees.size > 1) "fiches" else "fiche") +
+                                        " · ${Formats.euros(tm.ttc)} TTC",
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    "${rm.entrees.size} fiche(s) · ${Formats.euros(tm.ttc)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                IconButton(
-                                    onClick = { moisPartage = rm },
-                                    modifier = Modifier.size(36.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Share,
-                                        contentDescription = "Partager ${RecapNdf.libelleMois(rm.mois)}",
-                                        modifier = Modifier.size(18.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                Box {
+                                    IconButton(modifier = Modifier.size(48.dp), onClick = { moisMenu = rm.mois?.toString() ?: "sans-date" }) {
+                                        Icon(
+                                            Icons.Outlined.MoreVert,
+                                            contentDescription = "Options du mois ${RecapNdf.libelleMois(rm.mois)}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = moisMenu == (rm.mois?.toString() ?: "sans-date"),
+                                        onDismissRequest = { moisMenu = null },
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Partager ${RecapNdf.libelleMois(rm.mois)}") },
+                                            leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                                            onClick = { moisMenu = null; moisPartage = rm },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -371,7 +432,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                                 crop = data.crops[e.nom],
                                 onOpen = { ficheOuverte = e.nom },
                             )
-                            HorizontalDivider(Modifier.padding(start = 108.dp, end = 12.dp))
+                            HorizontalDivider(Modifier.padding(start = 78.dp, end = 12.dp))
                         }
                     }
                 }
@@ -508,52 +569,29 @@ private fun chargerGroupeNdf(context: android.content.Context, groupId: String):
     )
 }
 
-/** Carte de totaux compacte du groupe : TTC en tête, TVA (et détail par taux), carte / hors carte. */
+/** Totaux du groupe sur 1 ligne compacte sous le titre (plus une carte). */
 @Composable
-private fun TotauxGroupeCompact(t: TicketTotaux) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = Rayons.Card,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "TTC",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    Formats.euros(t.ttc),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.weight(1f))
-                if (t.sansMontant > 0) {
-                    Text(
-                        "${t.sansMontant} sans montant",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                    )
-                }
-            }
-            val detailTva = buildString {
-                append("TVA ").append(Formats.euros(t.tva))
-                t.tvaParTaux.forEach { (taux, montant) ->
-                    append(" · ").append(Formats.pourcent(taux)).append(' ').append(Formats.euros(montant))
-                }
-            }
-            Text(
-                detailTva,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                "Carte ${Formats.euros(t.carte)} · Hors carte ${Formats.euros(t.horsCarte)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+private fun TotauxGroupeLigne(t: TicketTotaux) {
+    val detail = buildString {
+        append("TTC ").append(Formats.euros(t.ttc))
+        append(" · TVA ").append(Formats.euros(t.tva))
+        t.tvaParTaux.forEach { (taux, montant) ->
+            append(" (").append(Formats.pourcent(taux)).append(' ').append(Formats.euros(montant)).append(')')
         }
+        append(" · Carte ").append(Formats.euros(t.carte))
+        append(" · Hors carte ").append(Formats.euros(t.horsCarte))
+        if (t.sansMontant > 0) append(" · ").append(t.sansMontant).append(" sans montant")
+    }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Text(
+            detail,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
