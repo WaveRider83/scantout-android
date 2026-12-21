@@ -100,6 +100,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
     var ficheOuverte by remember { mutableStateOf<String?>(null) }
     var editeurGroupe by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf(false) }
+    var analyseEnCours by remember { mutableStateOf(false) }
 
     // Rattrapage NDF (fiche + nom des captures déjà présentes) quand le groupe est déclaré NDF.
     // [NdfAuto.revision] change dès qu'une fiche ou un nom automatisé arrive (backfill en fond) :
@@ -192,6 +193,28 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 return@Column
+            }
+            if (data.estNdf) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    Button(
+                        onClick = {
+                            if (!analyseEnCours) {
+                                analyseEnCours = true
+                                NdfAuto.lancerActualisationGroupe(context.applicationContext, groupId) {
+                                    analyseEnCours = false
+                                    reload++
+                                }
+                            }
+                        },
+                        enabled = !analyseEnCours,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            if (analyseEnCours) "Analyse des captures en cours…"
+                            else "Analyser les captures (date + lieu) → noms",
+                        )
+                    }
+                }
             }
             if (data.entrees.isEmpty() && data.propositions.isEmpty()) {
                 Text(
@@ -397,6 +420,7 @@ private data class GroupeNdfCharge(
     val rotations: Map<String, Int>,
     val crops: Map<String, FloatArray>,
     val propositions: List<NomPropose>,
+    val estNdf: Boolean = false,
 )
 
 private fun chargerGroupeNdf(context: android.content.Context, groupId: String): GroupeNdfCharge? {
@@ -440,6 +464,7 @@ private fun chargerGroupeNdf(context: android.content.Context, groupId: String):
         rotations = OcrSelectionStore.loadAllRotations(context),
         crops = OcrSelectionStore.loadAllEffectiveCrops(context),
         propositions = propositions,
+        estNdf = groupeNdf,
     )
 }
 

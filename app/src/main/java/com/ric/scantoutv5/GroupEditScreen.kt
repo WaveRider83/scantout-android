@@ -174,6 +174,8 @@ fun GroupEditScreen(
         var showShare by remember { mutableStateOf(false) }
         // Proposition d'actualisation intelligente à la coche NDF (nombre de captures du sous-arbre).
         var propActualisation by remember { mutableStateOf<Int?>(null) }
+        // Analyse NDF explicite (bouton du groupe NDF) : progression globale + état du bouton.
+        var analyseNdfEnCours by remember { mutableStateOf(false) }
         val actualisationScope = rememberCoroutineScope()
         var showModel by remember { mutableStateOf(false) }
         var snRev by remember { mutableIntStateOf(0) }
@@ -671,6 +673,32 @@ fun GroupEditScreen(
                         )
                     }
                 }
+                // Groupe NDF (déclaré ou hérité, y compris déjà coché à l'ouverture) : bouton
+                // d'analyse explicite pour relancer OCR date + lieu, fiche NDF et renommage des
+                // noms automatiques — fonctionne quel que soit le mode Détection (y compris OFF).
+                if (ndfHerite || ndfGroupe) {
+                    OutlinedButton(
+                        onClick = {
+                            if (!analyseNdfEnCours) {
+                                analyseNdfEnCours = true
+                                NdfAuto.lancerActualisationGroupe(context.applicationContext, group.id) {
+                                    analyseNdfEnCours = false
+                                    reload++
+                                }
+                            }
+                        },
+                        enabled = !analyseNdfEnCours,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp)
+                            .semantics { contentDescription = "Analyser les captures NDF (date + lieu)" },
+                    ) {
+                        Text(
+                            if (analyseNdfEnCours) "Analyse des captures en cours…"
+                            else "Analyser les captures (date + lieu) → noms",
+                        )
+                    }
+                }
                 // Photo de couverture
                 val effCover = GroupsStore.effectiveCover(group.copy(cover = coverSel), scansDir)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -970,8 +998,11 @@ fun GroupEditScreen(
                 confirmButton = {
                     TextButton(onClick = {
                         propActualisation = null
-                        NdfAuto.actualiserGroupeNdf(context.applicationContext, group.id)
-                        AppToast.post("Actualisation intelligente : $n capture(s)…")
+                        analyseNdfEnCours = true
+                        NdfAuto.lancerActualisationGroupe(context.applicationContext, group.id) {
+                            analyseNdfEnCours = false
+                            reload++
+                        }
                     }) { Text("Actualiser") }
                 },
                 dismissButton = {

@@ -30,6 +30,14 @@ import java.io.File
  */
 enum class BadgeNdf { AUCUN, EN_COURS, DISPO }
 
+/** Résultat d'une actualisation intelligente NDF : captures analysées et renommages effectués. */
+data class ResultatActualisationNdf(
+    /** Nombre de captures retenues par la sélection (analyse + renommage). */
+    val analysees: Int,
+    /** Ancien nom → nouveau nom pour les captures réellement renommées. */
+    val renommes: Map<String, String>,
+)
+
 /**
  * Chemin NDF **post-capture** (aucune détection live) :
  *
@@ -259,10 +267,12 @@ object NdfAuto {
      * - avec fiche, nom hors format et automatique ⇒ renommage `AAAA-MM-JJ_VILLE` depuis
      *   [NdfName.proposer] (OCR relu seulement s'il manque) ;
      * - nom manuel ⇒ jamais renommé.
-     * Retourne le nom final de la capture. Suspend, sur le thread unique de détection.
+     * Action **explicite** (partage HTML, bouton d'analyse, actualisation) : elle n'est jamais
+     * gatée par `docDetectMode` — seul le chemin automatique post-capture ([surNouvelleCapture])
+     * respecte OFF. Retourne le nom final de la capture. Suspend, sur le thread unique de
+     * détection.
      */
     suspend fun verifierCaptureNdf(context: Context, captureName: String): String = withContext(ndfDispatcher) {
-        if (Settings.docDetectMode(context) == Settings.DOC_DETECT_OFF) return@withContext captureName
         ForegroundGate.awaitResume("ndf")
         if (NdfDetectStore.etat(context, captureName)?.statut == StatutNdf.REFUS) return@withContext captureName
         val fiche = TicketsStore.get(context, captureName)
@@ -290,17 +300,18 @@ object NdfAuto {
      * - capture avec fiche, nom auto hors format ⇒ renommage `AAAA-MM-JJ_VILLE` (pas de nouvel
      *   OCR si le texte existe) ;
      * - nom manuel jamais renommé, capture refusée jamais reprise.
-     * Idempotent. Le gate unique `docDetectMode != OFF` reste souverain : OFF = silence total.
-     * Retourne les renommages effectués (ancien nom → nouveau nom).
+     * Idempotent. Action explicite (bouton, partage HTML, dialogue d'actualisation) : jamais
+     * gatée par `docDetectMode` — OFF ne coupe que l'analyse automatique post-capture.
+     * Retourne le nombre de captures analysées et les renommages effectués.
      */
     suspend fun actualiserGroupe(
         context: Context,
         groupId: String,
         onProgress: ((Int, Int, String) -> Unit)? = null,
-    ): Map<String, String> = withContext(ndfDispatcher) {
+    ): ResultatActualisationNdf = withContext(ndfDispatcher) {
         val appCtx = context.applicationContext
-        if (Settings.docDetectMode(appCtx) == Settings.DOC_DETECT_OFF) return@withContext emptyMap()
-        val groupe = GroupsStore.byId(appCtx, groupId) ?: return@withContext emptyMap()
+        val groupe = GroupsStore.byId(appCtx, groupId)
+            ?: return@withContext ResultatActualisationNdf(0, emptyMap())
         val pages = (groupe.pages + GroupsStore.subtree(appCtx, groupId).flatMap { it.second.pages })
             .distinct()
         val dir = CapturesStore.scansDir(appCtx)
@@ -310,8 +321,10 @@ object NdfAuto {
             .filterValues { it.statut == StatutNdf.REFUS }
             .keys
         val aFaire = aActualiser(presentes, fiches, refuses)
-        android.util.Log.d("ScantoutNdf", "actualisation NDF groupe $groupId: ${aFaire.size} capture(s)")
-        if (aFaire.isEmpty()) return@withContext emptyMap()
+        if (aFaire.isEmpty()) {
+            android.util.Log.d("ScantoutNdf", "actualisation NDF groupe $groupId: 0 capture(s), 0 renommée(s)")
+            return@withContext ResultatActualisationNdf(0, emptyMap())
+        }
         ForegroundGate.awaitResume("ndf")
         val t0 = System.currentTimeMillis()
         BackgroundWork.begin("ndf")
@@ -331,16 +344,19 @@ object NdfAuto {
         } finally {
             BackgroundWork.end("ndf", System.currentTimeMillis() - t0)
         }
-        renommes
+        android.util.Log.d(
+            "ScantoutNdf",
+            "actualisation NDF groupe $groupId: ${aFaire.size} capture(s), ${renommes.size} renommée(s)",
+        )
+        ResultatActualisationNdf(aFaire.size, renommes)
     }
 
     /**
      * Lance l'actualisation intelligente d'un groupe en arrière-plan (thread unique de
-     * détection). Le gate unique `docDetectMode != OFF` reste souverain : OFF = silence total.
+     * détection). Action explicite : fonctionne quel que soit `docDetectMode`, y compris OFF.
      */
     fun actualiserGroupeNdf(context: Context, groupId: String) {
         val appCtx = context.applicationContext
-        if (Settings.docDetectMode(appCtx) == Settings.DOC_DETECT_OFF) return
         detectionScope.launch {
             try {
                 actualiserGroupe(appCtx, groupId)
@@ -349,6 +365,56 @@ object NdfAuto {
             }
         }
     }
+
+    /**
+     * Variante UI de [actualiserGroupeNdf] : progression ([ShareProgress]), toast final
+     * « N capture(s) analysée(s), M renommée(s) » et rappel [onTermine] sur le thread principal
+     * (l'écran se recharge alors via `reload`/`revision`). Action explicite, jamais gatée OFF.
+     */
+    fun lancerActualisationGroupe(
+        context: Context,
+        groupId: String,
+        onTermine: ((ResultatActualisationNdf?) -> Unit)? = null,
+    ) {
+        val appCtx = context.applicationContext
+        detectionScope.launch {
+            ShareProgress.start("Actualisation NDF…", 0)
+            var res: ResultatActualisationNdf? = null
+            try {
+                res = actualiserGroupe(appCtx, groupId) { d, total, nom ->
+                    ShareProgress.update(
+                        d,
+                        if (nom.isNotBlank()) "Analyse NDF : $nom" else "Actualisation NDF",
+                        total,
+                    )
+                }
+                AppToast.post("${res.analysees} capture(s) analysée(s), ${res.renommes.size} renommée(s)")
+            } catch (e: Exception) {
+                android.util.Log.w("ScantoutNdf", "actualisation NDF échouée pour le groupe $groupId", e)
+                AppToast.post("Actualisation NDF impossible")
+            } finally {
+                ShareProgress.stop()
+                if (onTermine != null) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { onTermine(res) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Règle du gate `docDetectMode` : OFF coupe uniquement l'analyse **automatique** post-capture
+     * ([surNouvelleCapture]). Les actions explicites de l'utilisateur (bouton d'analyse, partage
+     * HTML, actualisation) ne passent jamais par ce gate. Pure, testable en JVM.
+     */
+    internal fun analyseAutoAutorisee(docDetectMode: Int): Boolean =
+        docDetectMode != Settings.DOC_DETECT_OFF
+
+    /**
+     * Captures de [noms] qui appartiennent à un groupe NDF (déclaré ou hérité) : sélection de la
+     * vérification NDF au partage HTML. Pure (aucun Context), jamais gatée par `docDetectMode`.
+     */
+    internal fun nomsNdf(groupes: List<CaptureGroup>, noms: Collection<String>): List<String> =
+        noms.distinct().filter { nom -> groupes.any { nom in it.pages && GroupsStore.estNdf(groupes, it.id) } }
 
     /**
      * Ancien nom du rattrapage (ouverture de la fiche NDF du groupe, compatibilité) : délègue à
@@ -372,7 +438,8 @@ object NdfAuto {
         files: Collection<String>,
         groupIds: Collection<String>,
     ): List<String> {
-        if (Settings.docDetectMode(context) == Settings.DOC_DETECT_OFF) return emptyList()
+        // Action explicite (dialogue de partage) : pas de gate OFF — OFF ne coupe que
+        // l'analyse automatique post-capture (surNouvelleCapture).
         val groups = GroupsStore.list(context)
         if (groups.isEmpty()) return emptyList()
         val ndfGroupIds = groups.filter { GroupsStore.estNdf(groups, it.id) }.map { it.id }.toSet()
@@ -404,10 +471,12 @@ object NdfAuto {
     /**
      * Créations de captures **hors caméra** (import, dérivé « Nouvelle capture ») : dans un
      * groupe NDF, déclenche le même chemin que la caméra (fiche auto + renommage). Hors groupe
-     * NDF, sans effet. Le gate unique `docDetectMode != OFF` reste souverain : OFF = silence total.
+     * NDF, sans effet. C'est le **seul** chemin soumis au gate `docDetectMode` : OFF = silence
+     * automatique. Les actions explicites (bouton, partage HTML, actualisation) n'y sont pas
+     * soumises.
      */
     fun surNouvelleCapture(context: Context, file: File) {
-        if (Settings.docDetectMode(context) == Settings.DOC_DETECT_OFF) return
+        if (!analyseAutoAutorisee(Settings.docDetectMode(context))) return
         val appCtx = context.applicationContext
         if (!GroupsStore.captureEstNdf(appCtx, file.name)) return
         detectionScope.launch {

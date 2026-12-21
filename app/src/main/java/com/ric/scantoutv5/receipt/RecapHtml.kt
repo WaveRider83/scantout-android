@@ -111,6 +111,35 @@ object RecapHtml {
     }
 
     /**
+     * Tri chronologique « date réelle du ticket » : captures avec fiche datée d'abord (date, puis
+     * heure, sans heure en fin de journée), captures sans date de fiche ensuite triées par date
+     * de capture (EXIF/mtime), sans date en dernier. Ordre d'entrée conservé à égalité. Même règle
+     * que [grouperParMois], à plat, pour le rendu « capture ».
+     */
+    fun trierChronologiquement(captures: List<HtmlCapture>): List<HtmlCapture> {
+        val (datees, sansDate) = captures.withIndex().partition { it.value.fiche?.date != null }
+        val triees = datees.sortedWith(
+            compareBy(
+                { it.value.fiche!!.date },
+                { it.value.fiche!!.heure ?: java.time.LocalTime.MAX },
+                { it.index },
+            )
+        )
+        val sansDateTri = sansDate.sortedWith(
+            compareBy({ it.value.dateCapture ?: java.time.LocalDate.MAX }, { it.index })
+        )
+        return (triees + sansDateTri).map { it.value }
+    }
+
+    /**
+     * Date affichée sur une cellule du style « capture » : la date du **ticket** (fiche) si elle
+     * existe, sinon la date de capture (EXIF/mtime) préformatée par l'appelant.
+     */
+    fun dateLabelCapture(c: HtmlCapture): String? =
+        c.fiche?.date?.let { d -> String.format(Locale.FRANCE, "%02d/%02d/%04d", d.dayOfMonth, d.monthValue, d.year) }
+            ?: c.dateLabel
+
+    /**
      * Styles et script partagés par les deux rendus : bouton de copie à côté de chaque OCR et
      * visionneuse d'image (plein écran, glisser d'une capture à l'autre, pincer ou double-taper
      * pour zoomer, enregistrer). Aucune ressource externe : le fichier reste autonome.
@@ -129,6 +158,10 @@ object RecapHtml {
     .dl:hover { background: #ccfbf1; }
     .dlbar { margin: 0 0 14px; font-size: 12px; }
     .dlbar a { font-weight: 600; }
+    .valid { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #4b5563;
+             margin: 2px 0; cursor: pointer; -webkit-user-select: none; user-select: none; }
+    .valid input { width: 15px; height: 15px; margin: 0; accent-color: #16a34a; cursor: pointer; }
+    .carte.valide, .cell.valide { border-color: #86efac; background: #f0fdf4; }
     #ov { position: fixed; inset: 0; z-index: 999; display: none; flex-direction: column;
           background: rgba(9, 11, 16, .97); color: #e5e7eb; }
     #ov.on { display: flex; }
@@ -170,6 +203,33 @@ object RecapHtml {
                                                function () { copieAncienne(t, b); });
         } else { copieAncienne(t, b); }
       };
+
+      // Case « Validée » par capture : état conservé dans localStorage (clé data-cle), sans
+      // réseau ni storage requis — un stockage indisponible (file://, visionneuse) laisse la
+      // case fonctionnelle le temps de la session, sans erreur.
+      function boiteDe(el) { return el && el.closest ? el.closest('.carte, .cell') : null; }
+      function poseValide(el) {
+        var b = boiteDe(el);
+        if (!b) return;
+        if (el.checked) {
+          if ((' ' + b.className + ' ').indexOf(' valide ') < 0) b.className = (b.className ? b.className + ' ' : '') + 'valide';
+        } else {
+          b.className = b.className.replace(/\s*\bvalide\b/g, '');
+        }
+      }
+      window.sValid = function (el) {
+        var cle = el.getAttribute('data-cle') || '';
+        poseValide(el);
+        try { localStorage.setItem(cle, el.checked ? '1' : '0'); } catch (e) {}
+      };
+      function restaureValid() {
+        var cases = document.querySelectorAll ? document.querySelectorAll('input.validbox') : [];
+        for (var i = 0; i < cases.length; i++) {
+          var c = cases[i], v = null;
+          try { v = localStorage.getItem(c.getAttribute('data-cle') || ''); } catch (e) { v = null; }
+          if (v === '1' || v === 'true') { c.checked = true; poseValide(c); }
+        }
+      }
 
       var imgs = [], cur = 0, sc = 1, ox = 0, oy = 0, d0 = 0, x0 = 0, y0 = 0;
       function el(id) { return document.getElementById(id); }
@@ -345,6 +405,7 @@ object RecapHtml {
         if (e.key === 'ArrowLeft') window.sBouge(-1);
       });
       document.addEventListener('DOMContentLoaded', function () {
+        restaureValid();
         var z = el('ovzone');
         if (!z) return;
         var pts = {};
@@ -418,6 +479,11 @@ object RecapHtml {
     .infos td:first-child { color: #6b7280; white-space: nowrap; }
     .notes { margin: 8px 0 0; font-size: 13px; }
     .notes li { margin: 2px 0; }
+    .groupe-fiche { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 14px;
+                    margin: -2px 0 12px; }
+    .groupe-fiche div { display: flex; gap: 10px; font-size: 13px; line-height: 1.5; }
+    .groupe-fiche b { color: #6b7280; font-weight: 400; flex: 0 0 35%; }
+    .groupe-fiche span { flex: 1 1 auto; word-break: break-word; }
     .alerte { color: #b91c1c; font-size: 13px; margin-top: 6px; }
     pre.ocr { white-space: pre-wrap; word-break: break-word; margin: 4px 0 0; max-height: 280px; overflow: auto;
           background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; font-size: 12px; }
@@ -477,25 +543,28 @@ object RecapHtml {
                 .append(captures.size).append(" capture(s)</div>\n")
             appendDlBar(titre, captures)
             sections.forEach { sec ->
-                val titre = sec.titre?.takeIf { it.isNotBlank() }
+                val titreSection = sec.titre?.takeIf { it.isNotBlank() }
                 val gnotes = sec.notes?.takeIf { it.isNotBlank() }
                 // Les notes du groupe s'affichent même sans chemin : une section sans titre n'est
                 // pas une raison pour perdre ce que l'utilisateur a écrit.
-                if (titre != null || gnotes != null) {
+                if (titreSection != null || gnotes != null) {
                     append("<div class=\"band\">")
-                    if (titre != null) append("<div class=\"path\">").append(echapper(titre)).append("</div>\n")
+                    if (titreSection != null) append("<div class=\"path\">").append(echapper(titreSection)).append("</div>\n")
                     append("<div class=\"count\">").append(sec.captures.size).append(" capture(s)</div>\n")
                     if (gnotes != null) append("<div class=\"gnotes\">").append(echapper(gnotes)).append("</div>\n")
                     appendFiche(sec.champs)
                     append("</div>\n")
                 }
+                // Tri par date réelle lue sur le ticket (fiche.date/heure), date de capture en repli.
+                val triees = trierChronologiquement(sec.captures)
                 append("<div class=\"grid\">\n")
-                sec.captures.forEach { c ->
+                triees.forEach { c ->
                     append("<div class=\"cell\">\n")
                     appendImage(c)
                     append("<div class=\"cap\"><b>").append(echapper(c.nom)).append("</b>")
-                    c.dateLabel?.takeIf { it.isNotBlank() }?.let { append("<span>").append(echapper(it)).append("</span>") }
+                    dateLabelCapture(c)?.takeIf { it.isNotBlank() }?.let { append("<span>").append(echapper(it)).append("</span>") }
                     append("</div>\n")
+                    appendValid(titre, c.nom)
                     appendFiche(c.champs)
                     val notes = NotesCapture.lignes(c.notes)
                     if (notes.isNotEmpty()) {
@@ -556,20 +625,22 @@ object RecapHtml {
             }
             sections.forEach { sec ->
                 val blocs = grouperParMois(sec.captures)
-                val titre = sec.titre?.takeIf { it.isNotBlank() }
+                val titreSection = sec.titre?.takeIf { it.isNotBlank() }
                 val gnotes = sec.notes?.takeIf { it.isNotBlank() }
-                if (titre != null) {
-                    append("<h2 class=\"mois\">").append(echapper(titre)).append("</h2>\n")
+                if (titreSection != null) {
+                    append("<h2 class=\"mois\">").append(echapper(titreSection)).append("</h2>\n")
                 }
                 // Les notes du groupe restent visibles même quand la section n'a pas de titre.
                 if (gnotes != null) {
                     append("<p class=\"groupe-notes\">").append(echapper(gnotes)).append("</p>\n")
                 }
+                // Champs de la fiche du groupe (modèle « fiche groupe », valeurs de la base).
+                appendFicheGroupe(sec.champs)
                 blocs.forEach { mois ->
                     if (fiches.isNotEmpty() && mois.libelle.isNotBlank()) {
                         append("<h2 class=\"mois\">").append(echapper(mois.libelle)).append("</h2>\n")
                     }
-                    mois.captures.forEach { c -> append(carteHtml(c)) }
+                    mois.captures.forEach { c -> append(carteHtml(c, titre)) }
                 }
             }
             append(OVERLAY)
@@ -579,14 +650,16 @@ object RecapHtml {
     }
 
     /** Une carte du récap (image + informations + notes + OCR replié). */
-    private fun carteHtml(c: HtmlCapture): String = buildString {
+    private fun carteHtml(c: HtmlCapture, titre: String): String = buildString {
         append("<article class=\"carte\">\n")
         appendImage(c)
         append("<div class=\"infos\">\n<div class=\"nom\">").append(echapper(c.nom)).append("</div>\n")
+        appendValid(titre, c.nom)
         val f = c.fiche
         if (f != null) {
             append("<table>\n")
             ligne("Date", dateHeure(f))
+            ligne("Statut", if (f.statut == StatutFiche.EN_COURS) "EN_COURS" else "DISPO")
             f.lieu?.takeIf { it.isNotBlank() }?.let { ligne("Lieu", it) }
             f.ville?.takeIf { it.isNotBlank() }?.let { ligne("Ville", it) }
             f.type?.takeIf { it.isNotBlank() }?.let { ligne("Type", it) }
@@ -640,6 +713,28 @@ object RecapHtml {
                 .append(echapper(v)).append("</span></div>\n")
         }
         append("</div>\n")
+    }
+
+    /** Champs du groupe dans le rendu NDF (carte claire, lisible hors bandeau sombre). */
+    private fun StringBuilder.appendFicheGroupe(champs: List<Pair<String, String>>) {
+        val visibles = champs.filter { it.second.isNotBlank() }
+        if (visibles.isEmpty()) return
+        append("<div class=\"groupe-fiche\">\n")
+        visibles.forEach { (k, v) ->
+            append("<div><b>").append(echapper(k)).append("</b><span>")
+                .append(echapper(v)).append("</span></div>\n")
+        }
+        append("</div>\n")
+    }
+
+    /**
+     * Case à cocher « Validée » de la capture : conservée au rechargement par le script
+     * embarqué (`localStorage`, clé `valid_<titre>|<nom>`), sans réseau.
+     */
+    private fun StringBuilder.appendValid(titre: String, nom: String) {
+        append("<label class=\"valid\"><input type=\"checkbox\" class=\"validbox\" data-cle=\"")
+            .append(echapper("valid_$titre|$nom"))
+            .append("\" onchange=\"sValid(this)\"> Validée</label>\n")
     }
 
     /**

@@ -647,7 +647,10 @@ internal fun buildShareHtml(
             fiche = fiches[f.name],
             notes = notes[f.name].orEmpty(),
             ocr = ocrTextOf(context, f),
-            dateLabel = t?.let {
+            // Date du ticket (fiche) si elle existe, sinon date de capture EXIF/mtime.
+            dateLabel = fiches[f.name]?.date?.let { d ->
+                String.format(java.util.Locale.FRANCE, "%02d/%02d/%04d", d.dayOfMonth, d.monthValue, d.year)
+            } ?: t?.let {
                 java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE).format(java.util.Date(it))
             },
             dateCapture = t?.let {
@@ -660,7 +663,8 @@ internal fun buildShareHtml(
         )
     }
 
-    val htmlSections = (sections ?: buildShareSections(context, files)).map { sec ->
+    val rawSections = sections ?: buildShareSections(context, files)
+    val htmlSections = rawSections.map { sec ->
         com.ric.scantoutv5.receipt.HtmlSection(
             titre = sec.title,
             notes = sec.notes,
@@ -670,7 +674,16 @@ internal fun buildShareHtml(
         )
     }
     val horodatage = generatedStampLabel(java.util.Date())
-    val ndfPresent = files.any { fiches.containsKey(it.name) }
+    // NDF présent = au moins une fiche NDF OU une capture d'un groupe NDF, sur les captures ET
+    // sur les sections (un partage de groupes peut n'avoir aucune capture dans `files`).
+    val toutesCapturesHtml = htmlSections.flatMap { it.captures }
+    fun estNdfDe(nom: String): Boolean =
+        groupByPageOf(nom)?.let { g -> GroupsStore.estNdf(allGroups, g.id) } == true
+    val ndfPresent = toutesCapturesHtml.any { fiches.containsKey(it.nom) } ||
+        toutesCapturesHtml.any { estNdfDe(it.nom) } ||
+        rawSections.any { sec ->
+            sec.files.isNotEmpty() && sec.groupId?.let { GroupsStore.estNdf(allGroups, it) } == true
+        }
     val html = if (resolveShareHtmlStyle(Settings.shareHtmlStyle(context), ndfPresent) == "ndf") {
         com.ric.scantoutv5.receipt.RecapHtml.render(
             titre = baseName.trim().ifBlank { "Récapitulatif" },
@@ -774,20 +787,22 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         // Vérification NDF au partage HTML (décision Ric 21/12/2026, groupes NDF seulement) :
         // si jamais fait (pas de fiche, ou nom auto hors format), OCR date+lieu, fiche NDF et
         // renommage AAAA-MM-JJ_VILLE AVANT de construire le HTML — puis les nouveaux noms
-        // remplacent les anciens dans files/sections. Gate OFF = silence total.
+        // remplacent les anciens dans files/sections. Action explicite : jamais gatée OFF.
         var fichiersHtml = files
         var sectionsHtml = sections
         var renommesHtml = false
-        if (Settings.docDetectMode(context) != Settings.DOC_DETECT_OFF) {
-            val noms = (files.map { it.name } + sections.orEmpty().flatMap { sec -> sec.files.map { it.name } })
-                .distinct()
-                .filter { GroupsStore.captureEstNdf(context, it) }
+        run {
+            val groups = GroupsStore.list(context)
+            val noms = NdfAuto.nomsNdf(
+                groups,
+                files.map { it.name } + sections.orEmpty().flatMap { sec -> sec.files.map { it.name } },
+            )
             if (noms.isNotEmpty()) {
                 ShareProgress.start("Vérification des captures NDF…", noms.size)
                 val renommes = HashMap<String, String>()
                 try {
                     noms.forEachIndexed { i, nom ->
-                        ShareProgress.update(i, "Vérification ${nom}", noms.size)
+                        ShareProgress.update(i, "Vérification $nom", noms.size)
                         val nouveau = runCatching { NdfAuto.verifierCaptureNdf(context, nom) }.getOrDefault(nom)
                         if (nouveau != nom) renommes[nom] = nouveau
                     }
@@ -1057,8 +1072,14 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     // Jeu d'images de l'envoi : vaut pour TOUS les formats (compressées par défaut, mémorisé).
     var images by remember { mutableStateOf(Settings.shareImageSet(context)) }
     // Le style « Note de frais » n'est proposé que si la sélection contient au moins un fichier avec fiche NDF.
-    val ndfDispo = remember(fichiersCourants) {
-        runCatching { TicketsStore.load(context).keys.any { nom -> fichiersCourants.any { it.name == nom } } }.getOrDefault(false)
+    // NDF disponible pour le style HTML : fiche ou groupe NDF, captures + sections.
+    val ndfDispo = remember(fichiersCourants, sections) {
+        runCatching {
+            val fiches = TicketsStore.load(context).keys
+            val noms = (fichiersCourants.map { it.name } + sections.orEmpty().flatMap { sec -> sec.files.map { it.name } })
+                .distinct()
+            noms.any { it in fiches } || noms.any { GroupsStore.captureEstNdf(context, it) }
+        }.getOrDefault(false)
     }
     var htmlStyle by remember { mutableStateOf(resolveShareHtmlStyle(Settings.shareHtmlStyle(context), ndfDispo)) }
     var htmlStyleOpen by remember { mutableStateOf(false) }
@@ -1237,11 +1258,10 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                                     try {
                                         val renommes = LinkedHashMap<String, String>()
                                         for (gid in gids) {
-                                            renommes.putAll(
-                                                NdfAuto.actualiserGroupe(appCtx, gid) { d, total, _ ->
-                                                    ShareProgress.update(d, "Actualisation NDF", total)
-                                                }
-                                            )
+                                            val res = NdfAuto.actualiserGroupe(appCtx, gid) { d, total, _ ->
+                                                ShareProgress.update(d, "Actualisation NDF", total)
+                                            }
+                                            renommes.putAll(res.renommes)
                                         }
                                         if (renommes.isNotEmpty()) {
                                             val dir = CapturesStore.scansDir(appCtx)
