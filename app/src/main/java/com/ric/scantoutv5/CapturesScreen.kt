@@ -60,6 +60,9 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -2893,18 +2896,36 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     Column(Modifier.fillMaxSize().onGloballyPositioned { listBounds = it.boundsInRoot() }.dragTrackerGesture(armed = { dragArmed }, onMove = { dragMoved(it) }, onDrop = { pos -> dragPoint.value = pos; dragArmed = false; dragEnded() })) {
     Box(Modifier.weight(1f).fillMaxWidth()) {
     Column(Modifier.fillMaxSize()) {
-        // Barre haute : retour + titre + modes d'affichage + sélection.
-        // En mode normal la barre défile horizontalement : à 9 actions elle dépasse la largeur écran (384 dp)
-        // et les derniers boutons (sélection, ordre) étaient rognés ; en mode sélection le poids du titre suffit.
-        val toolbarScroll = rememberScrollState()
+        // En-tête fixe (jamais de scroll horizontal) : retour, titre + N captures, filtre,
+        // sélection multiple (Checklist), menu ⋮ (Affichage, Tri, groupes, import, export, effacer).
+        val captureCount = entries.count { it is CaptureEntry }
+        var filterOpen by remember { mutableStateOf(false) }
+        var moreOpen by remember { mutableStateOf(false) }
+        var affichageOpen by remember { mutableStateOf(false) }
+        var triOpen by remember { mutableStateOf(false) }
+        fun setOrder(mode: String) {
+            if (mode == Settings.ORDER_CUSTOM && manualOrder.value.isEmpty()) {
+                val topKeys = entries.filter { it !is CaptureEntry || it.depth == 0 }.map { entryKey(it) }
+                manualOrder.value = topKeys
+                Settings.setManualOrder(context, topKeys)
+            }
+            orderMode = mode
+            Settings.setOrderMode(context, mode)
+        }
+        val lastSync = Settings.exportLastSync(context)
+        val syncStatus = when {
+            exportInFlight -> exportLabel
+            lastSync == null -> "Dernier export : jamais"
+            else -> {
+                val (ts, msg) = lastSync
+                "Dernier export : " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date(ts)) + " — " + msg.take(80)
+            }
+        }
         Row(
-            Modifier.fillMaxWidth()
-                .then(if (selectionMode) Modifier else Modifier.horizontalScroll(toolbarScroll))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(modifier = Modifier.size(48.dp), onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour") }
-            BackgroundWorkBadge()
             if (selectionMode) {
                 val selCount = checked.size + checkedGroups.size
                 Text("$selCount sélectionnée${if (selCount > 1) "s" else ""}", style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
@@ -2912,96 +2933,28 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     Icon(Icons.Outlined.Share, modifier = Modifier.size(20.dp), contentDescription = "Partager la sélection",
                         tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { selectionMode = false; clearSelection() }) {
+                    Icon(Icons.Outlined.Close, modifier = Modifier.size(20.dp), contentDescription = "Quitter la sélection")
+                }
             } else {
-                Spacer(Modifier.width(8.dp))
-            }
-            if (!selectionMode) {
-                IconButton(modifier = Modifier.size(48.dp), onClick = {
-                    if (activeGroupId != null) editGroupId = activeGroupId
-                    else AppToast.post("Touchez d'abord un groupe pour l'activer")
-                }) {
-                    Icon(Icons.AutoMirrored.Outlined.ReceiptLong, modifier = Modifier.size(20.dp),
-                        contentDescription = "Fiche du groupe actif",
-                        tint = if (activeGroupId != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(modifier = Modifier.size(48.dp), onClick = { importLauncher.launch("image/*") }) {
-                    Icon(Icons.Outlined.AddPhotoAlternate, modifier = Modifier.size(20.dp), contentDescription = "Importer une image",
-                        tint = MaterialTheme.colorScheme.primary)
-                }
-                // Le sélecteur de groupe actif vit dans le bandeau « Groupe actif » + le menu ⋮ (plus de bouton dédié).
-                IconButton(modifier = Modifier.size(48.dp), onClick = {
-                    if (exportInFlight) {
-                        ExportManager.stop()
-                        toast(context, "Annulation de l'export…")
-                    } else if (Settings.publishTargetUri(context) != null) runLocalExport()
-                    else toast(context, "Aucun dossier d'export — à choisir dans Réglages › Export local")
-                }) {
-                    Icon(Icons.Outlined.CloudUpload, modifier = Modifier.size(20.dp),
-                        contentDescription = if (exportInFlight) "Arrêter l'export local" else "Lancer l'export local (tous les groupes)",
-                        tint = if (exportInFlight) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-                }
-                var viewMenuOpen by remember { mutableStateOf(false) }
-                Box {
-                    IconButton(modifier = Modifier.size(48.dp), onClick = { viewMenuOpen = true }) {
-                        val currentIcon = when (viewMode) {
-                            ViewMode.GRID -> Icons.Outlined.GridView
-                            ViewMode.LIST -> Icons.AutoMirrored.Outlined.ViewList
-                            ViewMode.COMPACT -> Icons.AutoMirrored.Outlined.List
-                            ViewMode.DETAIL -> Icons.Outlined.ViewAgenda
-                        }
-                        Icon(currentIcon, modifier = Modifier.size(20.dp), contentDescription = "Mode d'affichage",
-                            tint = MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Historique", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        Spacer(Modifier.width(6.dp))
+                        BackgroundWorkBadge()
                     }
-                    DropdownMenu(expanded = viewMenuOpen, onDismissRequest = { viewMenuOpen = false }) {
-                        listOf(
-                            ViewMode.GRID to ("Vignettes" to Icons.Outlined.GridView),
-                            ViewMode.LIST to ("Liste" to Icons.AutoMirrored.Outlined.ViewList),
-                            ViewMode.COMPACT to ("Détails compacts" to Icons.AutoMirrored.Outlined.List),
-                            ViewMode.DETAIL to ("Grandes cartes" to Icons.Outlined.ViewAgenda)
-                        ).forEach { (mode, info) ->
-                            val (label, icon) = info
-                            DropdownMenuItem(
-                                text = { Text(label) },
-                                leadingIcon = { Icon(icon, modifier = Modifier.size(20.dp), contentDescription = null) },
-                                trailingIcon = if (viewMode == mode) {
-                                    { Icon(Icons.Outlined.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                                } else null,
-                                onClick = { viewMode = mode; viewMenuOpen = false }
-                            )
-                        }
-                        val lastSync = Settings.exportLastSync(context)
-                        val syncStatus = when {
-                            exportInFlight -> exportLabel
-                            lastSync == null -> "Dernier export : jamais"
-                            else -> {
-                                val (ts, msg) = lastSync
-                                "Dernier export : " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date(ts)) + " — " + msg.take(80)
-                            }
-                        }
-                        DropdownMenuItem(
-                            text = { Text(syncStatus, style = MaterialTheme.typography.bodySmall, maxLines = 2) },
-                            leadingIcon = { Icon(Icons.Outlined.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = null) },
-                            enabled = false,
-                            onClick = {}
-                        )
-                    }
+                    Text("$captureCount capture${if (captureCount > 1) "s" else ""}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { filterOpen = !filterOpen }) {
+                    Icon(Icons.Outlined.Search, modifier = Modifier.size(20.dp),
+                        contentDescription = if (filterOpen) "Masquer le filtre" else "Filtrer",
+                        tint = if (filterOpen || filterText.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                 }
                 IconButton(modifier = Modifier.size(48.dp), onClick = { selectionMode = true }) {
-                    Icon(Icons.Outlined.CheckCircle, modifier = Modifier.size(20.dp), contentDescription = "Sélection multiple",
+                    Icon(Icons.Outlined.Checklist, modifier = Modifier.size(20.dp), contentDescription = "Sélection multiple",
                         tint = MaterialTheme.colorScheme.onSurface)
-                }
-                // Menu unique ⋮ : filtre groupe actif, affichage (densité/vignettes/tri), nouveau groupe,
-                // effacer l'historique (destructif, toujours en bas).
-                var moreOpen by remember { mutableStateOf(false) }
-                var affichageOpen by remember { mutableStateOf(false) }
-                fun setOrder(mode: String) {
-                    if (mode == Settings.ORDER_CUSTOM && manualOrder.value.isEmpty()) {
-                        val topKeys = entries.filter { it !is CaptureEntry || it.depth == 0 }.map { entryKey(it) }
-                        manualOrder.value = topKeys
-                        Settings.setManualOrder(context, topKeys)
-                    }
-                    orderMode = mode
-                    Settings.setOrderMode(context, mode)
                 }
                 Box {
                     IconButton(modifier = Modifier.size(48.dp), onClick = { moreOpen = true }) {
@@ -3010,29 +2963,16 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     }
                     DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                         DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text("Filtrer : groupe actif")
-                                    Text(
-                                        if (activeGroupId == null) "Aucun groupe actif" else "Liste limitée au sous-arbre",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            },
-                            leadingIcon = { Icon(Icons.Outlined.FilterList, modifier = Modifier.size(20.dp), contentDescription = null,
-                                tint = if (filterActiveOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
-                            trailingIcon = if (filterActiveOnly) {
-                                { Icon(Icons.Outlined.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                            } else null,
-                            enabled = activeGroupId != null,
-                            onClick = { filterActiveOnly = !filterActiveOnly; moreOpen = false }
-                        )
-                        DropdownMenuItem(
                             text = { Text("Affichage") },
                             leadingIcon = { Icon(Icons.Outlined.ViewAgenda, modifier = Modifier.size(20.dp), contentDescription = null) },
                             trailingIcon = { Icon(Icons.Outlined.ChevronRight, modifier = Modifier.size(20.dp), contentDescription = null) },
                             onClick = { moreOpen = false; affichageOpen = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Tri") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.List, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            trailingIcon = { Icon(Icons.Outlined.ChevronRight, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            onClick = { moreOpen = false; triOpen = true }
                         )
                         DropdownMenuItem(
                             text = { Text("Nouveau groupe…") },
@@ -3045,6 +2985,40 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 showNewGroupFromSel = true
                             }
                         )
+                        DropdownMenuItem(
+                            text = { Text("Importer une image") },
+                            leadingIcon = { Icon(Icons.Outlined.AddPhotoAlternate, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            onClick = { moreOpen = false; importLauncher.launch("image/*") }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(if (exportInFlight) "Arrêter l'export" else "Exporter maintenant")
+                                    Text(syncStatus, style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                                }
+                            },
+                            leadingIcon = { Icon(Icons.Outlined.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = null,
+                                tint = if (exportInFlight) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) },
+                            onClick = {
+                                moreOpen = false
+                                if (exportInFlight) {
+                                    ExportManager.stop()
+                                    toast(context, "Annulation de l'export…")
+                                } else if (Settings.publishTargetUri(context) != null) runLocalExport()
+                                else toast(context, "Aucun dossier d'export — à choisir dans Réglages › Export local")
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Fiche du groupe actif") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ReceiptLong, modifier = Modifier.size(20.dp), contentDescription = null,
+                                tint = if (activeGroupId != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
+                            onClick = {
+                                moreOpen = false
+                                if (activeGroupId != null) editGroupId = activeGroupId
+                                else AppToast.post("Touchez d'abord un groupe pour l'activer")
+                            }
+                        )
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Effacer l'historique…", color = MaterialTheme.colorScheme.error) },
@@ -3053,7 +3027,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             onClick = { moreOpen = false; confirmClear = true }
                         )
                     }
-                    // Sous-menu « Affichage » (ancré sur le même bouton) : densité, texte OCR, tri.
+                    // Sous-menu « Affichage » : densité, texte OCR, mode d'affichage (4).
                     DropdownMenu(expanded = affichageOpen, onDismissRequest = { affichageOpen = false }) {
                         Text("AFFICHAGE", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -3079,6 +3053,28 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             }
                         )
                         HorizontalDivider()
+                        Text("MODE", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp))
+                        listOf(
+                            ViewMode.GRID to ("Vignettes" to Icons.Outlined.GridView),
+                            ViewMode.LIST to ("Liste" to Icons.AutoMirrored.Outlined.ViewList),
+                            ViewMode.COMPACT to ("Détails compacts" to Icons.AutoMirrored.Outlined.List),
+                            ViewMode.DETAIL to ("Grandes cartes" to Icons.Outlined.ViewAgenda)
+                        ).forEach { (mode, info) ->
+                            val (label, icon) = info
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                leadingIcon = { Icon(icon, modifier = Modifier.size(20.dp), contentDescription = null) },
+                                trailingIcon = if (viewMode == mode) {
+                                    { Icon(Icons.Outlined.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                } else null,
+                                onClick = { viewMode = mode; affichageOpen = false }
+                            )
+                        }
+                    }
+                    // Sous-menu « Tri ».
+                    DropdownMenu(expanded = triOpen, onDismissRequest = { triOpen = false }) {
                         Text("TRI", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp))
@@ -3094,15 +3090,10 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 trailingIcon = if (orderMode == mode) {
                                     { Icon(Icons.Outlined.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                                 } else null,
-                                onClick = { setOrder(mode); affichageOpen = false }
+                                onClick = { setOrder(mode); triOpen = false }
                             )
                         }
                     }
-                }
-            } else {
-                val smallBtn = Modifier.size(48.dp)
-                IconButton(modifier = smallBtn, onClick = { selectionMode = false; clearSelection() }) {
-                    Icon(Icons.Outlined.Close, modifier = Modifier.size(20.dp), contentDescription = "Quitter la sélection")
                 }
             }
         }
@@ -3150,12 +3141,17 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         }
 
         if (exportInFlight) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                Text(exportLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Outlined.CloudUpload, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(6.dp))
+                Text(exportLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1, modifier = Modifier.weight(1f))
                 if (exportProgress >= 0f) {
-                    LinearProgressIndicator(progress = { exportProgress }, modifier = Modifier.fillMaxWidth().height(4.dp))
+                    LinearProgressIndicator(progress = { exportProgress }, modifier = Modifier.width(64.dp).height(4.dp))
                 } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp))
+                    LinearProgressIndicator(modifier = Modifier.width(64.dp).height(4.dp))
                 }
             }
         }
@@ -3218,39 +3214,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     tint = if (includeSubGroups) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            BasicTextField(
-                value = filterText,
-                onValueChange = { filterText = it },
-                singleLine = true,
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(36.dp)
-                    .focusRequester(filterFocus)
-                    .background(MaterialTheme.colorScheme.surface, Rayons.XL)
-                    .semantics { contentDescription = "Filtrer les captures" }
-                    .padding(horizontal = 10.dp),
-                decorationBox = { innerTextField ->
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxSize()) {
-                        Icon(Icons.Outlined.Search, contentDescription = "Filtrer", tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(28.dp).clip(Rayons.Bubble).clickable { filterFocus.requestFocus() }.padding(5.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Box(Modifier.weight(1f)) {
-                            if (filterText.isEmpty()) {
-                                Text("Filtrer…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            innerTextField()
-                        }
-                        if (filterText.isNotEmpty()) {
-                            IconButton(onClick = { filterText = "" }, modifier = Modifier.size(48.dp)) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Effacer le filtre", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                }
-            )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.weight(1f))
             if (selTotal > 0) {
                 Text(
                     text = buildString {
@@ -3274,6 +3238,56 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
+                Spacer(Modifier.width(8.dp))
+            }
+        }
+        // Champ Filtrer déplié par 🔍 de l'en-tête (et chip « Groupe actif » si un groupe est actif).
+        if (filterOpen || filterText.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicTextField(
+                    value = filterText,
+                    onValueChange = { filterText = it },
+                    singleLine = true,
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .focusRequester(filterFocus)
+                        .background(MaterialTheme.colorScheme.surface, Rayons.XL)
+                        .semantics { contentDescription = "Filtrer les captures" }
+                        .padding(horizontal = 10.dp),
+                    decorationBox = { innerTextField ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxSize()) {
+                            Icon(Icons.Outlined.Search, contentDescription = "Filtrer", tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(28.dp).clip(Rayons.Bubble).clickable { filterFocus.requestFocus() }.padding(5.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Box(Modifier.weight(1f)) {
+                                if (filterText.isEmpty()) {
+                                    Text("Filtrer…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                innerTextField()
+                            }
+                            if (filterText.isNotEmpty()) {
+                                IconButton(onClick = { filterText = "" }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "Effacer le filtre", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                )
+                if (activeGroupId != null) {
+                    Spacer(Modifier.width(6.dp))
+                    FilterChip(
+                        selected = filterActiveOnly,
+                        onClick = { filterActiveOnly = !filterActiveOnly },
+                        label = { Text("Groupe actif", style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Outlined.FilterList, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    )
+                }
             }
         }
 
@@ -4190,7 +4204,6 @@ internal fun CaptureDetail(
 ) {
     val context = LocalContext.current
     androidx.activity.compose.BackHandler(onBack = onBack)
-    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
     var showOriginal by remember(file.absolutePath) { mutableStateOf(false) }
@@ -4474,11 +4487,6 @@ internal fun CaptureDetail(
 
     LaunchedEffect(file.absolutePath) { runOcr() }
 
-    val ambiguousTokens = remember(editedText) {
-        Regex("[A-Za-z0-9]{4,}").findAll(editedText).map { it.value }
-            .filter { t -> t.any { it.isDigit() } && (t.contains('O') || t.contains('0') || t.contains('o')) }
-            .distinct().toList()
-    }
 
 
     fun refreshAfterSelectionChange() {
@@ -4515,8 +4523,7 @@ internal fun CaptureDetail(
     }
 
     Column(Modifier.fillMaxSize()) {
-        // Bandeau : date et heure de prise, et rappel du groupe. Le nom de fichier seul ne dit ni
-        // quand ni pour quoi la page a été prise.
+        // TopAppBar 1 ligne : retour · nom + sous-titre date · groupe · SN · Fiche NDF (si NDF) · ⋮
         val idx = siblings.indexOfFirst { it.absolutePath == file.absolutePath }
         val captureTime = remember(file.absolutePath) { CapturesStore.photoTime(file) }
         val captureGroupObj = remember(file.absolutePath, file.lastModified()) {
@@ -4536,121 +4543,93 @@ internal fun CaptureDetail(
         val captureSnInBase = remember(captureSn) {
             captureSn?.let { runCatching { com.ric.scantoutv5.wo.FichesMachines.findBySn(context, it) }.getOrNull() }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    SimpleDateFormat("EEEE d MMMM yyyy · HH:mm", Locale.FRANCE)
-                        .format(Date(captureTime))
-                        .replaceFirstChar { it.uppercase() },
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                )
-                Text(
-                    captureGroup ?: "hors groupe",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                )
-                val sn = captureSn
-                if (sn != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                                .background(if (captureSnInBase != null) Couleur.success else Couleur.warning)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            "SN $sn" + if (captureSnInBase == null) " · introuvable en base" else "",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (captureSnInBase != null) Couleur.success else Couleur.warning,
-                            maxLines = 1,
-                        )
-                    }
-                    sousObjetSn?.let { sub ->
-                        Text(
-                            "sous-objet · $sub",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-            if (siblings.size > 1) {
-                Text(
-                    "${idx + 1} / ${siblings.size}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        val dateLabel = remember(captureTime) {
+            SimpleDateFormat("d MMM yyyy · HH:mm", Locale.FRANCE).format(Date(captureTime))
+                .replaceFirstChar { it.uppercase() }
         }
-        // Fiche de la capture : champs du modèle « Fiche capture », remplis depuis la base avec le
-        // SN du groupe parent. Réglage et export au même endroit que pour la fiche de groupe.
-        FicheCaptureSection(file = file, sn = captureSn)
-        // Barre d'outils sur deux lignes : une seule ligne débordait dès que l'icône badge NDF
-        // s'ajoutait, poussant « Supprimer la capture » hors écran. Ligne 1 : retour + nom +
-        // badge NDF. Ligne 2 : navigation et actions, toutes visibles quel que soit le nombre.
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(modifier = Modifier.size(40.dp), onClick = onBack) {
+        var detailMenuOpen by remember { mutableStateOf(false) }
+        @Composable fun detailMenuItem(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color? = null, action: () -> Unit) {
+            DropdownMenuItem(
+                text = { Text(label, color = tint ?: MaterialTheme.colorScheme.onSurface) },
+                leadingIcon = { Icon(icon, modifier = Modifier.size(20.dp), contentDescription = null, tint = tint ?: MaterialTheme.colorScheme.onSurfaceVariant) },
+                onClick = { detailMenuOpen = false; action() }
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(modifier = Modifier.size(48.dp), onClick = onBack) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
             }
-            Text(
-                file.name,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f).padding(end = 4.dp)) {
+                Text(
+                    file.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val sn = captureSn
+                val subtitle = buildString {
+                    append(dateLabel)
+                    append(" · ")
+                    append(captureGroup ?: "hors groupe")
+                    if (sn != null) {
+                        append(" · SN $sn")
+                        if (captureSnInBase == null) append(" (introuvable en base)")
+                    }
+                    sousObjetSn?.let { append(" · sous-objet $it") }
+                }
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (sn != null && captureSnInBase == null) Couleur.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (estNdf) {
-                IconButton(modifier = Modifier.size(44.dp), onClick = {
-                    if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
-                    showFiche = true
-                }) {
-                    NdfBadge(badgeNdf, Modifier, 24)
+                FilledTonalButton(
+                    onClick = {
+                        if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
+                        showFiche = true
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(40.dp)
+                ) {
+                    NdfBadge(badgeNdf, Modifier, 18)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Fiche NDF", style = MaterialTheme.typography.labelMedium)
                 }
             }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            // Défilement : page précédente / suivante sans repasser par la grille.
-            IconButton(
-                modifier = Modifier.size(40.dp),
-                enabled = idx > 0,
-                onClick = { if (idx > 0) onSelect(siblings[idx - 1]) },
-            ) { Icon(Icons.Outlined.ChevronLeft, contentDescription = "Image précédente") }
-            IconButton(
-                modifier = Modifier.size(40.dp),
-                enabled = idx >= 0 && idx < siblings.size - 1,
-                onClick = { if (idx >= 0 && idx < siblings.size - 1) onSelect(siblings[idx + 1]) },
-            ) { Icon(Icons.Outlined.ChevronRight, contentDescription = "Image suivante") }
-            if (hasOpt) {
-                IconButton(modifier = Modifier.size(48.dp), onClick = { showOriginal = !showOriginal }) {
-                    Icon(
-                        if (showOriginal) Icons.Outlined.SwapHoriz else Icons.Outlined.SwapHoriz,
-                        contentDescription = if (showOriginal) "Affichage original — toucher pour voir le dérivé q${Settings.optQuality(context)}" else "Affichage q${Settings.optQuality(context)} compressé — toucher pour voir l'original",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+            Box {
+                IconButton(modifier = Modifier.size(48.dp), onClick = { detailMenuOpen = true }) {
+                    Icon(Icons.Outlined.MoreVert, contentDescription = "Options de la capture", tint = MaterialTheme.colorScheme.primary)
                 }
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = {
-                // LaunchedEffect(editedText) persiste déjà le texte ; ne jamais écraser l'OCR
-                // stocké avec un "" tant que runOcr()/restoreSelection() n'a pas rempli editedText.
-                if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
-                shareDetailDialog = true
-            }) {
-                Icon(Icons.Outlined.Share, contentDescription = "Partager")
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = { renameDialog = true }) {
-                Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = "Renommer")
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = { deleteConfirm = true }) {
-                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Supprimer la capture", tint = MaterialTheme.colorScheme.error)
+                DropdownMenu(expanded = detailMenuOpen, onDismissRequest = { detailMenuOpen = false }) {
+                    detailMenuItem(Icons.Outlined.Share, "Partager") {
+                        // LaunchedEffect(editedText) persiste déjà le texte ; ne jamais écraser l'OCR
+                        // stocké avec un "" tant que runOcr()/restoreSelection() n'a pas rempli editedText.
+                        if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
+                        shareDetailDialog = true
+                    }
+                    detailMenuItem(Icons.Outlined.DriveFileRenameOutline, "Renommer") { renameDialog = true }
+                    if (hasOpt) {
+                        detailMenuItem(Icons.Outlined.SwapHoriz, if (showOriginal) "Voir le dérivé" else "Voir l'original") {
+                            showOriginal = !showOriginal
+                        }
+                    }
+                    detailMenuItem(Icons.Outlined.AutoAwesome, "Re-analyser l'OCR") {
+                        if (OcrSelectionStore.loadText(context, file.name) != null) {
+                            reanalyzeConfirm = true
+                        } else {
+                            OcrSelectionStore.saveText(context, file.name, null)
+                            runOcr(resetSelection = true)
+                        }
+                    }
+                    HorizontalDivider()
+                    detailMenuItem(Icons.Outlined.DeleteOutline, "Supprimer", tint = MaterialTheme.colorScheme.error) { deleteConfirm = true }
+                }
             }
         }
 
@@ -4874,6 +4853,15 @@ internal fun CaptureDetail(
                     }
                 }
             }
+            if (siblings.size > 1) {
+                Box(
+                    Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                        .background(Color(0x99000000), Rayons.Bubble)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text("${idx + 1}/${siblings.size}", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                }
+            }
             }
         }
 
@@ -4945,57 +4933,61 @@ internal fun CaptureDetail(
                 ) { Text("Nouvelle capture", style = MaterialTheme.typography.labelMedium) }
             }
         } else {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            fun tint(on: Boolean) = if (on) Couleur.primary else Couleur.texteSecondaire
-            IconButton(modifier = Modifier.size(48.dp), onClick = {
-                selectedIds = shownZones().map { it.id }.toSet(); refreshAfterSelectionChange()
-            }) { Icon(Icons.Outlined.SelectAll, contentDescription = "Tout sélectionner", tint = Couleur.texte) }
-            IconButton(modifier = Modifier.size(48.dp), onClick = {
-                selectedIds = emptySet(); refreshAfterSelectionChange()
-            }) { Icon(Icons.Outlined.Deselect, contentDescription = "Aucune zone", tint = Couleur.texte) }
-            IconButton(modifier = Modifier.size(48.dp), onClick = { snPair = !snPair; Settings.setSnBarcodePair(context, snPair); refreshAfterSelectionChange() }) {
-                Icon(Icons.Outlined.QrCodeScanner, contentDescription = "SN ↔ code-barres", tint = tint(snPair))
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = { hlDoubts = !hlDoubts; Settings.setHighlightDoubts(context, hlDoubts) }) {
-                Icon(Icons.Outlined.HighlightAlt, contentDescription = "Doutes surlignés", tint = tint(hlDoubts))
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = { showQrZone = !showQrZone; Settings.setShowBarcodeZone(context, showQrZone); refreshAfterSelectionChange() }) {
-                Icon(Icons.Outlined.QrCode2, contentDescription = "Zone QR visible", tint = tint(showQrZone))
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = {
-                // Pré-remplissage du cadre : recadrage effectif, sinon les quatre coins relevés à la
-                // prise quand le cadre n'était pas fiable (#quadraw) — « pour un recadrage ultérieur ».
-                cropDraft = effectiveCrop?.let { Rect(it[0], it[1], it[2], it[3]) }
-                    ?: OcrSelectionStore.loadQuadRaw(context, file.name)?.let { QuadMapping.boundsOf(it) }
-                        ?.let { Rect(it[0], it[1], it[2], it[3]) }
-                    ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
-                zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
-                cropMode = true
-            }) {
-                Icon(Icons.Outlined.Crop, contentDescription = "Rogner la capture", tint = tint(effectiveCrop != null))
-            }
-            IconButton(modifier = Modifier.size(48.dp), onClick = {
-                val b = bitmap ?: return@IconButton
-                val rot = (OcrSelectionStore.loadRotation(context, file.name) + 90) % 360
-                OcrSelectionStore.saveRotation(context, file.name, rot)
-                // le recadrage mémorisé suit la rotation (même repère que l'affichage)
-                OcrSelectionStore.rotateCrop(context, file.name, 90)
-                OcrSelectionStore.rotateQuad(context, file.name, 90)
-                refreshCropState()
-                bitmap = rotateBitmapTop(b, 90f)
-                ppResults = emptyMap()
-                zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
-                runOcr()
-            }) {
-                Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = "Pivoter de 90°", tint = Couleur.texte)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        // Pré-remplissage du cadre : recadrage effectif, sinon les quatre coins relevés à la
+                        // prise quand le cadre n'était pas fiable (#quadraw) — « pour un recadrage ultérieur ».
+                        cropDraft = effectiveCrop?.let { Rect(it[0], it[1], it[2], it[3]) }
+                            ?: OcrSelectionStore.loadQuadRaw(context, file.name)?.let { QuadMapping.boundsOf(it) }
+                                ?.let { Rect(it[0], it[1], it[2], it[3]) }
+                            ?: Rect(0.1f, 0.1f, 0.9f, 0.9f)
+                        zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
+                        cropMode = true
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Outlined.Crop, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Rogner", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val b = bitmap ?: return@OutlinedButton
+                        val rot = (OcrSelectionStore.loadRotation(context, file.name) + 90) % 360
+                        OcrSelectionStore.saveRotation(context, file.name, rot)
+                        // le recadrage mémorisé suit la rotation (même repère que l'affichage)
+                        OcrSelectionStore.rotateCrop(context, file.name, 90)
+                        OcrSelectionStore.rotateQuad(context, file.name, 90)
+                        refreshCropState()
+                        bitmap = rotateBitmapTop(b, 90f)
+                        ppResults = emptyMap()
+                        zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
+                        runOcr()
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Pivoter", style = MaterialTheme.typography.labelMedium)
+                }
+                if (hasOpt) {
+                    FilterChip(
+                        selected = showOriginal,
+                        onClick = { showOriginal = !showOriginal },
+                        label = { Text(if (showOriginal) "Original" else "Dérivé", style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = { Icon(Icons.Outlined.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.semantics {
+                            contentDescription = if (showOriginal) "Affichage original — toucher pour voir le dérivé q${Settings.optQuality(context)}" else "Affichage q${Settings.optQuality(context)} compressé — toucher pour voir l'original"
+                        }
+                    )
+                }
             }
         }
-        }
-
         if (blurry) {
             Text(
                 "⚠ Photo floue — stabilisez l'appareil ou rapprochez-vous, puis reprenez la capture.",
@@ -5004,123 +4996,191 @@ internal fun CaptureDetail(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
             )
         }
-        if (ambiguousTokens.isNotEmpty()) {
-            Text(
-                "À vérifier (0/O) : " + ambiguousTokens.joinToString(", "),
-                color = Couleur.accent,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
-            )
-        }
-
         if (loading) {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
-        }
-
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(onClick = {
-                    if (OcrSelectionStore.loadText(context, file.name) != null) {
-                        reanalyzeConfirm = true
-                    } else {
-                        OcrSelectionStore.saveText(context, file.name, null)
-                        runOcr(resetSelection = true)
-                    }
-                }, enabled = !loading, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                    Text("Re-analyser", style = MaterialTheme.typography.labelMedium)
-                }
-            }
         }
 
         LaunchedEffect(editedText) {
             if (restored) OcrSelectionStore.saveText(context, file.name, editedText)
         }
-        OutlinedTextField(
-            value = editedText,
-            onValueChange = { editedText = it },
-            modifier = Modifier.fillMaxWidth().height(170.dp).padding(horizontal = 12.dp),
-            label = { Text("Texte (éditable)") },
-                    trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), editedText) })
-        if (hlDoubts && editedText.isNotBlank()) {
-            val doubt = "0O1lI5S8B2Z6"
-            val ann = buildAnnotatedString {
-                for (c in editedText) {
-                    if (c in doubt) withStyle(SpanStyle(color = Couleur.accent, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) { append(c) } else append(c)
-                }
-            }
-            Text(ann, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall)
-            Text("ambre = caractère ambigu", style = MaterialTheme.typography.labelSmall, color = Color(0xFF8FA3B8), modifier = Modifier.padding(horizontal = 14.dp))
-        }
 
-        // ---- Note dynamique de la capture ------------------------------------------------
-        // Champs nommés ou libres, stockés avec l'OCR de la capture : les mêmes lignes sont
-        // éditables dans la fiche NDF et sont incluses dans TOUT partage/export
-        // (texte, PDF, récap OneDrive, HTML à venir).
-        androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = 12.dp))
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            NoteBadge(sizeDp = 16)
-            Spacer(Modifier.width(6.dp))
-            Text("Note", style = MaterialTheme.typography.labelMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.weight(1f))
-            Text(
-                if (estNdf) "partagée avec la fiche NDF" else "stockée avec la capture",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        var ocrExpanded by remember { mutableStateOf(true) }
+        var ocrMenuOpen by remember { mutableStateOf(false) }
+        val doubtCount = shownZones().count { doubtful(it) }
+        @Composable fun ocrToggleItem(label: String, on: Boolean, icon: androidx.compose.ui.graphics.vector.ImageVector, action: () -> Unit) {
+            DropdownMenuItem(
+                text = { Text(label) },
+                leadingIcon = { Icon(icon, modifier = Modifier.size(20.dp), contentDescription = null, tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
+                trailingIcon = if (on) {
+                    { Icon(Icons.Outlined.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                } else null,
+                onClick = { ocrMenuOpen = false; action() }
             )
         }
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            shape = Rayons.Medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            noteChamps.forEachIndexed { index, champ ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(
-                        value = champ.nom.orEmpty(),
-                        onValueChange = { v ->
-                            noteChamps = noteChamps.toMutableList().also { it[index] = champ.copy(nom = v.takeIf { n -> n.isNotBlank() }) }
-                            noteDirty = true
-                        },
-                        label = { Text("Nom (optionnel)") }, singleLine = true, modifier = Modifier.weight(1f)
+            Row(
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(modifier = Modifier.size(40.dp), onClick = { ocrExpanded = !ocrExpanded }) {
+                    Icon(
+                        if (ocrExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = if (ocrExpanded) "Replier le texte OCR" else "Déplier le texte OCR"
                     )
-                    OutlinedTextField(
-                        value = champ.valeur,
-                        onValueChange = { v ->
-                            noteChamps = noteChamps.toMutableList().also { it[index] = champ.copy(valeur = v) }
-                            noteDirty = true
-                        },
-                        label = { Text("Valeur") }, singleLine = true, modifier = Modifier.weight(1.3f)
-                    )
-                    IconButton(
-                        modifier = Modifier.size(40.dp),
-                        onClick = { noteChamps = noteChamps.filterIndexed { i, _ -> i != index }; noteDirty = true }
-                    ) {
-                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Retirer la ligne de note")
+                }
+                Text("Texte OCR", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (doubtCount > 0) {
+                    Text("$doubtCount doute${if (doubtCount > 1) "s" else ""}",
+                        style = MaterialTheme.typography.labelSmall, color = Couleur.accent, maxLines = 1)
+                    Spacer(Modifier.width(4.dp))
+                }
+                CopyIconButton(text = editedText, label = "Copier le texte OCR", buttonSize = 40.dp, iconSize = 18.dp)
+                Box {
+                    IconButton(modifier = Modifier.size(40.dp), onClick = { ocrMenuOpen = true }) {
+                        Icon(Icons.Outlined.MoreVert, modifier = Modifier.size(20.dp), contentDescription = "Options du texte OCR")
+                    }
+                    DropdownMenu(expanded = ocrMenuOpen, onDismissRequest = { ocrMenuOpen = false }) {
+                        ocrToggleItem("SN ↔ code-barres", snPair, Icons.Outlined.QrCodeScanner) {
+                            snPair = !snPair; Settings.setSnBarcodePair(context, snPair); refreshAfterSelectionChange()
+                        }
+                        ocrToggleItem("Doutes surlignés", hlDoubts, Icons.Outlined.HighlightAlt) {
+                            hlDoubts = !hlDoubts; Settings.setHighlightDoubts(context, hlDoubts)
+                        }
+                        ocrToggleItem("Zone QR visible", showQrZone, Icons.Outlined.QrCode2) {
+                            showQrZone = !showQrZone; Settings.setShowBarcodeZone(context, showQrZone); refreshAfterSelectionChange()
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Tout sélectionner") },
+                            leadingIcon = { Icon(Icons.Outlined.SelectAll, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            onClick = { ocrMenuOpen = false; selectedIds = shownZones().map { it.id }.toSet(); refreshAfterSelectionChange() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Aucune zone") },
+                            leadingIcon = { Icon(Icons.Outlined.Deselect, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            onClick = { ocrMenuOpen = false; selectedIds = emptySet(); refreshAfterSelectionChange() }
+                        )
                     }
                 }
             }
-            TextButton(onClick = { noteChamps = noteChamps + TicketChamp(nom = null, valeur = ""); noteDirty = true }) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Ajouter une ligne de note", style = MaterialTheme.typography.labelMedium)
+            if (ocrExpanded) {
+                Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp).padding(bottom = 8.dp)) {
+                    if (!loading && zones.isEmpty() && editedText.isBlank()) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Outlined.DocumentScanner, contentDescription = null,
+                                modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(6.dp))
+                            Text("Aucun texte validé", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(8.dp))
+                            Button(onClick = { runOcr(resetSelection = true) }) { Text("Lancer l'OCR") }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = editedText,
+                            onValueChange = { editedText = it },
+                            modifier = Modifier.fillMaxWidth().height(170.dp),
+                            label = { Text("Texte (éditable)") }
+                        )
+                        if (hlDoubts && editedText.isNotBlank()) {
+                            val doubt = "0O1lI5S8B2Z6"
+                            val ann = buildAnnotatedString {
+                                for (c in editedText) {
+                                    if (c in doubt) withStyle(SpanStyle(color = Couleur.accent, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) { append(c) } else append(c)
+                                }
+                            }
+                            Text(ann, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), style = MaterialTheme.typography.bodySmall)
+                            Text("Ambre = caractère à vérifier", style = MaterialTheme.typography.labelSmall, color = Couleur.texteSecondaire)
+                        }
+                    }
+                }
             }
         }
+
+        // ---- Carte Notes ---------------------------------------------------------------
+        // Champs nommés ou libres, stockés avec l'OCR de la capture : les mêmes lignes sont
+        // éditables dans la fiche NDF et sont incluses dans TOUT partage/export
+        // (texte, PDF, récap OneDrive, HTML à venir).
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            shape = Rayons.Medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NoteBadge(sizeDp = 16)
+                Spacer(Modifier.width(6.dp))
+                Text("Notes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text(
+                    "${noteChamps.size} ligne${if (noteChamps.size > 1) "s" else ""}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                if (estNdf) "Partagée avec la fiche NDF" else "Stockée avec la capture",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                noteChamps.forEachIndexed { index, champ ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = champ.nom.orEmpty(),
+                            onValueChange = { v ->
+                                noteChamps = noteChamps.toMutableList().also { it[index] = champ.copy(nom = v.takeIf { n -> n.isNotBlank() }) }
+                                noteDirty = true
+                            },
+                            label = { Text("Nom (optionnel)") }, singleLine = true, modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = champ.valeur,
+                            onValueChange = { v ->
+                                noteChamps = noteChamps.toMutableList().also { it[index] = champ.copy(valeur = v) }
+                                noteDirty = true
+                            },
+                            label = { Text("Valeur") }, singleLine = true, modifier = Modifier.weight(1.3f)
+                        )
+                        IconButton(
+                            modifier = Modifier.size(40.dp),
+                            onClick = { noteChamps = noteChamps.filterIndexed { i, _ -> i != index }; noteDirty = true }
+                        ) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Retirer la ligne de note")
+                        }
+                    }
+                }
+                TextButton(onClick = { noteChamps = noteChamps + TicketChamp(nom = null, valeur = ""); noteDirty = true }) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Ajouter", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        // ---- Carte Fiche capture (repliée par défaut) ------------------------------------
+        FicheCaptureSection(file = file, sn = captureSn)
 
         // Case « Justificatif NDF » : pour les captures que la détection auto n'a pas classées
         // (ou refusées à tort). Cochée = fiche NDF existante (auto ou manuelle). Cocher crée la
         // fiche préremplie depuis le texte OCR affiché (aucun OCR relancé) ; décocher la supprime
         // et mémorise le refus.
-        HorizontalDivider(Modifier.padding(top = 8.dp))
         Row(
-            Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp),
+            Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Checkbox(
@@ -5151,12 +5211,6 @@ internal fun CaptureDetail(
                 )
             }
         }
-
-        Button(
-            onClick = { clipboard.setText(AnnotatedString(editedText)) },
-            enabled = editedText.isNotBlank(),
-            modifier = Modifier.fillMaxWidth().padding(12.dp)
-        ) { Text("Copier") }
         }
     }
     if (shareDetailDialog) {
@@ -5413,6 +5467,8 @@ private fun PendingMoveDialog(title: String, onConfirm: () -> Unit, onDismiss: (
 private fun FicheCaptureSection(file: File, sn: String?) {
     val ctx = LocalContext.current
     var rev by remember { mutableStateOf(0) }
+    var expanded by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
     var showModel by remember { mutableStateOf(false) }
     val model = remember(rev) { FicheModelStore.byId(ctx, FicheModelStore.DEFAULT_CAPTURE_ID) }
     if (model == null) return
@@ -5432,7 +5488,6 @@ private fun FicheCaptureSection(file: File, sn: String?) {
     // La section reste présente dès que le modèle a un champ autre que le SN : sans elle, un
     // modèle vide n'aurait plus aucune entrée pour être réglé.
     if (shown.isEmpty() && freeFields.isEmpty() && model.fields.none { it.source != "sn" }) return
-    val scope = rememberCoroutineScope()
     if (showModel) {
         FicheModelSheet(
             modelId = FicheModelStore.DEFAULT_CAPTURE_ID,
@@ -5440,44 +5495,70 @@ private fun FicheCaptureSection(file: File, sn: String?) {
             onChanged = { rev++ },
         )
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(
-                "Fiche capture", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = { showModel = true }) { Text("Modèle…") }
-        }
-        shown.forEach { v ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    v.label, style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(0.42f),
-                )
-                Text(
-                    v.text.orEmpty(), style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(0.58f),
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = Rayons.Medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(modifier = Modifier.size(40.dp), onClick = { expanded = !expanded }) {
+                Icon(
+                    if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Replier la fiche capture" else "Déplier la fiche capture"
                 )
             }
+            Text("Fiche capture", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Box {
+                IconButton(modifier = Modifier.size(40.dp), onClick = { menuOpen = true }) {
+                    Icon(Icons.Outlined.MoreVert, modifier = Modifier.size(20.dp), contentDescription = "Options de la fiche capture")
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Modèle…") },
+                        leadingIcon = { Icon(Icons.Outlined.Description, modifier = Modifier.size(20.dp), contentDescription = null) },
+                        onClick = { menuOpen = false; showModel = true }
+                    )
+                }
+            }
         }
-        // Champs libres : valeur propre au groupe, écrite à la frappe.
-        freeFields.forEach { fld ->
-            val gid = group?.id
-            var draft by remember(gid, fld.source) { mutableStateOf(free[fld.source].orEmpty()) }
-            OutlinedTextField(
-                value = draft,
-                onValueChange = {
-                    draft = it
-                    if (gid != null) FicheFreeValues.set(ctx, gid, fld.source, it)
-                },
-                label = { Text(fld.label) },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.fillMaxWidth(),
-            )
+        if (expanded) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
+                shown.forEach { v ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            v.label, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(0.42f),
+                        )
+                        Text(
+                            v.text.orEmpty(), style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(0.58f),
+                        )
+                    }
+                }
+                // Champs libres : valeur propre au groupe, écrite à la frappe.
+                freeFields.forEach { fld ->
+                    val gid = group?.id
+                    var draft by remember(gid, fld.source) { mutableStateOf(free[fld.source].orEmpty()) }
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = {
+                            draft = it
+                            if (gid != null) FicheFreeValues.set(ctx, gid, fld.source, it)
+                        },
+                        label = { Text(fld.label) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
     }
 }
