@@ -95,4 +95,15 @@ class FicheLookupTest {
         assertTrue(FicheLookup.candidates("", emptyList(), "wo_numero").isEmpty())
         assertTrue(FicheLookup.candidates("", emptyList(), "customer").isEmpty())
     }
+
+    @Test
+    fun `cles de persistance du champ lie`() {
+        // Fiche groupe : préfixe « grp: », distinct de la fiche capture du même groupe.
+        assertEquals("grp:g1", FicheLookupKeys.groupe("g1"))
+        assertEquals("g1", FicheLookupKeys.capture("g1", "2026-12-21_ACME.jpg"))
+        assertFalse(FicheLookupKeys.groupe("g1") == FicheLookupKeys.capture("g1", "x.jpg"))
+        // Fiche capture : forme historique — id du groupe, sinon nom de fichier.
+        assertEquals("photo.jpg", FicheLookupKeys.capture(null, "photo.jpg"))
+        assertEquals("photo.jpg", FicheLookupKeys.capture("  ", "photo.jpg"))
+    }
 }

@@ -386,6 +386,10 @@ fun GroupEditScreen(
                 else SnDetect.tablesWith(context, ficheSn)
             }
             var lookup by remember(group.id) { mutableStateOf<SnLookup.Result?>(null) }
+            // Texte OCR de TOUTES les pages du groupe : base des suggestions du champ lié.
+            val groupOcr = remember(ocrTexts, group.pages) {
+                group.pages.mapNotNull { p -> ocrTexts[p]?.takeIf { it.isNotBlank() } }.joinToString("\n")
+            }
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -471,6 +475,58 @@ fun GroupEditScreen(
                             },
                         )
                     }
+                }
+                // ── Rechercher par (champ lié) + suggestions — même bloc que la fiche capture ──
+                // Le champ lié est mémorisé PAR GROUPE sous la clé « grp:<id> » : le choix de la
+                // fiche capture du même groupe (clé = id du groupe) n'est pas écrasé.
+                val lk = FicheLookupBlock(
+                    model = gmodel,
+                    persistKey = FicheLookupKeys.groupe(group.id),
+                    resetKey = group.id,
+                    suggestKey = group.id,
+                    ocrKey = groupOcr,
+                    ocrText = { groupOcr },
+                    sn = linkedSn,
+                    rev = reload + snRev,
+                    freeKey = group.id,
+                    groupValues = {
+                        val gv = ArrayList<String>()
+                        linkedSn?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                        detectedSn?.sn?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                        group.name.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                        notes.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                        runCatching { TicketsStore.load(context) }.getOrDefault(emptyMap())
+                            .filterKeys { it in group.pages.toSet() }
+                            .values.forEach { f ->
+                                f.date?.toString()?.let { gv.add(it) }
+                                f.lieu?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                                f.ville?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                                f.refExterne?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                                f.champs.forEach { c -> c.valeur.takeIf { it.isNotBlank() }?.let { gv.add(it) } }
+                            }
+                        gv
+                    },
+                )
+                // Enregistrement retrouvé par le champ lié : on propose de le lier (jamais en
+                // douce) et on montre ses champs du modèle groupe comme sur la fiche capture.
+                lk.hit?.let { hit ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Machine retrouvée : SN ${hit.sn}" +
+                                hit.name.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Couleur.success,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (linkedSn != hit.sn) {
+                            TextButton(onClick = {
+                                SnLinkStore.link(context, group.id, hit.sn, auto = false)
+                                snRev++
+                            }) { Text("Lier") }
+                        }
+                    }
+                    // Déjà la machine liée : « Champs de la fiche » les rend plus bas, sans doublon.
+                    if (hit.sn != ficheSn) FicheShownRows(lk.shown)
                 }
                 // ── Choix du SN : c'est l'utilisateur qui tranche ─────────────────────────
                 // Le vote propose, il ne décide pas. Tous les numéros lus dans le groupe sont

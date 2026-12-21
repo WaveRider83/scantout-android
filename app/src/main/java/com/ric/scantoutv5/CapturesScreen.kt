@@ -5642,12 +5642,11 @@ private fun PendingMoveDialog(title: String, onConfirm: () -> Unit, onDismiss: (
     )
 }
 
-private data class FicheLookupSuggestion(val value: String, val label: String)
-
 /**
  * Fiche de la capture : TOUJOURS dépliée. Champs du modèle « Fiche capture », remplis depuis la
  * base en retrouvant l'enregistrement par le champ lié choisi (« Rechercher par » : SN par
  * défaut, ou Customer, GTIN, Model(MES)… du modèle). Les champs libres se saisissent ici.
+ * Le bloc « Rechercher par » + suggestions est partagé avec la fiche groupe ([FicheLookupBlock]).
  */
 @Composable
 private fun FicheCaptureSection(file: File, sn: String?) {
@@ -5655,117 +5654,10 @@ private fun FicheCaptureSection(file: File, sn: String?) {
     var rev by remember { mutableStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     var showModel by remember { mutableStateOf(false) }
-    var lookupMenuOpen by remember { mutableStateOf(false) }
     val model = remember(rev) { FicheModelStore.byId(ctx, FicheModelStore.DEFAULT_CAPTURE_ID) }
     if (model == null) return
     val group = remember(file.name, rev) { GroupsStore.groupsOf(ctx, file.name).firstOrNull() }
-    // Sources proposées à « Rechercher par » : les champs liés du modèle courant, puis les mêmes
-    // sources de base que le dialogue « + Ajouter un champ » (modèle, champs personnalisés,
-    // colonnes des tables) — sans doublon.
-    val lookupSources = remember(model, rev) {
-        val duModele = model.fields
-            .filter { it.kind == FicheModelStore.KIND_BASE }
-            .map { com.ric.scantoutv5.wo.FieldSource(it.source, it.label, "Modèle") }
-        val custom = runCatching { com.ric.scantoutv5.wo.CustomFields.list(ctx) }
-            .getOrDefault(emptyList())
-            .map { com.ric.scantoutv5.wo.FieldSource(it.id, it.label, "Personnalisé") }
-        val autres = runCatching { com.ric.scantoutv5.wo.BaseSchema.all(ctx) }
-            .getOrDefault(emptyList())
-            .flatMap { t ->
-                t.fields.map { f ->
-                    com.ric.scantoutv5.wo.FieldSource(f.id, f.label.ifBlank { f.id }, "Table ${t.label}")
-                }
-            }
-        (duModele + com.ric.scantoutv5.wo.TemplateSources.ALL + custom + autres)
-            .distinctBy { it.id }
-    }
-    val persistKey = group?.id ?: file.name
-    var lookupSource by remember(persistKey, rev) {
-        mutableStateOf(
-            Settings.ficheLookupField(ctx, persistKey)?.takeIf { s -> lookupSources.any { it.id == s } }
-                ?: lookupSources.firstOrNull { it.id == "sn" }?.id
-                ?: lookupSources.firstOrNull()?.id
-        )
-    }
-    val lookupField = lookupSources.firstOrNull { it.id == lookupSource } ?: lookupSources.firstOrNull()
-    var lookupValue by remember(file.name, lookupField?.id, sn) {
-        mutableStateOf(if (lookupField?.id == "sn") sn.orEmpty() else "")
-    }
-    val lookupValueTrim = lookupValue.trim()
-    var lookup by remember { mutableStateOf<com.ric.scantoutv5.wo.FicheMachine?>(null) }
-    var lookupChecked by remember { mutableStateOf(false) }
-    LaunchedEffect(lookupField?.id, lookupValueTrim, rev) {
-        lookupChecked = false
-        lookup = if (lookupValueTrim.isEmpty()) null else withContext(Dispatchers.IO) {
-            runCatching {
-                if (lookupField?.id == "sn") com.ric.scantoutv5.wo.FichesMachines.findBySn(ctx, lookupValueTrim)
-                else com.ric.scantoutv5.wo.FichesMachines.findByField(ctx, lookupField?.id.orEmpty(), lookupValueTrim)
-            }.getOrNull()
-        }
-        lookupChecked = true
-    }
-    // Sn retenu pour la résolution : celui de l'enregistrement trouvé, ou la valeur tapée si on
-    // cherche par SN (comportement historique : le SN affiché même absent de la base).
-    val effectiveSn = lookup?.sn?.takeIf { it.isNotBlank() }
-        ?: if (lookupField?.id == "sn") lookupValueTrim.takeIf { it.isNotEmpty() } else null
-    val free = remember(group?.id, rev) { FicheFreeValues.of(ctx, group?.id) }
-    val values = remember(model, effectiveSn, lookup, free, rev) {
-        FicheExport.valuesFor(ctx, model, effectiveSn, lookup, free)
-    }
-    // Suggestions de valeurs pour le champ lié (« Valeur ») : OCR de la capture + valeurs du
-    // groupe (SN, fiche capture, fiche NDF, nom, champs libres), filtrées par la base — un
-    // candidat qui ne retrouve aucun enregistrement n'est pas proposé.
-    var lookupSuggestions by remember { mutableStateOf<List<FicheLookupSuggestion>>(emptyList()) }
-    LaunchedEffect(lookupField?.id, file.name, group?.id, rev, lookup) {
-        val fid = lookupField?.id
-        if (fid == null) {
-            lookupSuggestions = emptyList()
-            return@LaunchedEffect
-        }
-        lookupSuggestions = withContext(Dispatchers.IO) {
-            runCatching {
-                val gv = ArrayList<String>()
-                val gid = group?.id
-                if (gid != null) {
-                    SnLinkStore.snOf(ctx, gid)?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
-                    runCatching {
-                        SnDetect.votes(ctx, group?.pages.orEmpty().map { p -> OcrSelectionStore.textOf(ctx, p) })?.sn
-                    }.getOrNull()?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
-                    group?.name?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
-                }
-                val pages = (listOf(file.name) + group?.pages.orEmpty()).distinct().toSet()
-                runCatching { TicketsStore.load(ctx) }.getOrDefault(emptyMap())
-                    .filterKeys { it in pages }
-                    .values.forEach { f ->
-                        f.date?.toString()?.let { gv.add(it) }
-                        f.lieu?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
-                        f.ville?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
-                        f.refExterne?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
-                        f.champs.forEach { c -> c.valeur.takeIf { it.isNotBlank() }?.let { gv.add(it) } }
-                    }
-                // Champs de la fiche capture déjà lus (base) et champs libres.
-                values.forEach { v -> v.text?.takeIf { it.isNotBlank() }?.let { gv.add(it) } }
-                free.values.forEach { if (it.isNotBlank()) gv.add(it) }
-                val raw = FicheLookup.candidates(ocrTextOf(ctx, file), gv.distinct(), fid)
-                val out = ArrayList<FicheLookupSuggestion>()
-                for (c in raw) {
-                    if (out.size >= 6) break
-                    val hit = runCatching {
-                        if (fid == "sn") com.ric.scantoutv5.wo.FichesMachines.findBySn(ctx, c)
-                        else com.ric.scantoutv5.wo.FichesMachines.findByField(ctx, fid, c)
-                    }.getOrNull() ?: continue
-                    val label = listOf(hit.name, hit.modele, hit.sn).firstOrNull { it.isNotBlank() }.orEmpty()
-                    out.add(FicheLookupSuggestion(c, label))
-                }
-                out
-            }.getOrDefault(emptyList())
-        }
-    }
-    val kindOf = { src: String -> model.fields.firstOrNull { it.source == src }?.kind }
     val freeFields = model.fields.filter { it.kind == FicheModelStore.KIND_FREE }
-    val shown = values.filter {
-        it.source != "sn" && it.text != null && kindOf(it.source) != FicheModelStore.KIND_FREE
-    }
     if (showModel) {
         FicheModelSheet(
             modelId = FicheModelStore.DEFAULT_CAPTURE_ID,
@@ -5798,104 +5690,45 @@ private fun FicheCaptureSection(file: File, sn: String?) {
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
-            if (lookupField != null) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Rechercher par", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Box {
-                        TextButton(onClick = { lookupMenuOpen = true }, modifier = Modifier.heightIn(min = 40.dp)) {
-                            Text(
-                                lookupField.label, style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            )
-                            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Choisir le champ lié",
-                                modifier = Modifier.size(18.dp))
-                        }
-                        DropdownMenu(expanded = lookupMenuOpen, onDismissRequest = { lookupMenuOpen = false }) {
-                            lookupSources.forEach { f ->
-                                DropdownMenuItem(
-                                    text = { Text(f.label) },
-                                    leadingIcon = if (f.id == lookupField.id) {
-                                        { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
-                                    } else null,
-                                    onClick = {
-                                        lookupMenuOpen = false
-                                        if (f.id != lookupSource) {
-                                            lookupSource = f.id
-                                            Settings.setFicheLookupField(ctx, persistKey, f.id)
-                                            lookupValue = if (f.id == "sn") sn.orEmpty() else ""
-                                        }
-                                    }
-                                )
-                            }
-                        }
+            // Bloc « Rechercher par » + valeur + suggestions, partagé avec la fiche groupe.
+            val lk = FicheLookupBlock(
+                model = model,
+                persistKey = FicheLookupKeys.capture(group?.id, file.name),
+                resetKey = file.name,
+                suggestKey = group?.id,
+                ocrKey = file.name,
+                ocrText = { ocrTextOf(ctx, file) },
+                sn = sn,
+                rev = rev,
+                freeKey = group?.id,
+                groupValues = {
+                    val gv = ArrayList<String>()
+                    val gid = group?.id
+                    if (gid != null) {
+                        SnLinkStore.snOf(ctx, gid)?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                        runCatching {
+                            SnDetect.votes(ctx, group?.pages.orEmpty().map { p -> OcrSelectionStore.textOf(ctx, p) })?.sn
+                        }.getOrNull()?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                        group?.name?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
                     }
-                }
-                OutlinedTextField(
-                    value = lookupValue,
-                    onValueChange = { lookupValue = it },
-                    label = { Text("Valeur (${lookupField.label})") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (lookupSuggestions.isNotEmpty()) {
-                    Text(
-                        "Suggestions", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        lookupSuggestions.forEach { s ->
-                            OutlinedButton(
-                                onClick = { lookupValue = s.value },
-                                shape = RoundedCornerShape(20.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.heightIn(min = 40.dp),
-                            ) {
-                                Text(
-                                    if (s.label.isBlank()) s.value else "${s.value} → ${s.label}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                    val pages = (listOf(file.name) + group?.pages.orEmpty()).distinct().toSet()
+                    runCatching { TicketsStore.load(ctx) }.getOrDefault(emptyMap())
+                        .filterKeys { it in pages }
+                        .values.forEach { f ->
+                            f.date?.toString()?.let { gv.add(it) }
+                            f.lieu?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                            f.ville?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                            f.refExterne?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                            f.champs.forEach { c -> c.valeur.takeIf { it.isNotBlank() }?.let { gv.add(it) } }
                         }
-                    }
-                }
-                if (lookupChecked && lookupValueTrim.isNotEmpty() && lookup == null) {
-                    Text(
-                        "Aucun enregistrement pour ${lookupField.label} = $lookupValueTrim",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Couleur.warning,
-                        modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
-                    )
-                }
-            }
-            shown.forEach { v ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        v.label, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(0.42f),
-                    )
-                    Text(
-                        v.text.orEmpty(), style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(0.58f),
-                    )
-                }
-            }
+                    gv
+                },
+            )
+            FicheShownRows(lk.shown)
             // Champs libres : valeur propre au groupe, écrite à la frappe.
             freeFields.forEach { fld ->
                 val gid = group?.id
-                var draft by remember(gid, fld.source) { mutableStateOf(free[fld.source].orEmpty()) }
+                var draft by remember(gid, fld.source) { mutableStateOf(lk.free[fld.source].orEmpty()) }
                 OutlinedTextField(
                     value = draft,
                     onValueChange = {

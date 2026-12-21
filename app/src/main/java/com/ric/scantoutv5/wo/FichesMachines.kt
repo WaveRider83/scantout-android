@@ -376,6 +376,40 @@ object FichesMachines {
     }
 
     /**
+     * Machines dont le SN correspond à l'une des [values] : MÊME règle que [findBySn], mais une
+     * seule lecture de la table pour N candidats (suggestions du champ lié).
+     */
+    @Synchronized
+    fun bySns(ctx: Context, values: List<String>): Map<String, FicheMachine> {
+        if (values.isEmpty()) return emptyMap()
+        val all = all(ctx)
+        val out = HashMap<String, FicheMachine>()
+        for (v in values) {
+            val n = normKey(v)
+            if (n.length < 4) continue
+            all.firstOrNull { normKey(it.sn) == n }?.let { out[v] = it }
+        }
+        return out
+    }
+
+    /**
+     * Machines dont le champ lié [source] vaut l'une des [values] : MÊME résolution de colonne
+     * et même comparaison que [findByField], sur une seule lecture de la table.
+     */
+    @Synchronized
+    fun byField(ctx: Context, source: String, values: List<String>): Map<String, FicheMachine> {
+        val t = table(ctx) ?: return emptyMap()
+        val col = columnFor(source, t, colsFor(t)) ?: return emptyMap()
+        val rows = BaseTable.all(ctx, t.id)
+        val out = HashMap<String, FicheMachine>()
+        for (v in values) {
+            val row = com.ric.scantoutv5.FicheLookup.find(rows, col, v) ?: continue
+            out[v] = rowToClient(ctx, t, row)
+        }
+        return out
+    }
+
+    /**
      * Retrouve une machine par un champ lié du modèle de fiche (source du champ : alias de rôle
      * ou id de colonne de la table principale). Comparaison insensible casse/accents/espaces.
      */

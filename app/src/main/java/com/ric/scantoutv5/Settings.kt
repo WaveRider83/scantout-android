@@ -496,7 +496,11 @@ object Settings {
         return if (net.isEmpty() || !WoReport.motifValide(net)) WoReport.MOTIF_DEFAUT else net
     }
 
-    /** Champ lié (source du modèle) utilisé pour retrouver l'enregistrement d'une fiche capture. */
+    /**
+     * Champ lié (source du modèle) utilisé pour retrouver l'enregistrement d'une fiche
+     * (« Rechercher par »). Clé : [FicheLookupKeys.capture] pour la fiche capture,
+     * [FicheLookupKeys.groupe] (`grp:<id>`) pour la fiche groupe.
+     */
     fun ficheLookupField(context: Context, key: String): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FICHE_LOOKUP + key, null)
 

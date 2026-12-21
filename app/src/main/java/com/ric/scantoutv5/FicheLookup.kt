@@ -3,6 +3,23 @@ package com.ric.scantoutv5
 import com.ric.scantoutv5.wo.BaseRow
 
 /**
+ * Clés de persistance du champ lié (« Rechercher par ») dans `Settings.ficheLookupField`.
+ *
+ * - Fiche capture : l'id du groupe de la capture s'il existe, sinon le nom de fichier — forme
+ *   HISTORIQUE, à ne pas changer (les choix déjà enregistrés doivent rester relus).
+ * - Fiche groupe : préfixe `grp:` devant l'id du groupe, pour que la fiche groupe et la fiche
+ *   capture d'un même groupe ne se volent pas leur choix.
+ */
+object FicheLookupKeys {
+    const val GROUPE_PREFIXE = "grp:"
+
+    fun groupe(groupId: String): String = GROUPE_PREFIXE + groupId
+
+    fun capture(groupId: String?, fileName: String): String =
+        groupId?.takeIf { it.isNotBlank() } ?: fileName
+}
+
+/**
  * Recherche d'un enregistrement de la base par un champ lié au modèle de fiche capture
  * (SN par défaut, Customer, GTIN, Model(MES)…). Pur et testable en JVM.
  */
