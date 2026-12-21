@@ -27,6 +27,9 @@ class NdfPartageTest {
         assertFalse(NdfAuto.analyseAutoAutorisee(Settings.DOC_DETECT_OFF))
         assertTrue(NdfAuto.analyseAutoAutorisee(Settings.DOC_DETECT_OPENCV))
         assertTrue(NdfAuto.analyseAutoAutorisee(Settings.DOC_DETECT_MLKIT))
+        // Groupe NDF = demande explicite d'analyse : OFF ne coupe plus (décision Ric 21/12/2026).
+        assertTrue(NdfAuto.analyseAutoAutorisee(true, Settings.DOC_DETECT_OFF))
+        assertFalse(NdfAuto.analyseAutoAutorisee(false, Settings.DOC_DETECT_OFF))
     }
 
     @Test

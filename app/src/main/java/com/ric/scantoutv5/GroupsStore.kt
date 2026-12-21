@@ -247,13 +247,39 @@ object GroupsStore {
     @Synchronized
     fun addPage(context: Context, groupId: String, fileName: String) {
         val (groups, active) = loadRaw(context)
+        addPageCore(
+            groups = groups,
+            groupId = groupId,
+            fileName = fileName,
+            persist = { cleaned ->
+                android.util.Log.d("ScantoutGroup", "addPage $fileName -> $groupId (${cleaned.firstOrNull { it.id == groupId }?.pages?.size ?: -1} pages)")
+                persist(context, cleaned)
+            },
+            declencherNdf = { gid, name -> NdfAuto.surAjoutDansGroupe(context, gid, name) },
+        )
+    }
+
+    /**
+     * Cœur pur de [addPage], testable en JVM (aucun Context) : une page n'appartient qu'à un
+     * seul groupe (retirée des autres), puis **après** la persistance, le déclencheur NDF est
+     * appelé si le groupe est NDF (déclaré ou hérité). Toute capture ajoutée à un groupe NDF
+     * (photo, import, dépôt, déplacement, « Nouvelle capture ») passe par ici : c'est le point
+     * unique de l'analyse + nom auto NDF.
+     */
+    internal fun addPageCore(
+        groups: List<CaptureGroup>,
+        groupId: String,
+        fileName: String,
+        persist: (List<CaptureGroup>) -> Unit,
+        declencherNdf: (groupId: String, fileName: String) -> Unit,
+    ) {
         val updated = groups.map { g ->
             if (g.id == groupId && fileName !in g.pages) g.copy(pages = g.pages + fileName) else g
         }
         // une page n'appartient qu'à un seul groupe : retirer des autres
         val cleaned = updated.map { g -> if (g.id != groupId) g.copy(pages = g.pages.filter { it != fileName }) else g }
-        android.util.Log.d("ScantoutGroup", "addPage $fileName -> $groupId (${cleaned.firstOrNull { it.id == groupId }?.pages?.size ?: -1} pages)")
-        persist(context, cleaned)
+        persist(cleaned)
+        if (estNdf(cleaned, groupId)) declencherNdf(groupId, fileName)
     }
 
     @Synchronized

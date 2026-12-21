@@ -603,6 +603,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 }
             }
         }
+        // Ajout dans un groupe NDF (déclaré ou hérité) : analyse + nom auto NDF même si la
+        // Détection est OFF (décision Ric 21/12/2026). addPage a déjà déclenché le nom d'origine ;
+        // si AutoRename vient de renommer, on relance sur le nom final (idempotent : une fiche
+        // existante court-circuite l'analyse).
+        NdfAuto.surNouvelleCapture(context, out)
         val pv = previewHolder.view
         // Le recadrage ne doit jamais empêcher l'assignation au groupe actif
         if (pv != null) runCatching { cropToPreviewView(out, pv.width, pv.height) }
@@ -640,11 +645,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         // Interrupteur unique « Détection auto » (docDetectMode != OFF) : gouverne TOUTE
         // l'analyse à la capture (OCR + NDF + type via batch). OFF = silence complet à la capture.
         val detectionOn = Settings.docDetectMode(context) != Settings.DOC_DETECT_OFF
+        // Groupe NDF : surNouvelleCapture (ci-dessus) a déjà lancé l'analyse, quel que soit le
+        // mode — le gate OFF ne gouverne que les captures hors groupe NDF.
+        val dansGroupeNdf = GroupsStore.captureEstNdf(context, out.name)
         // Détection lancée sur le scope APPLICATIF (thread unique basse priorité), pas sur le
         // rememberCoroutineScope de l'écran : quitter la caméra n'annule plus l'OCR en cours
         // (mesuré S22 : LeftCompositionCancellationException après 3,4–4,7 s → détection perdue,
         // badge jamais affiché), et un seul OCR NDF tourne à la fois en priorité basse.
-        if (detectionOn) {
+        if (detectionOn && !dansGroupeNdf) {
             val appCtx = context.applicationContext
             NdfAuto.detectionScope.launch {
             // Pause/reprise : la détection attend la fin de la priorité utilisateur (capture en

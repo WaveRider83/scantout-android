@@ -4121,7 +4121,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             onPick = { targetId ->
                 if (targetId != null) {
                     GroupsStore.addPage(context, targetId, imported.name)
-                    NdfAuto.surNouvelleCapture(context, imported)
                     refreshGroups()
                 }
                 importPending = null
@@ -4148,7 +4147,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 val g = GroupsStore.create(context, name, parentId = parentId)
                 imported?.let {
                     GroupsStore.addPage(context, g.id, it.name)
-                    NdfAuto.surNouvelleCapture(context, it)
                 }
                 markGroupActive(g.id)
                 refreshGroups()
@@ -4935,7 +4933,6 @@ internal fun CaptureDetail(
                             val destGroup = srcGroup ?: all.firstOrNull { it.id == GroupsStore.activeGroupId(context) }
                             if (destGroup != null) {
                                 GroupsStore.addPage(context, destGroup.id, target.name)
-                                NdfAuto.surNouvelleCapture(context, target)
                             }
                             AppToast.post(
                                 if (destGroup != null) "Nouvelle capture ajoutée à « ${destGroup.name} »"

@@ -24,6 +24,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
 
 /**
  * Badge affiché pour une capture : rien, fiche « en cours » (créée automatiquement, pas encore
@@ -270,8 +271,8 @@ object NdfAuto {
      * - nom manuel ⇒ jamais renommé.
      * Action **explicite** (partage HTML, bouton d'analyse, actualisation) : elle n'est jamais
      * gatée par `docDetectMode` — seul le chemin automatique post-capture ([surNouvelleCapture])
-     * respecte OFF. Retourne le nom final de la capture. Suspend, sur le thread unique de
-     * détection.
+     * respecte OFF, et encore pas dans un groupe NDF (la coche NDF vaut analyse demandée).
+     * Retourne le nom final de la capture. Suspend, sur le thread unique de détection.
      */
     suspend fun verifierCaptureNdf(context: Context, captureName: String): String = withContext(ndfDispatcher) {
         ForegroundGate.awaitResume("ndf")
@@ -418,11 +419,17 @@ object NdfAuto {
 
     /**
      * Règle du gate `docDetectMode` : OFF coupe uniquement l'analyse **automatique** post-capture
-     * ([surNouvelleCapture]). Les actions explicites de l'utilisateur (bouton d'analyse, partage
-     * HTML, actualisation) ne passent jamais par ce gate. Pure, testable en JVM.
+     * ([surNouvelleCapture]) — sauf pour une capture d'un **groupe NDF** (déclaré ou hérité) :
+     * la coche NDF vaut demande explicite d'analyse, y compris à OFF (décision Ric 21/12/2026).
+     * Les actions explicites de l'utilisateur (bouton d'analyse, partage HTML, actualisation) ne
+     * passent jamais par ce gate. Pure, testable en JVM.
      */
+    internal fun analyseAutoAutorisee(estNdf: Boolean, docDetectMode: Int): Boolean =
+        estNdf || docDetectMode != Settings.DOC_DETECT_OFF
+
+    /** Variante hors groupe NDF (compatibilité) : OFF coupe l'analyse automatique. */
     internal fun analyseAutoAutorisee(docDetectMode: Int): Boolean =
-        docDetectMode != Settings.DOC_DETECT_OFF
+        analyseAutoAutorisee(false, docDetectMode)
 
     /**
      * Captures de [noms] qui appartiennent à un groupe NDF (déclaré ou hérité) : sélection de la
@@ -500,28 +507,120 @@ object NdfAuto {
     }
 
     /**
-     * Créations de captures **hors caméra** (import, dérivé « Nouvelle capture ») : dans un
-     * groupe NDF, déclenche le même chemin que la caméra (fiche auto + renommage). Hors groupe
-     * NDF, sans effet. C'est le **seul** chemin soumis au gate `docDetectMode` : OFF = silence
-     * automatique. Les actions explicites (bouton, partage HTML, actualisation) n'y sont pas
-     * soumises.
+     * Capture qui vient d'être ajoutée à un groupe (photo caméra, import, dépôt/glisser,
+     * déplacement, dérivé « Nouvelle capture ») : **toute** capture d'un groupe NDF (déclaré ou
+     * hérité) est analysée (OCR si besoin, fiche `EN_COURS`, renommage auto `AAAA-MM-JJ_VILLE`)
+     * quel que soit `docDetectMode`, y compris OFF (décision Ric 21/12/2026 : la coche NDF vaut
+     * demande explicite d'analyse). Hors groupe NDF, sans effet.
+     *
+     * Déclencheur **unique** des ajouts : [GroupsStore.addPage] l'appelle après avoir persisté
+     * la page (donc [GroupsStore.addPages] et tous les chemins d'ajout UI). Asynchrone (file
+     * `detectionScope`, thread unique basse priorité) : l'appelant n'est jamais bloqué.
+     * Idempotent : une fiche existante ou un refus (`REFUS`) court-circuite l'analyse.
+     */
+    fun surAjoutDansGroupe(context: Context, groupId: String, fileName: String) {
+        val appCtx = context.applicationContext
+        if (!GroupsStore.estNdf(appCtx, groupId)) return
+        if (!analyseAutoAutorisee(true, Settings.docDetectMode(appCtx))) return
+        lancerAjoutNdf(appCtx, groupId, File(CapturesStore.scansDir(appCtx), fileName))
+    }
+
+    /**
+     * Ancien point d'entrée (capture déjà liée à un groupe NDF) : résout le groupe NDF de la
+     * capture puis délègue à [surAjoutDansGroupe]. Hors groupe NDF, sans effet.
      */
     fun surNouvelleCapture(context: Context, file: File) {
-        if (!analyseAutoAutorisee(Settings.docDetectMode(context))) return
         val appCtx = context.applicationContext
-        if (!GroupsStore.captureEstNdf(appCtx, file.name)) return
+        val groups = GroupsStore.list(appCtx)
+        val groupe = groups.firstOrNull { file.name in it.pages && GroupsStore.estNdf(groups, it.id) } ?: return
+        surAjoutDansGroupe(appCtx, groupe.id, file.name)
+    }
+
+    /** File de détection d'un ajout NDF : analyse + renommage, log `capture ajoutée au groupe NDF`. */
+    private fun lancerAjoutNdf(appCtx: Context, groupId: String, file: File) {
         detectionScope.launch {
             ForegroundGate.awaitResume("ndf")
             val t0 = System.currentTimeMillis()
             BackgroundWork.begin("ndf")
             try {
-                analyserCapture(appCtx, file)
+                // Re-vérification dans le job : si la capture a quitté le groupe NDF (ou été
+                // renommée par AutoRename) entre l'ajout et la reprise, on ne crée rien.
+                if (!file.isFile) return@launch
+                if (!GroupsStore.captureEstNdf(appCtx, file.name)) return@launch
+                val r = analyserCapture0(appCtx, file, backfill = false)
+                android.util.Log.d(
+                    "ScantoutNdf",
+                    "capture ajoutée au groupe NDF $groupId: ${file.name} -> ${r?.nom ?: file.name}",
+                )
             } catch (e: Exception) {
                 android.util.Log.w("ScantoutNdf", "détection NDF échouée pour ${file.name}", e)
             } finally {
                 BackgroundWork.end("ndf", System.currentTimeMillis() - t0)
             }
         }
+    }
+
+    /**
+     * Décision pure du chemin NDF pour une capture (testable en JVM, aucune I/O) :
+     * - `null` si la capture a déjà une fiche, est refusée (`REFUS`), ou (hors groupe NDF) n'est
+     *   pas classée « ticket » par [ReceiptClassifier] ;
+     * - sinon la fiche à écrire, statut [StatutFiche.EN_COURS], date du ticket sinon [datePhoto],
+     *   `refAuto` si la fiche n'a pas déjà une référence externe ;
+     * - dans un groupe NDF : nom automatique `AAAA-MM-JJ_VILLE` ([nomAutoNdf]) calculé sur la
+     *   ville de la fiche (repli lieu), désambiguïsé contre [nomsPris]. Le nom manuel n'est
+     *   préservé que pour un rattrapage ([nomsAutoSeuls] = true).
+     */
+    internal data class PlanNdf(val fiche: TicketFiche, val nomBase: String?)
+
+    internal fun planNdf(
+        captureName: String,
+        texte: String,
+        datePhoto: LocalDate?,
+        estNdf: Boolean,
+        ficheExistante: Boolean,
+        refuse: Boolean,
+        refAuto: (LocalDate?) -> String?,
+        nomsPris: Set<String> = emptySet(),
+        nomsAutoSeuls: Boolean = false,
+    ): PlanNdf? {
+        if (ficheExistante || refuse) return null
+        val detection: DetectionNdf = ReceiptClassifier.classer(texte)
+        if (!detection.estTicket && !estNdf) return null
+        // Une seule classification + un seul parse pour créer la fiche : l'OCR n'est pas relancé.
+        // Date du ticket lue par ReceiptParser.parse même quand le classifieur dit non (groupe
+        // NDF) ; repli date de la photo si le ticket n'en porte pas.
+        // Réf. externe : n° de WO du rapport d'intervention déposé pour la date de la fiche.
+        val base = ticketFromRecord(ReceiptParser.parse(texte))
+        val date = base.date ?: datePhoto
+        val fiche = base.copy(
+            statut = StatutFiche.EN_COURS,
+            refExterne = base.refExterne ?: refAuto(date),
+            date = date,
+        )
+        val nomBase = if (estNdf) {
+            nomAutoNdf(captureName, texte, datePhoto, fiche.ville, nomsPris, nomsAutoSeuls)
+        } else null
+        return PlanNdf(fiche, nomBase)
+    }
+
+    /**
+     * Base du nom automatique `AAAA-MM-JJ_VILLE` d'une capture NDF, ou `null` si aucun renommage
+     * ne doit avoir lieu : nom déjà au format, nom manuel protégé par [nomsAutoSeuls] (rattrapage
+     * seulement — une nouvelle capture est toujours renommée), ou date/lieu illisibles.
+     * Pure (aucun Context), testable en JVM.
+     */
+    internal fun nomAutoNdf(
+        captureName: String,
+        texte: String,
+        datePhoto: LocalDate?,
+        ville: String?,
+        nomsPris: Set<String>,
+        nomsAutoSeuls: Boolean,
+    ): String? {
+        if (NdfName.estNomNdf(captureName)) return null
+        if (nomsAutoSeuls && !AutoRename.estNomAuto(captureName)) return null
+        val base = NdfName.proposer(texte, datePhoto, ville) ?: return null
+        return NdfGroupe.nomLibre(base, nomsPris)
     }
 
     /**
@@ -541,32 +640,33 @@ object NdfAuto {
         forceNdf: Boolean = false,
         backfill: Boolean = false,
     ): ResultatNdf? {
-        // Fiche déjà créée (ou refusée) : on ne réécrit jamais par-dessus le travail de l'utilisateur.
-        if (TicketsStore.has(context, captureName)) return null
-        if (NdfDetectStore.etat(context, captureName)?.statut == StatutNdf.REFUS) return null
-        val detection: DetectionNdf = ReceiptClassifier.classer(texte)
-        if (!detection.estTicket && !forceNdf) return null
+        val dir = CapturesStore.scansDir(context)
+        val plan = planNdf(
+            captureName = captureName,
+            texte = texte,
+            datePhoto = datePhoto(context, captureName),
+            estNdf = forceNdf,
+            ficheExistante = TicketsStore.has(context, captureName),
+            refuse = NdfDetectStore.etat(context, captureName)?.statut == StatutNdf.REFUS,
+            refAuto = { date -> refAuto(context, date) },
+            nomsPris = if (forceNdf) nomsPris(context, dir) else emptySet(),
+            nomsAutoSeuls = backfill,
+        ) ?: return null
         ForegroundGate.awaitResume("ndf")
-        // Une seule classification + un seul parse pour créer la fiche : l'OCR n'est pas relancé.
-        // Date du ticket lue par ReceiptParser.parse même quand le classifieur dit non (groupe
-        // NDF) ; repli date de la photo si le ticket n'en porte pas.
-        // Réf. externe : n° de WO du rapport d'intervention déposé pour la date de la fiche.
-        val base = ticketFromRecord(ReceiptParser.parse(texte))
-        val date = base.date ?: datePhoto(context, captureName)
-        val fiche = base.copy(
-            statut = StatutFiche.EN_COURS,
-            refExterne = base.refExterne ?: refAuto(context, date),
-            date = date,
-        )
-        ecrireFiche(context, captureName, fiche)
+        ecrireFiche(context, captureName, plan.fiche)
         var nom = captureName
-        if (forceNdf) {
-            renommerAuto(context, captureName, texte, fiche, nomsAutoSeuls = backfill)?.let { nouveau ->
-                android.util.Log.d("ScantoutNdf", "renommage auto NDF $captureName -> $nouveau")
-                nom = nouveau
+        val base = plan.nomBase
+        if (base != null) {
+            val file = File(dir, captureName)
+            if (file.isFile) {
+                CaptureRename.rename(context, file, base)?.let { target ->
+                    bump()
+                    android.util.Log.d("ScantoutNdf", "renommage auto NDF $captureName -> ${target.name}")
+                    nom = target.name
+                }
             }
         }
-        return ResultatNdf(fiche, nom)
+        return ResultatNdf(plan.fiche, nom)
     }
 
     /**
@@ -584,10 +684,7 @@ object NdfAuto {
         if (!file.isFile) return captureName
         val base = NdfName.propositionCorrigee(captureName, texte, datePhotoFichier(file), fiche.ville)
             ?: return captureName
-        val groups = GroupsStore.list(context)
-        val pris = (dir.list()?.toSet().orEmpty() + groups.flatMap { it.pages })
-            .map { NdfGroupe.baseDe(it) }.toSet()
-        val nom = NdfGroupe.nomLibre(base, pris)
+        val nom = NdfGroupe.nomLibre(base, nomsPris(context, dir))
         val target = CaptureRename.rename(context, file, nom) ?: return captureName
         val r = ReceiptParser.parse(texte)
         val corrigee = fiche.copy(
@@ -618,20 +715,28 @@ object NdfAuto {
         fiche: TicketFiche,
         nomsAutoSeuls: Boolean = false,
     ): String? {
-        if (NdfName.estNomNdf(captureName)) return null
-        // Rattrapage : jamais de renommage automatique d'un nom choisi à la main.
-        if (nomsAutoSeuls && !AutoRename.estNomAuto(captureName)) return null
         val dir = CapturesStore.scansDir(context)
         val file = File(dir, captureName)
         if (!file.isFile) return null
-        val base = NdfName.proposer(texte, datePhoto(context, captureName), fiche.ville) ?: return null
-        val groups = GroupsStore.list(context)
-        val pris = (dir.list()?.toSet().orEmpty() + groups.flatMap { it.pages })
-            .map { NdfGroupe.baseDe(it) }.toSet()
-        val nom = NdfGroupe.nomLibre(base, pris)
-        val target = CaptureRename.rename(context, file, nom) ?: return null
+        // Rattrapage : jamais de renommage automatique d'un nom choisi à la main.
+        val base = nomAutoNdf(
+            captureName,
+            texte,
+            datePhoto(context, captureName),
+            fiche.ville,
+            nomsPris(context, dir),
+            nomsAutoSeuls,
+        ) ?: return null
+        val target = CaptureRename.rename(context, file, base) ?: return null
         bump()
         return target.name
+    }
+
+    /** Bases de noms déjà occupées dans `scans/` et les groupes : désambiguïsation `_2`, `_3`… */
+    private fun nomsPris(context: Context, dir: File): Set<String> {
+        val groups = GroupsStore.list(context)
+        return (dir.list()?.toSet().orEmpty() + groups.flatMap { it.pages })
+            .map { NdfGroupe.baseDe(it) }.toSet()
     }
 
     /**
