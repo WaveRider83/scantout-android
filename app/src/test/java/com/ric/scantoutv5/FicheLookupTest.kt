@@ -2,7 +2,9 @@ package com.ric.scantoutv5
 
 import com.ric.scantoutv5.wo.BaseRow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FicheLookupTest {
@@ -46,5 +48,51 @@ class FicheLookupTest {
         assertNull(FicheLookup.find(rows, "inconnu", "SN12345"))
         assertNull(FicheLookup.find(rows, "sn", "   "))
         assertNull(FicheLookup.find(rows, "sn", ""))
+    }
+
+    @Test
+    fun `candidats gtin depuis le texte ocr`() {
+        val ocr = "Ticket EAN 4006381333931\nref 01234567890128 code 12345678"
+        val c = FicheLookup.candidates(ocr, emptyList(), "gtin")
+        assertTrue(c.contains("4006381333931"))
+        assertTrue(c.contains("01234567890128"))
+        assertTrue(c.contains("12345678"))
+        assertFalse(c.any { it == "123" })
+    }
+
+    @Test
+    fun `candidats sn depuis le groupe et l ocr`() {
+        val c = FicheLookup.candidates("SN: SN12345", listOf("SN12345", "SN99999"), "sn")
+        assertEquals(listOf("SN12345", "SN99999"), c)
+    }
+
+    @Test
+    fun `candidats wo depuis l ocr et le groupe`() {
+        val c = FicheLookup.candidates(
+            "N° du Work Order :WOFR-00012345",
+            listOf("WOFR_00099999"),
+            "wo_numero",
+        )
+        assertTrue(c.contains("WOFR-00012345"))
+        assertTrue(c.contains("WOFR_00099999"))
+    }
+
+    @Test
+    fun `candidats dedoublonnes casse accents espaces`() {
+        val ocr = "EAN 4006381333931\n4006381333931"
+        val c = FicheLookup.candidates(ocr, listOf("  4006381333931 "), "gtin")
+        assertEquals(listOf("4006381333931"), c)
+
+        val noms = FicheLookup.candidates("", listOf("Acme Énergie", "acme energie", "  ACME  ÉNERGIE "), "customer")
+        assertEquals(listOf("Acme Énergie"), noms)
+    }
+
+    @Test
+    fun `aucun candidat quand rien a proposer`() {
+        assertTrue(FicheLookup.candidates(null, emptyList(), "sn").isEmpty())
+        assertTrue(FicheLookup.candidates("", emptyList(), "gtin").isEmpty())
+        assertTrue(FicheLookup.candidates("pas de chiffres ici", emptyList(), "gtin").isEmpty())
+        assertTrue(FicheLookup.candidates("", emptyList(), "wo_numero").isEmpty())
+        assertTrue(FicheLookup.candidates("", emptyList(), "customer").isEmpty())
     }
 }

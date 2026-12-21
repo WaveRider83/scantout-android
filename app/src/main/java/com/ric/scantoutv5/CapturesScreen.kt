@@ -5534,6 +5534,8 @@ private fun PendingMoveDialog(title: String, onConfirm: () -> Unit, onDismiss: (
     )
 }
 
+private data class FicheLookupSuggestion(val value: String, val label: String)
+
 /**
  * Fiche de la capture : TOUJOURS dépliée. Champs du modèle « Fiche capture », remplis depuis la
  * base en retrouvant l'enregistrement par le champ lié choisi (« Rechercher par » : SN par
@@ -5601,6 +5603,55 @@ private fun FicheCaptureSection(file: File, sn: String?) {
     val free = remember(group?.id, rev) { FicheFreeValues.of(ctx, group?.id) }
     val values = remember(model, effectiveSn, lookup, free, rev) {
         FicheExport.valuesFor(ctx, model, effectiveSn, lookup, free)
+    }
+    // Suggestions de valeurs pour le champ lié (« Valeur ») : OCR de la capture + valeurs du
+    // groupe (SN, fiche capture, fiche NDF, nom, champs libres), filtrées par la base — un
+    // candidat qui ne retrouve aucun enregistrement n'est pas proposé.
+    var lookupSuggestions by remember { mutableStateOf<List<FicheLookupSuggestion>>(emptyList()) }
+    LaunchedEffect(lookupField?.id, file.name, group?.id, rev, lookup) {
+        val fid = lookupField?.id
+        if (fid == null) {
+            lookupSuggestions = emptyList()
+            return@LaunchedEffect
+        }
+        lookupSuggestions = withContext(Dispatchers.IO) {
+            runCatching {
+                val gv = ArrayList<String>()
+                val gid = group?.id
+                if (gid != null) {
+                    SnLinkStore.snOf(ctx, gid)?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                    runCatching {
+                        SnDetect.votes(ctx, group?.pages.orEmpty().map { p -> OcrSelectionStore.textOf(ctx, p) })?.sn
+                    }.getOrNull()?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                    group?.name?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                }
+                val pages = (listOf(file.name) + group?.pages.orEmpty()).distinct().toSet()
+                runCatching { TicketsStore.load(ctx) }.getOrDefault(emptyMap())
+                    .filterKeys { it in pages }
+                    .values.forEach { f ->
+                        f.date?.toString()?.let { gv.add(it) }
+                        f.lieu?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                        f.ville?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                        f.refExterne?.takeIf { it.isNotBlank() }?.let { gv.add(it) }
+                        f.champs.forEach { c -> c.valeur.takeIf { it.isNotBlank() }?.let { gv.add(it) } }
+                    }
+                // Champs de la fiche capture déjà lus (base) et champs libres.
+                values.forEach { v -> v.text?.takeIf { it.isNotBlank() }?.let { gv.add(it) } }
+                free.values.forEach { if (it.isNotBlank()) gv.add(it) }
+                val raw = FicheLookup.candidates(ocrTextOf(ctx, file), gv.distinct(), fid)
+                val out = ArrayList<FicheLookupSuggestion>()
+                for (c in raw) {
+                    if (out.size >= 6) break
+                    val hit = runCatching {
+                        if (fid == "sn") com.ric.scantoutv5.wo.FichesMachines.findBySn(ctx, c)
+                        else com.ric.scantoutv5.wo.FichesMachines.findByField(ctx, fid, c)
+                    }.getOrNull() ?: continue
+                    val label = listOf(hit.name, hit.modele, hit.sn).firstOrNull { it.isNotBlank() }.orEmpty()
+                    out.add(FicheLookupSuggestion(c, label))
+                }
+                out
+            }.getOrDefault(emptyList())
+        }
     }
     val kindOf = { src: String -> model.fields.firstOrNull { it.source == src }?.kind }
     val freeFields = model.fields.filter { it.kind == FicheModelStore.KIND_FREE }
@@ -5683,6 +5734,32 @@ private fun FicheCaptureSection(file: File, sn: String?) {
                     textStyle = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (lookupSuggestions.isNotEmpty()) {
+                    Text(
+                        "Suggestions", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        lookupSuggestions.forEach { s ->
+                            OutlinedButton(
+                                onClick = { lookupValue = s.value },
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.heightIn(min = 40.dp),
+                            ) {
+                                Text(
+                                    if (s.label.isBlank()) s.value else "${s.value} → ${s.label}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
                 if (lookupChecked && lookupValueTrim.isNotEmpty() && lookup == null) {
                     Text(
                         "Aucun enregistrement pour ${lookupField.label} = $lookupValueTrim",
