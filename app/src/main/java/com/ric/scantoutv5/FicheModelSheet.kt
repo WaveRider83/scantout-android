@@ -1,5 +1,7 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Rayons
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -9,8 +11,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DragHandle
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -100,7 +102,7 @@ fun FicheModelSheet(
                             .background(
                                 if (dragging) MaterialTheme.colorScheme.surfaceVariant
                                 else androidx.compose.ui.graphics.Color.Transparent,
-                                RoundedCornerShape(8.dp),
+                                Rayons.Small,
                             )
                             .pointerInput(order, i) {
                                 detectDragGesturesAfterLongPress(
@@ -132,7 +134,7 @@ fun FicheModelSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            Icons.Filled.DragHandle, null,
+                            Icons.Outlined.DragHandle, null,
                             Modifier.size(20.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -152,7 +154,7 @@ fun FicheModelSheet(
                         }
                         if (f.source == model.primary) {
                             Icon(
-                                Icons.Filled.Star, "Champ principal",
+                                Icons.Outlined.Star, "Champ principal",
                                 Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.primary,
                             )

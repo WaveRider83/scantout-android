@@ -5,7 +5,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -34,7 +34,7 @@ fun CopyIconButton(
         }
     }, modifier = modifier.size(buttonSize)) {
         Icon(
-            Icons.Default.ContentCopy,
+            Icons.Outlined.ContentCopy,
             contentDescription = label,
             modifier = Modifier.size(iconSize),
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)

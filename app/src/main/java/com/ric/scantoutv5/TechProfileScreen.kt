@@ -1,5 +1,7 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Rayons
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,7 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,7 +71,7 @@ fun TechProfileScreen(onClose: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Mon profil", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f))
-            IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+            IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = "Fermer") }
         }
         Text("Ces informations s'inscrivent dans les fiches, les rapports et les notes de frais.",
             style = MaterialTheme.typography.labelSmall,
@@ -94,8 +96,8 @@ fun TechProfileScreen(onClose: () -> Unit) {
         val fond = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
         Box(
             Modifier.fillMaxWidth().height(180.dp)
-                .background(fond, RoundedCornerShape(12.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                .background(fond, Rayons.Medium)
+                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), Rayons.Medium)
                 // Tracé : on garde les points NORMALISÉS, donc la signature se redessine à
                 // n'importe quelle taille sans déformation.
                 .pointerInput(Unit) {
@@ -149,7 +151,7 @@ fun TechProfileScreen(onClose: () -> Unit) {
 
         Spacer(Modifier.height(20.dp))
         Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-            shape = RoundedCornerShape(12.dp)) {
+            shape = Rayons.Medium) {
             Column(Modifier.padding(12.dp)) {
                 Text("Aperçu", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)

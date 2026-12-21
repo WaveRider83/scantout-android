@@ -1,5 +1,7 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Rayons
+
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -66,7 +68,7 @@ fun TicketImageZoom(
     var pan by remember(captureName) { mutableStateOf(Offset.Zero) }
     BoxWithConstraints(
         modifier = modifier.fillMaxWidth().height(height)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Rayons.Card)
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {

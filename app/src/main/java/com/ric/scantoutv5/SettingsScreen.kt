@@ -16,12 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
@@ -179,7 +178,7 @@ fun SettingsScreen(
             SectionTitle("Avancé")
             var advanced by remember { mutableStateOf(false) }
             NavRow(
-                icon = Icons.Default.Tune,
+                icon = Icons.Outlined.Tune,
                 title = if (advanced) "Replier les réglages avancés" else "Réglages avancés",
                 subtitle = "Moteur, marge, mise au point, haptique, compression, veille",
                 contentDesc = if (advanced) "Replier les réglages avancés" else "Déplier les réglages avancés",
@@ -435,7 +434,7 @@ fun SettingsScreen(
 
             SectionTitle("Base")
             NavRow(
-                icon = Icons.Default.List,
+                icon = Icons.AutoMirrored.Outlined.List,
                 title = "Tables et champs",
                 subtitle = "Tables locales, import d'un tableau, liaisons .xlsx",
                 contentDesc = "Ouvrir la gestion de la base locale",
@@ -444,7 +443,7 @@ fun SettingsScreen(
 
             SectionTitle("Modèles")
             NavRow(
-                icon = Icons.Default.Description,
+                icon = Icons.Outlined.Description,
                 title = "Modèles de documents",
                 subtitle = "Modèles de bons de travail, champs et mapping",
                 contentDesc = "Ouvrir les modèles de documents",
@@ -506,14 +505,14 @@ fun SettingsScreen(
                 modifier = Modifier.padding(bottom = 4.dp),
             )
             NavRow(
-                icon = Icons.Default.Info,
+                icon = Icons.Outlined.Info,
                 title = "Version et mises à jour",
                 subtitle = "Vérifier s'il existe une version plus récente",
                 contentDesc = "Vérifier les mises à jour",
                 trailing = if (AvailableUpdate.info != null) {
                     {
                         Icon(
-                            Icons.Default.SystemUpdate,
+                            Icons.Outlined.SystemUpdate,
                             contentDescription = "Mise à jour disponible",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp),

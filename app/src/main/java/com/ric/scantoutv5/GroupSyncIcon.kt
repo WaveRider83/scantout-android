@@ -2,10 +2,10 @@ package com.ric.scantoutv5
 
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -95,10 +95,10 @@ fun GroupSyncIcon(group: CaptureGroup, name: String, notes: String) {
     ) {
         Icon(
             imageVector = when (state) {
-                SyncState.A_JOUR -> Icons.Default.CheckCircle
-                SyncState.MODIFIE, SyncState.EN_COURS -> Icons.Default.Sync
-                SyncState.JAMAIS -> Icons.Default.CloudOff
-                SyncState.ECHEC -> Icons.Default.ErrorOutline
+                SyncState.A_JOUR -> Icons.Outlined.CheckCircle
+                SyncState.MODIFIE, SyncState.EN_COURS -> Icons.Outlined.Sync
+                SyncState.JAMAIS -> Icons.Outlined.CloudOff
+                SyncState.ECHEC -> Icons.Outlined.ErrorOutline
             },
             contentDescription = when (state) {
                 SyncState.EN_COURS -> "Arrêter la synchronisation — ${ExportSync.label(state)}"

@@ -19,8 +19,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -407,7 +407,7 @@ fun ImportFlow(
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 IconButton(modifier = Modifier.size(48.dp).align(Alignment.Start), onClick = { onClose(totalImported) }) {
-                    Icon(Icons.Default.Close, contentDescription = "Fermer")
+                    Icon(Icons.Outlined.Close, contentDescription = "Fermer")
                 }
                 Spacer(Modifier.weight(1f))
                 Text(if (loading) "Lecture du fichier…" else "Importer un tableur dans la base",
@@ -441,7 +441,7 @@ fun ImportFlow(
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(modifier = Modifier.size(48.dp), onClick = { onClose(totalImported) }) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { onClose(totalImported) }) { Icon(Icons.Outlined.Close, contentDescription = "Fermer") }
                     Text("$currentName — ${sheets?.size ?: 0} feuilles", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 }
                 Text("Quelle feuille importer ?", style = MaterialTheme.typography.bodyMedium,
@@ -459,7 +459,7 @@ fun ImportFlow(
                                     Text("${data.size} lignes · ${data.maxOfOrNull { it.size } ?: 0} colonnes",
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Icon(Icons.Default.ChevronRight, contentDescription = null)
+                                Icon(Icons.Outlined.ChevronRight, contentDescription = null)
                             }
                         }
                     }
@@ -555,7 +555,7 @@ fun ImportFlow(
                 Text("Import — $currentName", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (sheetName.isNotBlank()) Text("Feuille : $sheetName", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton(modifier = Modifier.size(48.dp), onClick = { onClose(totalImported) }) { Icon(Icons.Default.Close, contentDescription = "Annuler l'import") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = { onClose(totalImported) }) { Icon(Icons.Outlined.Close, contentDescription = "Annuler l'import") }
         }
 
         // --- Rechargement : jamais silencieux ---

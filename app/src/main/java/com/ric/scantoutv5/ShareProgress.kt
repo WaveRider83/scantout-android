@@ -1,5 +1,7 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Rayons
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -77,7 +79,7 @@ fun ShareProgressHost() {
             val s = st ?: return@AnimatedVisibility
             Column(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(Rayons.Medium)
                     .background(Color(0xE60A0E1A))
                     .padding(horizontal = 14.dp, vertical = 10.dp)
                     .widthIn(max = 340.dp),

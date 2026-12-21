@@ -16,10 +16,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -155,7 +155,7 @@ fun PublishFolderSection() {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    Icons.Default.Folder,
+                    Icons.Outlined.Folder,
                     contentDescription = null,
                     modifier = Modifier.size(22.dp),
                     tint = MaterialTheme.colorScheme.primary,
@@ -205,7 +205,7 @@ fun PublishFolderSection() {
                     .heightIn(min = 48.dp)
                     .semantics { contentDescription = "Choisir le dossier d'export" },
             ) {
-                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp))
+                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.size(8.dp))
                 Text(if (state == PublishFolderState.NON_DEFINI) "Choisir un dossier…" else "Changer de dossier…")
             }
@@ -219,7 +219,7 @@ fun PublishFolderSection() {
                     .semantics { contentDescription = "Oublier le dossier enregistré" },
             ) {
                 Icon(
-                    Icons.Default.Delete,
+                    Icons.Outlined.DeleteOutline,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
                     tint = if (state != PublishFolderState.NON_DEFINI) MaterialTheme.colorScheme.error
@@ -269,7 +269,7 @@ fun PublishFolderSection() {
             .heightIn(min = 48.dp)
             .semantics { contentDescription = "Synchroniser tous les groupes" },
     ) {
-        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(20.dp))
+        Icon(Icons.Outlined.CloudUpload, contentDescription = null, modifier = Modifier.size(20.dp))
         Spacer(Modifier.size(8.dp))
         Text(if (exporting) "Export en cours…" else "Synchroniser tous les groupes")
     }

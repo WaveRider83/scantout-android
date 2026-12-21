@@ -1,23 +1,25 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Rayons
+
+import com.ric.scantoutv5.theme.Couleur
+
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.filled.Tune
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Article
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.PostAdd
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.ViewAgenda
-import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -231,24 +233,24 @@ fun GroupEditScreen(
         }
         Column(Modifier.fillMaxSize().imePadding()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-                IconButton(modifier = Modifier.size(48.dp), onClick = { flushSave.value(); onClose() }) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { flushSave.value(); onClose() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour") }
                 Text("Fiche groupe", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
                 // État de synchronisation du groupe ouvert (remplace le bouton « Synchroniser ce
                 // groupe », décision Ric 18/12) : simple voyant, sans action.
                 GroupSyncIcon(group = group, name = name, notes = notes)
-                IconButton(modifier = Modifier.size(48.dp), onClick = { showShare = true }) { Icon(Icons.Default.Share, contentDescription = "Partager le groupe") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { showShare = true }) { Icon(Icons.Outlined.Share, contentDescription = "Partager le groupe") }
                 if (groupEstNdf) {
-                    IconButton(modifier = Modifier.size(48.dp), onClick = { showFiche = true }) { Icon(Icons.Default.Description, contentDescription = "Fiche NDF du groupe") }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { showFiche = true }) { Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = "Fiche NDF du groupe") }
                 }
                 onCreateDocument?.let { act ->
-                    IconButton(modifier = Modifier.size(48.dp), onClick = { act(groupId) }) { Icon(Icons.Default.Description, contentDescription = "Créer un document pour ce groupe") }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = { act(groupId) }) { Icon(Icons.Outlined.PostAdd, contentDescription = "Créer un document pour ce groupe") }
                 }
                 onOpenTemplates?.let { act ->
-                    IconButton(modifier = Modifier.size(48.dp), onClick = act) { Icon(Icons.Default.ViewAgenda, contentDescription = "Modèles de documents") }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = act) { Icon(Icons.AutoMirrored.Outlined.Article, contentDescription = "Modèles de documents") }
                 }
                 onOpenBase?.let { act ->
-                    IconButton(modifier = Modifier.size(48.dp), onClick = act) { Icon(Icons.Default.Storage, contentDescription = "Base locale") }
+                    IconButton(modifier = Modifier.size(48.dp), onClick = act) { Icon(Icons.Outlined.TableChart, contentDescription = "Base locale") }
                 }
             }
             // ── Identité de la fiche : SN et champs du modèle, calculés une fois ───────────────
@@ -342,8 +344,8 @@ fun GroupEditScreen(
                     shape = MaterialTheme.shapes.small,
                     color = when {
                         ficheSn == null -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                        ficheClient != null -> Color(0xFF00E676).copy(alpha = 0.14f)
-                        else -> Color(0xFFFFA726).copy(alpha = 0.16f)
+                        ficheClient != null -> Couleur.success.copy(alpha = 0.14f)
+                        else -> Couleur.warning.copy(alpha = 0.16f)
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -356,8 +358,8 @@ fun GroupEditScreen(
                                 .background(
                                     when {
                                         ficheSn == null -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                                        ficheClient != null -> Color(0xFF00E676)
-                                        else -> Color(0xFFFFA726)
+                                        ficheClient != null -> Couleur.success
+                                        else -> Couleur.warning
                                     }
                                 )
                         )
@@ -385,8 +387,8 @@ fun GroupEditScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = when {
                                 ficheSn == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                ficheClient != null -> Color(0xFF00E676)
-                                else -> Color(0xFFFFA726)
+                                ficheClient != null -> Couleur.success
+                                else -> Couleur.warning
                             },
                         )
                     }
@@ -481,7 +483,7 @@ fun GroupEditScreen(
                                                     else if (!machineTable) "hors base"
                                                     else "absent de la base",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (inBase) Color(0xFF00E676) else Color(0xFFFFA726),
+                                                color = if (inBase) Couleur.success else Couleur.warning,
                                             )
                                         }
                                     }
@@ -514,7 +516,7 @@ fun GroupEditScreen(
                     is SnLookup.Result.Found -> Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Machine retrouvée : SN ${lk.sn} (${lk.score} indices)",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF00E676), modifier = Modifier.weight(1f))
+                            color = Couleur.success, modifier = Modifier.weight(1f))
                         TextButton(onClick = {
                             SnLinkStore.link(context, group.id, lk.sn)
                             snRev++
@@ -524,7 +526,7 @@ fun GroupEditScreen(
                     is SnLookup.Result.Ambiguous -> Text(
                         "Plusieurs machines correspondent : ${lk.candidates.joinToString(", ")}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFFFA726),
+                        color = Couleur.warning,
                     )
                     else -> {}
                 }
@@ -918,7 +920,7 @@ fun GroupEditScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 "$neverAnalyzed capture(s) jamais analysée(s)",
@@ -927,7 +929,7 @@ fun GroupEditScreen(
                             )
                             TextButton(onClick = startOnlyNewBatch) { Text("Analyser") }
                             IconButton(modifier = Modifier.size(48.dp), onClick = { bannerDismissed = true }) {
-                                Icon(Icons.Default.Close, contentDescription = "Ignorer", modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.Close, contentDescription = "Ignorer", modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -1122,11 +1124,11 @@ private fun CoverPickCell(f: File, effCover: String?, onPick: () -> Unit) {
         Modifier
             .padding(3.dp)
             .size(64.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Rayons.Card)
             .border(
                 if (selected) 3.dp else 1.dp,
                 if (selected) MaterialTheme.colorScheme.primary else Color(0x33FFFFFF),
-                RoundedCornerShape(10.dp)
+                Rayons.Card
             )
             .clickable(onClick = onPick)
     ) {

@@ -13,6 +13,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,7 +46,7 @@ fun BaseSchemaScreen(onClose: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = "Fermer") }
             Text("Modèle de base", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             if (editing == null) {
                 TextButton(onClick = { showNewTable = true }) { Text("+ Table") }
@@ -68,7 +75,7 @@ fun BaseSchemaScreen(onClose: () -> Unit) {
                                 Text(if (t.auto) "Table automatique — alimentée par les captures OCR" else "${BaseTable.all(context, t.id).size} ligne(s)${if (t.source != null) " · liée à un classeur" else ""}${if (t.readOnly) " · 🔒 lecture seule" else ""}",
                                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             }
-                            Icon(if (t.auto) Icons.Default.Lock else Icons.Default.ChevronRight, contentDescription = null)
+                            Icon(if (t.auto) Icons.Outlined.Lock else Icons.Outlined.ChevronRight, contentDescription = null)
                         }
                     }
                 }
@@ -148,14 +155,14 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(modifier = Modifier.size(48.dp), onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour") }
             OutlinedTextField(
                 value = name, onValueChange = { name = it; if (!locked) { BaseSchema.renameTable(context, table.id, it); onChanged() } },
                 modifier = Modifier.weight(1f), singleLine = true, label = { Text("Nom de la table") }, readOnly = locked,
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
             // Seule une table automatique (gérée par l'app) échappe à la suppression.
             if (!locked) {
-                IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
+                IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "Supprimer la table", tint = MaterialTheme.colorScheme.error) }
             }
         }
         // Liaison à un fichier : provenance + lecture seule
@@ -227,7 +234,7 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(f.label, modifier = Modifier.weight(1f))
                         Text(f.type.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (f.key) Icon(Icons.Default.Key, contentDescription = "Clé de jointure", tint = MaterialTheme.colorScheme.primary)
+                        if (f.key) Icon(Icons.Outlined.Key, contentDescription = "Clé de jointure", tint = MaterialTheme.colorScheme.primary)
                     }
                 } else {
                     FieldRow(table, f, onChanged)
@@ -235,7 +242,7 @@ private fun TableEditor(table: TableDef, onBack: () -> Unit, onChanged: () -> Un
             }
             if (!locked) item {
                 TextButton(onClick = { showAddField = true }, modifier = Modifier.padding(vertical = 4.dp)) {
-                    Icon(Icons.Default.Add, contentDescription = null); Text("Ajouter un champ")
+                    Icon(Icons.Outlined.Add, contentDescription = null); Text("Ajouter un champ")
                 }
             } else item {
                 Text("Table automatique : la structure et les lignes sont gérées par l'app (synchronisées à chaque capture).",
@@ -506,7 +513,7 @@ private fun FieldRow(table: TableDef, field: FieldDef, onChanged: () -> Unit) {
         }
         if (field.type != FieldType.COMPUTED) {
             IconButton(modifier = Modifier.size(48.dp), onClick = { BaseSchema.updateField(context, table.id, field.id, key = !field.key); onChanged() }) {
-                Icon(Icons.Default.Key, contentDescription = "Clé de jointure",
+                Icon(Icons.Outlined.Key, contentDescription = "Clé de jointure",
                     tint = if (field.key) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
             }
         }
@@ -514,7 +521,7 @@ private fun FieldRow(table: TableDef, field: FieldDef, onChanged: () -> Unit) {
             BaseSchema.deleteField(context, table.id, field.id).refusal?.let { AppToast.post(it) }
             onChanged()
         }) {
-            Icon(Icons.Default.Delete, contentDescription = "Supprimer le champ", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
+            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Supprimer le champ", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
         }
     }
     if (field.type == FieldType.COMPUTED) {

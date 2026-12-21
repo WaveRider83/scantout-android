@@ -2,6 +2,10 @@
 
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Rayons
+
+import com.ric.scantoutv5.theme.Couleur
+
 import android.graphics.BitmapFactory
 import android.content.ClipData
 import android.content.Context
@@ -47,58 +51,53 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Receipt
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.automirrored.filled.StickyNote2
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderOff
-import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.PhotoSizeSelectActual
-import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.FilterAlt
-import androidx.compose.material.icons.filled.LinkOff
-import androidx.compose.material.icons.filled.CreateNewFolder
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.ViewColumn
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.ViewList
-import androidx.compose.material.icons.filled.ViewAgenda
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.automirrored.outlined.StickyNote2
+import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Deselect
+import androidx.compose.material.icons.outlined.DragIndicator
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOff
+import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.HighlightAlt
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PostAdd
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material.icons.outlined.ViewColumn
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.ClearAll
-import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.QrCode
-import androidx.compose.material.icons.filled.Highlight
-import androidx.compose.material.icons.filled.RotateRight
-import androidx.compose.material.icons.filled.Crop
 import androidx.compose.runtime.*
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -1228,10 +1227,10 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                     Text("Disposition", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), maxItemsInEachRow = 4) {
                         listOf(
-                            "2x1" to ("2×1" to Icons.Default.ViewColumn),
-                            "2x2" to ("2×2" to Icons.Default.GridView),
-                            "2x3" to ("2×3" to Icons.Default.GridOn),
-                            "1" to ("1/page" to Icons.Default.ViewAgenda),
+                            "2x1" to ("2×1" to Icons.Outlined.ViewColumn),
+                            "2x2" to ("2×2" to Icons.Outlined.GridView),
+                            "2x3" to ("2×3" to Icons.Outlined.GridOn),
+                            "1" to ("1/page" to Icons.Outlined.ViewAgenda),
                         ).forEach { (key, pair) ->
                             val (label, icon) = pair
                             FilterChip(
@@ -1246,11 +1245,11 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                 if (format == ShareFormat.HTML && aActualiser.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = Rayons.Small,
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(Rayons.Small)
                             .clickable(enabled = !actualisationEnCours) {
                                 if (actualisationEnCours) return@clickable
                                 actualisationEnCours = true
@@ -1325,7 +1324,7 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                             fontWeight = if (on) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
                             color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(Rayons.Small)
                                 .background(
                                     if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                                     else MaterialTheme.colorScheme.surfaceVariant
@@ -1570,7 +1569,7 @@ private fun Modifier.dropHighlight(active: Boolean, radius: Float = 12f, strokeD
         drawContent()
         if (active) {
             drawRoundRect(
-                color = Color(0xFF00E5FF),
+                color = Couleur.primary,
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeDp.dp.toPx())
             )
@@ -1590,17 +1589,17 @@ fun GroupMenu(onRename: (() -> Unit)?, onCover: (() -> Unit)?, onShare: (() -> U
     }
     Box {
         IconButton(modifier = Modifier.size(48.dp), onClick = { open = true }) {
-            Icon(Icons.Default.MoreVert, contentDescription = "Options du groupe")
+            Icon(Icons.Outlined.MoreVert, contentDescription = "Options du groupe")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            item(Icons.Default.Description, "Fiche du groupe…", onEdit)
-            item(Icons.Default.Edit, "Renommer…", onRename)
-            item(Icons.Default.CreateNewFolder, "Nouveau sous-groupe…", onNewSubgroup)
-            item(Icons.Default.AddPhotoAlternate, "Image de couverture…", onCover)
-            item(Icons.Default.Share, "Partager / Exporter…", onShare)
-            item(Icons.Default.LinkOff, "Dégrouper (garder les photos)", onUngroup)
+            item(Icons.AutoMirrored.Outlined.ReceiptLong, "Fiche du groupe…", onEdit)
+            item(Icons.Outlined.DriveFileRenameOutline, "Renommer…", onRename)
+            item(Icons.Outlined.CreateNewFolder, "Nouveau sous-groupe…", onNewSubgroup)
+            item(Icons.Outlined.AddPhotoAlternate, "Image de couverture…", onCover)
+            item(Icons.Outlined.Share, "Partager / Exporter…", onShare)
+            item(Icons.Outlined.LinkOff, "Dégrouper (garder les photos)", onUngroup)
             HorizontalDivider()
-            item(Icons.Default.Delete, "Supprimer le groupe et ses photos", onDelete, MaterialTheme.colorScheme.error)
+            item(Icons.Outlined.DeleteOutline, "Supprimer le groupe et ses photos", onDelete, MaterialTheme.colorScheme.error)
         }
     }
 }
@@ -1611,12 +1610,12 @@ private fun DragHandleIcon(onDragStart: (Rect?) -> Unit, modifier: Modifier = Mo
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var handleBounds by remember { mutableStateOf<Rect?>(null) }
     Icon(
-        Icons.Default.DragIndicator,
+        Icons.Outlined.DragIndicator,
         contentDescription = "Maintenir puis glisser pour déplacer",
         tint = Color.White,
         modifier = modifier
             .onGloballyPositioned { handleBounds = it.boundsInRoot() }
-            .background(Color(0x88000000), RoundedCornerShape(50))
+            .background(Color(0x88000000), Rayons.Circle)
             .padding(4.dp)
             .size(48.dp)
             .dragHandleGesture(
@@ -1651,12 +1650,12 @@ private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, round
             Image(bitmap = bmp, contentDescription = group.name, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             Box(Modifier.fillMaxSize().background(Color(0x33000000)))
         } else {
-            Icon(Icons.Default.Folder, contentDescription = null,
+            Icon(Icons.Outlined.Folder, contentDescription = null,
                 modifier = Modifier.align(Alignment.Center).size(44.dp),
                 tint = MaterialTheme.colorScheme.primary)
         }
         if (showBadge) {
-            Icon(Icons.Default.Folder, contentDescription = "Groupe", tint = Color(0xFF00E5FF),
+            Icon(Icons.Outlined.Folder, contentDescription = "Groupe", tint = Couleur.primary,
                 modifier = Modifier.align(Alignment.TopStart).padding(4.dp).size(18.dp)
                     .background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape).padding(2.dp))
         }
@@ -1668,7 +1667,7 @@ private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, round
         }
         Text("${group.pages.size + subCount}", color = Color.White, style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
-                .background(Color(0xCC000000), RoundedCornerShape(8.dp))
+                .background(Color(0xCC000000), Rayons.Small)
                 .padding(horizontal = 6.dp, vertical = 1.dp))
     }
 }
@@ -1746,7 +1745,7 @@ private fun ExpandChevron(expanded: Boolean, onClick: (() -> Unit)? = null) {
         .clickable(onClickLabel = if (expanded) "Replier le groupe" else "Déplier le groupe", onClick = onClick)
         .size(40.dp) else base
     Icon(
-        if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+        if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
         contentDescription = if (expanded) "Replier le groupe" else "Déplier le groupe",
         tint = Color.White,
         modifier = mod
@@ -1757,7 +1756,7 @@ private fun ExpandChevron(expanded: Boolean, onClick: (() -> Unit)? = null) {
 private fun FicheGroupButton(onOpen: () -> Unit, modifier: Modifier = Modifier) {
     IconButton(onClick = onOpen,
         modifier = modifier.size(48.dp).background(Color(0xB3000000), androidx.compose.foundation.shape.CircleShape)) {
-        Icon(Icons.Default.Description,
+        Icon(Icons.AutoMirrored.Outlined.ReceiptLong,
             contentDescription = "Ouvrir la fiche du groupe",
             tint = Color(0xFFE8F4FF),
             modifier = Modifier.size(20.dp))
@@ -1775,7 +1774,7 @@ private fun GroupGridItem(group: CaptureGroup, selectionMode: Boolean, isChecked
                           crops: Map<String, FloatArray> = emptyMap()) {
     Column(horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth().alpha(if (dragging) 0.35f else 1f)) {
-        Box(Modifier.then(if (isActive || isChecked) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier)) {
+        Box(Modifier.then(if (isActive || isChecked) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, Rayons.Medium) else Modifier)) {
             GroupThumb(group, Modifier.fillMaxWidth().aspectRatio(1f).tapOrLongPress(
             onTap = { if (selectionMode) onToggle() else onActivate() },
             onLongPress = onLongPress,
@@ -1825,8 +1824,8 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
         Modifier.weight(1f)
             .alpha(if (dragging) 0.35f else 1f)
             .clipToBounds()
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 0.25f else 0.10f), RoundedCornerShape(12.dp))
-            .then(if (isActive || isChecked) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 0.25f else 0.10f), Rayons.Medium)
+            .then(if (isActive || isChecked) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, Rayons.Medium) else Modifier)
             .tapOrLongPress(
             onTap = { if (selectionMode) onToggle() else onActivate() },
             onLongPress = onLongPress,
@@ -1848,7 +1847,7 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
         }
         if (selectionMode) DragHandleIcon(onDragStart)
         if (!selectionMode) IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Default.Description, contentDescription = "Ouvrir la fiche du groupe",
+            Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = "Ouvrir la fiche du groupe",
                 tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
         }
         ExpandChevron(expanded, onOpen)
@@ -1875,7 +1874,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
             onTap = { if (selectionMode) onToggle() else onActivate() },
             onLongPress = onLongPress,
             onDoubleTap = { if (!selectionMode) onEdit() }, clickLabel = "Ouvrir le groupe"),
-        shape = RoundedCornerShape(12.dp),
+        shape = Rayons.Medium,
         border = androidx.compose.foundation.BorderStroke(if (isActive || isChecked) 2.5.dp else 1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 1f else 0.35f)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 0.22f else 0.08f))
     ) {
@@ -1940,14 +1939,14 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                                 Box(
                                     Modifier.size(8.dp)
                                         .clip(androidx.compose.foundation.shape.CircleShape)
-                                        .background(if (inBase != null) Color(0xFF00E676) else Color(0xFFFFA726))
+                                        .background(if (inBase != null) Couleur.success else Couleur.warning)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     if (inBase != null) "$primaryLabel ${snState.first} · trouvé en base"
                                     else "$primaryLabel ${snState.first} · introuvable en base",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (inBase != null) Color(0xFF00E676) else Color(0xFFFFA726),
+                                    color = if (inBase != null) Couleur.success else Couleur.warning,
                                     maxLines = 1,
                                     modifier = Modifier.combinedClickable(
                                         onClick = {
@@ -1979,7 +1978,7 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                         snState.second != null -> Text(
                             "SN détecté ${snState.second} (${snState.third} lectures) — toucher pour lier",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFFFA726),
+                            color = Couleur.warning,
                             maxLines = 1,
                             modifier = Modifier.clickable {
                                 SnLinkStore.link(ctxSn, group.id, snState.second!!)
@@ -2008,9 +2007,9 @@ private class GroupEntry(val group: CaptureGroup, override val depth: Int = 0, v
 
 /** Badge discret « recadrée » sur une vignette. */
 @Composable
-private fun CropBadge(modifier: Modifier = Modifier, sizeDp: Int = 16, tint: Color = Color(0xFF00E5FF)) {
+private fun CropBadge(modifier: Modifier = Modifier, sizeDp: Int = 16, tint: Color = Couleur.primary) {
     Icon(
-        Icons.Default.Crop,
+        Icons.Outlined.Crop,
         contentDescription = "Capture recadrée",
         modifier = modifier.size(sizeDp.dp),
         tint = tint
@@ -2021,7 +2020,7 @@ private fun CropBadge(modifier: Modifier = Modifier, sizeDp: Int = 16, tint: Col
 @Composable
 private fun NoteBadge(modifier: Modifier = Modifier, sizeDp: Int = 16) {
     Icon(
-        Icons.AutoMirrored.Filled.StickyNote2,
+        Icons.AutoMirrored.Outlined.StickyNote2,
         contentDescription = "Note",
         modifier = modifier.size(sizeDp.dp),
         tint = Color(0xFFFFC857)
@@ -2033,10 +2032,10 @@ private fun NoteBadge(modifier: Modifier = Modifier, sizeDp: Int = 16) {
 internal fun NdfBadge(badge: BadgeNdf, modifier: Modifier = Modifier, sizeDp: Int = 16) {
     val enCours = badge == BadgeNdf.EN_COURS
     Icon(
-        Icons.Filled.Receipt,
+        Icons.AutoMirrored.Outlined.ReceiptLong,
         contentDescription = if (enCours) "Fiche NDF en cours" else "Fiche NDF disponible",
         modifier = modifier.size(sizeDp.dp),
-        tint = if (enCours) MaterialTheme.colorScheme.tertiary else Color(0xFF00E5FF),
+        tint = if (enCours) MaterialTheme.colorScheme.tertiary else Couleur.primary,
     )
 }
 
@@ -2904,13 +2903,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(modifier = Modifier.size(48.dp), onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour") }
             BackgroundWorkBadge()
             if (selectionMode) {
                 val selCount = checked.size + checkedGroups.size
                 Text("$selCount sélectionnée${if (selCount > 1) "s" else ""}", style = MaterialTheme.typography.titleMedium, maxLines = 1, modifier = Modifier.weight(1f))
                 IconButton(modifier = Modifier.size(48.dp), onClick = { shareFiles(selectedFiles(), checkedGroups.toList()) }) {
-                    Icon(Icons.Default.Share, modifier = Modifier.size(20.dp), contentDescription = "Partager la sélection",
+                    Icon(Icons.Outlined.Share, modifier = Modifier.size(20.dp), contentDescription = "Partager la sélection",
                         tint = if (checked.isNotEmpty() || checkedGroups.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
@@ -2921,12 +2920,12 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     if (activeGroupId != null) editGroupId = activeGroupId
                     else AppToast.post("Touchez d'abord un groupe pour l'activer")
                 }) {
-                    Icon(Icons.Default.Description, modifier = Modifier.size(20.dp),
+                    Icon(Icons.AutoMirrored.Outlined.ReceiptLong, modifier = Modifier.size(20.dp),
                         contentDescription = "Fiche du groupe actif",
                         tint = if (activeGroupId != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton(modifier = Modifier.size(48.dp), onClick = { importLauncher.launch("image/*") }) {
-                    Icon(Icons.Default.AddPhotoAlternate, modifier = Modifier.size(20.dp), contentDescription = "Importer une image",
+                    Icon(Icons.Outlined.AddPhotoAlternate, modifier = Modifier.size(20.dp), contentDescription = "Importer une image",
                         tint = MaterialTheme.colorScheme.primary)
                 }
                 // Le sélecteur de groupe actif vit dans le bandeau « Groupe actif » + le menu ⋮ (plus de bouton dédié).
@@ -2937,7 +2936,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     } else if (Settings.publishTargetUri(context) != null) runLocalExport()
                     else toast(context, "Aucun dossier d'export — à choisir dans Réglages › Export local")
                 }) {
-                    Icon(Icons.Default.Sync, modifier = Modifier.size(20.dp),
+                    Icon(Icons.Outlined.CloudUpload, modifier = Modifier.size(20.dp),
                         contentDescription = if (exportInFlight) "Arrêter l'export local" else "Lancer l'export local (tous les groupes)",
                         tint = if (exportInFlight) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                 }
@@ -2945,27 +2944,27 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 Box {
                     IconButton(modifier = Modifier.size(48.dp), onClick = { viewMenuOpen = true }) {
                         val currentIcon = when (viewMode) {
-                            ViewMode.GRID -> Icons.Default.GridView
-                            ViewMode.LIST -> Icons.Default.ViewList
-                            ViewMode.COMPACT -> Icons.Default.List
-                            ViewMode.DETAIL -> Icons.Default.ViewAgenda
+                            ViewMode.GRID -> Icons.Outlined.GridView
+                            ViewMode.LIST -> Icons.AutoMirrored.Outlined.ViewList
+                            ViewMode.COMPACT -> Icons.AutoMirrored.Outlined.List
+                            ViewMode.DETAIL -> Icons.Outlined.ViewAgenda
                         }
                         Icon(currentIcon, modifier = Modifier.size(20.dp), contentDescription = "Mode d'affichage",
                             tint = MaterialTheme.colorScheme.primary)
                     }
                     DropdownMenu(expanded = viewMenuOpen, onDismissRequest = { viewMenuOpen = false }) {
                         listOf(
-                            ViewMode.GRID to ("Vignettes" to Icons.Default.GridView),
-                            ViewMode.LIST to ("Liste" to Icons.Default.ViewList),
-                            ViewMode.COMPACT to ("Détails compacts" to Icons.Default.List),
-                            ViewMode.DETAIL to ("Grandes cartes" to Icons.Default.ViewAgenda)
+                            ViewMode.GRID to ("Vignettes" to Icons.Outlined.GridView),
+                            ViewMode.LIST to ("Liste" to Icons.AutoMirrored.Outlined.ViewList),
+                            ViewMode.COMPACT to ("Détails compacts" to Icons.AutoMirrored.Outlined.List),
+                            ViewMode.DETAIL to ("Grandes cartes" to Icons.Outlined.ViewAgenda)
                         ).forEach { (mode, info) ->
                             val (label, icon) = info
                             DropdownMenuItem(
                                 text = { Text(label) },
                                 leadingIcon = { Icon(icon, modifier = Modifier.size(20.dp), contentDescription = null) },
                                 trailingIcon = if (viewMode == mode) {
-                                    { Icon(Icons.Default.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                    { Icon(Icons.Outlined.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                                 } else null,
                                 onClick = { viewMode = mode; viewMenuOpen = false }
                             )
@@ -2981,14 +2980,14 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                         DropdownMenuItem(
                             text = { Text(syncStatus, style = MaterialTheme.typography.bodySmall, maxLines = 2) },
-                            leadingIcon = { Icon(Icons.Default.Sync, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            leadingIcon = { Icon(Icons.Outlined.CloudUpload, modifier = Modifier.size(20.dp), contentDescription = null) },
                             enabled = false,
                             onClick = {}
                         )
                     }
                 }
                 IconButton(modifier = Modifier.size(48.dp), onClick = { selectionMode = true }) {
-                    Icon(Icons.Default.CheckCircle, modifier = Modifier.size(20.dp), contentDescription = "Sélection multiple",
+                    Icon(Icons.Outlined.CheckCircle, modifier = Modifier.size(20.dp), contentDescription = "Sélection multiple",
                         tint = MaterialTheme.colorScheme.onSurface)
                 }
                 // Menu unique ⋮ : filtre groupe actif, affichage (densité/vignettes/tri), nouveau groupe,
@@ -3006,7 +3005,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 }
                 Box {
                     IconButton(modifier = Modifier.size(48.dp), onClick = { moreOpen = true }) {
-                        Icon(Icons.Default.MoreVert, modifier = Modifier.size(20.dp),
+                        Icon(Icons.Outlined.MoreVert, modifier = Modifier.size(20.dp),
                             contentDescription = "Options de l'historique", tint = MaterialTheme.colorScheme.primary)
                     }
                     DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
@@ -3021,23 +3020,23 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     )
                                 }
                             },
-                            leadingIcon = { Icon(Icons.Default.FilterAlt, modifier = Modifier.size(20.dp), contentDescription = null,
+                            leadingIcon = { Icon(Icons.Outlined.FilterList, modifier = Modifier.size(20.dp), contentDescription = null,
                                 tint = if (filterActiveOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) },
                             trailingIcon = if (filterActiveOnly) {
-                                { Icon(Icons.Default.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                { Icon(Icons.Outlined.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                             } else null,
                             enabled = activeGroupId != null,
                             onClick = { filterActiveOnly = !filterActiveOnly; moreOpen = false }
                         )
                         DropdownMenuItem(
                             text = { Text("Affichage") },
-                            leadingIcon = { Icon(Icons.Default.ViewAgenda, modifier = Modifier.size(20.dp), contentDescription = null) },
-                            trailingIcon = { Icon(Icons.Default.ChevronRight, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            leadingIcon = { Icon(Icons.Outlined.ViewAgenda, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            trailingIcon = { Icon(Icons.Outlined.ChevronRight, modifier = Modifier.size(20.dp), contentDescription = null) },
                             onClick = { moreOpen = false; affichageOpen = true }
                         )
                         DropdownMenuItem(
                             text = { Text("Nouveau groupe…") },
-                            leadingIcon = { Icon(Icons.Default.CreateNewFolder, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, modifier = Modifier.size(20.dp), contentDescription = null) },
                             onClick = {
                                 moreOpen = false
                                 newGroupFromPicker = false
@@ -3049,7 +3048,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Effacer l'historique…", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = { Icon(Icons.Default.Delete, modifier = Modifier.size(20.dp), contentDescription = null,
+                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, modifier = Modifier.size(20.dp), contentDescription = null,
                                 tint = MaterialTheme.colorScheme.error) },
                             onClick = { moreOpen = false; confirmClear = true }
                         )
@@ -3061,8 +3060,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp))
                         DropdownMenuItem(
                             text = { Text(if (denseGrid) "Densité : Compacte" else "Densité : Confortable") },
-                            leadingIcon = { Icon(Icons.Default.PhotoSizeSelectSmall, modifier = Modifier.size(20.dp), contentDescription = null) },
-                            trailingIcon = { Icon(Icons.Default.Check, modifier = Modifier.size(20.dp), contentDescription = null,
+                            leadingIcon = { Icon(Icons.Outlined.GridView, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            trailingIcon = { Icon(Icons.Outlined.Check, modifier = Modifier.size(20.dp), contentDescription = null,
                                 tint = if (denseGrid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0f)) },
                             onClick = {
                                 denseGrid = !denseGrid
@@ -3071,8 +3070,8 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         )
                         DropdownMenuItem(
                             text = { Text(if (ocrUnderThumbs) "Vignettes : texte OCR visible" else "Vignettes : sans texte OCR") },
-                            leadingIcon = { Icon(Icons.Default.Description, modifier = Modifier.size(20.dp), contentDescription = null) },
-                            trailingIcon = { Icon(Icons.Default.Check, modifier = Modifier.size(20.dp), contentDescription = null,
+                            leadingIcon = { Icon(Icons.Outlined.Description, modifier = Modifier.size(20.dp), contentDescription = null) },
+                            trailingIcon = { Icon(Icons.Outlined.Check, modifier = Modifier.size(20.dp), contentDescription = null,
                                 tint = if (ocrUnderThumbs) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0f)) },
                             onClick = {
                                 ocrUnderThumbs = !ocrUnderThumbs
@@ -3093,7 +3092,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             DropdownMenuItem(
                                 text = { Text(label) },
                                 trailingIcon = if (orderMode == mode) {
-                                    { Icon(Icons.Default.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                    { Icon(Icons.Outlined.Check, modifier = Modifier.size(20.dp), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                                 } else null,
                                 onClick = { setOrder(mode); affichageOpen = false }
                             )
@@ -3103,7 +3102,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             } else {
                 val smallBtn = Modifier.size(48.dp)
                 IconButton(modifier = smallBtn, onClick = { selectionMode = false; clearSelection() }) {
-                    Icon(Icons.Default.Close, modifier = Modifier.size(20.dp), contentDescription = "Quitter la sélection")
+                    Icon(Icons.Outlined.Close, modifier = Modifier.size(20.dp), contentDescription = "Quitter la sélection")
                 }
             }
         }
@@ -3127,7 +3126,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                if (activeGroupPath != null) Icons.Default.Folder else Icons.Default.FolderOff,
+                if (activeGroupPath != null) Icons.Outlined.Folder else Icons.Outlined.FolderOff,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
                 tint = if (activeGroupPath != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -3140,7 +3139,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
                 IconButton(modifier = Modifier.size(40.dp), onClick = { clearActiveGroup() }) {
-                    Icon(Icons.Default.Close, modifier = Modifier.size(16.dp), contentDescription = "Retirer le groupe actif")
+                    Icon(Icons.Outlined.Close, modifier = Modifier.size(16.dp), contentDescription = "Retirer le groupe actif")
                 }
             } else {
                 Text("Sans groupe — toucher pour choisir", style = MaterialTheme.typography.labelMedium,
@@ -3214,7 +3213,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 onClick = { includeSubGroups = !includeSubGroups }
             ) {
                 Icon(
-                    Icons.Default.AccountTree,
+                    Icons.Outlined.AccountTree,
                     contentDescription = if (includeSubGroups) "Cochage : groupe + sous-groupes" else "Cochage : groupe seul",
                     tint = if (includeSubGroups) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -3229,13 +3228,13 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     .weight(1f)
                     .height(36.dp)
                     .focusRequester(filterFocus)
-                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surface, Rayons.XL)
                     .semantics { contentDescription = "Filtrer les captures" }
                     .padding(horizontal = 10.dp),
                 decorationBox = { innerTextField ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxSize()) {
-                        Icon(Icons.Default.Search, contentDescription = "Filtrer", tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(14.dp)).clickable { filterFocus.requestFocus() }.padding(5.dp))
+                        Icon(Icons.Outlined.Search, contentDescription = "Filtrer", tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(28.dp).clip(Rayons.Bubble).clickable { filterFocus.requestFocus() }.padding(5.dp))
                         Spacer(Modifier.width(6.dp))
                         Box(Modifier.weight(1f)) {
                             if (filterText.isEmpty()) {
@@ -3245,7 +3244,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                         if (filterText.isNotEmpty()) {
                             IconButton(onClick = { filterText = "" }, modifier = Modifier.size(48.dp)) {
-                                Icon(Icons.Default.Close, contentDescription = "Effacer le filtre", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.Close, contentDescription = "Effacer le filtre", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -3266,7 +3265,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                 IconButton(modifier = Modifier.size(48.dp), onClick = {
                     checked = emptySet(); checkedGroups = emptySet(); selectionMode = false
                 }) {
-                    Icon(Icons.Default.ClearAll, contentDescription = "Tout désélectionner", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.Deselect, contentDescription = "Tout désélectionner", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                 }
             } else {
                 Text(
@@ -3380,7 +3379,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                             .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
                             .alpha(if (dragFile == file.name) 0.35f else 1f)
                             .dropHighlight(dragOverPage == file.name, radius = 10f)
-                            .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(10.dp)) else Modifier)) {
+                            .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), Rayons.Card) else Modifier)) {
                             Box {
                                 if (bmp != null) {
                                     Image(
@@ -3402,9 +3401,9 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     )
                                 }
                                 if (indented) {
-                                    Icon(Icons.Default.Folder, contentDescription = "Page de groupe",
+                                    Icon(Icons.Outlined.Folder, contentDescription = "Page de groupe",
                                         modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(18.dp),
-                                        tint = Color(0xFF00E5FF))
+                                        tint = Couleur.primary)
                                 }
                                 ndfBadges[file.name]?.let { badge ->
                                     NdfBadge(badge, Modifier.align(Alignment.TopStart).padding(2.dp), 18)
@@ -3475,7 +3474,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
                                 .alpha(if (dragFile == file.name) 0.35f else 1f)
                                 .dropHighlight(dragOverPage == file.name, radius = 10f)
-                                .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(10.dp)) else Modifier)
+                                .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), Rayons.Card) else Modifier)
                                 .tapOrLongPress(
                                                 onTap = { if (selectionMode) toggleCheck(file) else openCapture(file) },
                                                 onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
@@ -3509,7 +3508,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         CropBadge(sizeDp = 12)
                                         Spacer(Modifier.width(3.dp))
-                                        Text("recadrée", style = MaterialTheme.typography.labelSmall, color = Color(0xFF00E5FF), maxLines = 1)
+                                        Text("recadrée", style = MaterialTheme.typography.labelSmall, color = Couleur.primary, maxLines = 1)
                                     }
                                 }
                                 if (file.name in capturesAvecNote) {
@@ -3583,7 +3582,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     .weight(1f)
                                     .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
                                     .dropHighlight(dragOverPage == file.name, radius = 10f)
-                                    .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(10.dp)) else Modifier)
+                                    .then(if (isChecked) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), Rayons.Card) else Modifier)
                                     .tapOrLongPress(
                                         onTap = { if (selectionMode) toggleCheck(file) else openCapture(file) },
                                         onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
@@ -3607,7 +3606,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             CropBadge(sizeDp = 12)
                                             Spacer(Modifier.width(3.dp))
-                                            Text("recadrée", style = MaterialTheme.typography.labelSmall, color = Color(0xFF00E5FF), maxLines = 1)
+                                            Text("recadrée", style = MaterialTheme.typography.labelSmall, color = Couleur.primary, maxLines = 1)
                                         }
                                     }
                                     if (file.name in capturesAvecNote) {
@@ -3685,7 +3684,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 .onGloballyPositioned { itemBounds[file.name] = it.boundsInRoot() }
                                 .alpha(if (dragFile == file.name) 0.35f else 1f)
                                 .dropHighlight(dragOverPage == file.name, radius = 12f)
-                                .then(if (isChecked) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier)
+                                .then(if (isChecked) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, Rayons.Medium) else Modifier)
                                 .tapOrLongPress(
                                                 onTap = { if (selectionMode) toggleCheck(file) else openCapture(file) },
                                                 onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
@@ -3763,7 +3762,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         if (selectionMode) {
             ExtendedFloatingActionButton(
                 onClick = { actionsSheetOpen = true },
-                icon = { Icon(Icons.Default.MoreVert, contentDescription = null) },
+                icon = { Icon(Icons.Outlined.MoreVert, contentDescription = null) },
                 text = { Text("Actions (${checked.size + checkedGroups.size})") },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 20.dp).navigationBarsPadding()
             )
@@ -3788,12 +3787,12 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                         modifier = Modifier.weight(1f),
                     )
-                    IconButton(onClick = { actionsSheetOpen = false }) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+                    IconButton(onClick = { actionsSheetOpen = false }) { Icon(Icons.Outlined.Close, contentDescription = "Fermer") }
                 }
                 @Composable
                 fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, sub: String, tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit) {
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { actionsSheetOpen = false; onClick() }.padding(horizontal = 20.dp, vertical = 12.dp),
+                        Modifier.fillMaxWidth().clip(Rayons.Card).clickable { actionsSheetOpen = false; onClick() }.padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(icon, contentDescription = null, tint = tint)
@@ -3803,7 +3802,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                     }
                 }
-                ActionRow(Icons.Default.Description, "Document", "Générer un document depuis la sélection") {
+                ActionRow(Icons.Outlined.PostAdd, "Document", "Générer un document depuis la sélection") {
                     val topGroup = topSelectedGroups().firstOrNull()
                     woSourceGroup = topGroup?.id
                     woDraftId = null
@@ -3811,16 +3810,16 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         .minByOrNull { CapturesStore.photoTime(it) }?.absolutePath
                     if (woSource == null && woSourceGroup == null) { toast(context, "Sélectionne des captures ou un groupe") } else docPickerOpen = true
                 }
-                ActionRow(Icons.Default.Share, "Partager", "Partager les captures / groupes") { shareFiles(selectedFiles(), checkedGroups.toList()) }
-                ActionRow(Icons.Default.Edit, "Renommer", "Nommer la sélection à la suite : base, base_2, …") {
+                ActionRow(Icons.Outlined.Share, "Partager", "Partager les captures / groupes") { shareFiles(selectedFiles(), checkedGroups.toList()) }
+                ActionRow(Icons.Outlined.DriveFileRenameOutline, "Renommer", "Nommer la sélection à la suite : base, base_2, …") {
                     if (selectedFiles().isEmpty()) toast(context, "Sélectionne au moins une capture à renommer")
                     else bulkRenameOpen = true
                 }
-                ActionRow(Icons.Default.Folder, "Déplacer", "Déplacer vers un groupe…") { movePicker = true }
-                ActionRow(Icons.Default.CreateNewFolder, "Nouveau groupe", "Créer un groupe avec la sélection") { newGroupFromPicker = false; pickerParentId = null; createAtRoot = false; showNewGroupFromSel = true }
-                ActionRow(Icons.Default.CloudUpload, "Publier", "Publier les groupes sélectionnés (export local, rien n'est supprimé)") { publishSelection() }
+                ActionRow(Icons.Outlined.Folder, "Déplacer", "Déplacer vers un groupe…") { movePicker = true }
+                ActionRow(Icons.Outlined.CreateNewFolder, "Nouveau groupe", "Créer un groupe avec la sélection") { newGroupFromPicker = false; pickerParentId = null; createAtRoot = false; showNewGroupFromSel = true }
+                ActionRow(Icons.Outlined.CloudUpload, "Publier", "Publier les groupes sélectionnés (export local, rien n'est supprimé)") { publishSelection() }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                ActionRow(Icons.Default.Delete, "Supprimer", "Supprimer définitivement", tint = MaterialTheme.colorScheme.error) { confirmDelete = true }
+                ActionRow(Icons.Outlined.DeleteOutline, "Supprimer", "Supprimer définitivement", tint = MaterialTheme.colorScheme.error) { confirmDelete = true }
             }
         }
     }
@@ -3870,7 +3869,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         }
                                     }
                                     IconButton(modifier = Modifier.size(48.dp), onClick = { draftToDelete = d }) {
-                                        Icon(androidx.compose.material.icons.Icons.Filled.Delete, contentDescription = "Supprimer ce brouillon",
+                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Supprimer ce brouillon",
                                             tint = MaterialTheme.colorScheme.error)
                                     }
                                 }
@@ -4560,13 +4559,13 @@ internal fun CaptureDetail(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                                .background(if (captureSnInBase != null) Color(0xFF00E676) else Color(0xFFFFA726))
+                                .background(if (captureSnInBase != null) Couleur.success else Couleur.warning)
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
                             "SN $sn" + if (captureSnInBase == null) " · introuvable en base" else "",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (captureSnInBase != null) Color(0xFF00E676) else Color(0xFFFFA726),
+                            color = if (captureSnInBase != null) Couleur.success else Couleur.warning,
                             maxLines = 1,
                         )
                     }
@@ -4596,7 +4595,7 @@ internal fun CaptureDetail(
         // badge NDF. Ligne 2 : navigation et actions, toutes visibles quel que soit le nombre.
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(modifier = Modifier.size(40.dp), onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Retour")
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
             }
             Text(
                 file.name,
@@ -4624,16 +4623,16 @@ internal fun CaptureDetail(
                 modifier = Modifier.size(40.dp),
                 enabled = idx > 0,
                 onClick = { if (idx > 0) onSelect(siblings[idx - 1]) },
-            ) { Icon(Icons.Default.ChevronLeft, contentDescription = "Image précédente") }
+            ) { Icon(Icons.Outlined.ChevronLeft, contentDescription = "Image précédente") }
             IconButton(
                 modifier = Modifier.size(40.dp),
                 enabled = idx >= 0 && idx < siblings.size - 1,
                 onClick = { if (idx >= 0 && idx < siblings.size - 1) onSelect(siblings[idx + 1]) },
-            ) { Icon(Icons.Default.ChevronRight, contentDescription = "Image suivante") }
+            ) { Icon(Icons.Outlined.ChevronRight, contentDescription = "Image suivante") }
             if (hasOpt) {
                 IconButton(modifier = Modifier.size(48.dp), onClick = { showOriginal = !showOriginal }) {
                     Icon(
-                        if (showOriginal) Icons.Default.PhotoSizeSelectActual else Icons.Default.PhotoSizeSelectSmall,
+                        if (showOriginal) Icons.Outlined.SwapHoriz else Icons.Outlined.SwapHoriz,
                         contentDescription = if (showOriginal) "Affichage original — toucher pour voir le dérivé q${Settings.optQuality(context)}" else "Affichage q${Settings.optQuality(context)} compressé — toucher pour voir l'original",
                         tint = MaterialTheme.colorScheme.primary
                     )
@@ -4645,13 +4644,13 @@ internal fun CaptureDetail(
                 if (editedText.isNotBlank()) OcrSelectionStore.saveText(context, file.name, editedText)
                 shareDetailDialog = true
             }) {
-                Icon(Icons.Default.Share, contentDescription = "Partager")
+                Icon(Icons.Outlined.Share, contentDescription = "Partager")
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = { renameDialog = true }) {
-                Icon(Icons.Default.Edit, contentDescription = "Renommer")
+                Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = "Renommer")
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = { deleteConfirm = true }) {
-                Icon(Icons.Default.Delete, contentDescription = "Supprimer la capture", tint = MaterialTheme.colorScheme.error)
+                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Supprimer la capture", tint = MaterialTheme.colorScheme.error)
             }
         }
 
@@ -4895,9 +4894,9 @@ internal fun CaptureDetail(
                     cropMode = false
                     zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
                     AppToast.post("Recadrage appliqué")
-                }) { Icon(Icons.Default.Check, contentDescription = "Valider le recadrage", tint = Color(0xFF00E5FF)) }
+                }) { Icon(Icons.Outlined.Check, contentDescription = "Valider le recadrage", tint = Couleur.primary) }
                 IconButton(modifier = Modifier.size(48.dp), onClick = { cropMode = false }) {
-                    Icon(Icons.Default.Close, contentDescription = "Annuler le recadrage", tint = Color(0xFFE6F7FF))
+                    Icon(Icons.Outlined.Close, contentDescription = "Annuler le recadrage", tint = Couleur.texte)
                 }
                 OutlinedButton(
                     onClick = {
@@ -4951,21 +4950,21 @@ internal fun CaptureDetail(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            fun tint(on: Boolean) = if (on) Color(0xFF00E5FF) else Color(0xFFB8C9D9)
+            fun tint(on: Boolean) = if (on) Couleur.primary else Couleur.texteSecondaire
             IconButton(modifier = Modifier.size(48.dp), onClick = {
                 selectedIds = shownZones().map { it.id }.toSet(); refreshAfterSelectionChange()
-            }) { Icon(Icons.Default.SelectAll, contentDescription = "Tout sélectionner", tint = Color(0xFFE6F7FF)) }
+            }) { Icon(Icons.Outlined.SelectAll, contentDescription = "Tout sélectionner", tint = Couleur.texte) }
             IconButton(modifier = Modifier.size(48.dp), onClick = {
                 selectedIds = emptySet(); refreshAfterSelectionChange()
-            }) { Icon(Icons.Default.ClearAll, contentDescription = "Aucune zone", tint = Color(0xFFE6F7FF)) }
+            }) { Icon(Icons.Outlined.Deselect, contentDescription = "Aucune zone", tint = Couleur.texte) }
             IconButton(modifier = Modifier.size(48.dp), onClick = { snPair = !snPair; Settings.setSnBarcodePair(context, snPair); refreshAfterSelectionChange() }) {
-                Icon(Icons.Default.QrCodeScanner, contentDescription = "SN ↔ code-barres", tint = tint(snPair))
+                Icon(Icons.Outlined.QrCodeScanner, contentDescription = "SN ↔ code-barres", tint = tint(snPair))
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = { hlDoubts = !hlDoubts; Settings.setHighlightDoubts(context, hlDoubts) }) {
-                Icon(Icons.Default.Highlight, contentDescription = "Doutes surlignés", tint = tint(hlDoubts))
+                Icon(Icons.Outlined.HighlightAlt, contentDescription = "Doutes surlignés", tint = tint(hlDoubts))
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = { showQrZone = !showQrZone; Settings.setShowBarcodeZone(context, showQrZone); refreshAfterSelectionChange() }) {
-                Icon(Icons.Default.QrCode, contentDescription = "Zone QR visible", tint = tint(showQrZone))
+                Icon(Icons.Outlined.QrCode2, contentDescription = "Zone QR visible", tint = tint(showQrZone))
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = {
                 // Pré-remplissage du cadre : recadrage effectif, sinon les quatre coins relevés à la
@@ -4977,7 +4976,7 @@ internal fun CaptureDetail(
                 zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
                 cropMode = true
             }) {
-                Icon(Icons.Default.Crop, contentDescription = "Rogner la capture", tint = tint(effectiveCrop != null))
+                Icon(Icons.Outlined.Crop, contentDescription = "Rogner la capture", tint = tint(effectiveCrop != null))
             }
             IconButton(modifier = Modifier.size(48.dp), onClick = {
                 val b = bitmap ?: return@IconButton
@@ -4992,7 +4991,7 @@ internal fun CaptureDetail(
                 zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
                 runOcr()
             }) {
-                Icon(Icons.Default.RotateRight, contentDescription = "Pivoter de 90°", tint = Color(0xFFE6F7FF))
+                Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = "Pivoter de 90°", tint = Couleur.texte)
             }
         }
         }
@@ -5000,7 +4999,7 @@ internal fun CaptureDetail(
         if (blurry) {
             Text(
                 "⚠ Photo floue — stabilisez l'appareil ou rapprochez-vous, puis reprenez la capture.",
-                color = Color(0xFFFFB300),
+                color = Couleur.accent,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
             )
@@ -5008,7 +5007,7 @@ internal fun CaptureDetail(
         if (ambiguousTokens.isNotEmpty()) {
             Text(
                 "À vérifier (0/O) : " + ambiguousTokens.joinToString(", "),
-                color = Color(0xFFFFB300),
+                color = Couleur.accent,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
             )
@@ -5053,7 +5052,7 @@ internal fun CaptureDetail(
             val doubt = "0O1lI5S8B2Z6"
             val ann = buildAnnotatedString {
                 for (c in editedText) {
-                    if (c in doubt) withStyle(SpanStyle(color = Color(0xFFFFB300), fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) { append(c) } else append(c)
+                    if (c in doubt) withStyle(SpanStyle(color = Couleur.accent, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) { append(c) } else append(c)
                 }
             }
             Text(ann, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp), style = MaterialTheme.typography.bodySmall)
@@ -5104,12 +5103,12 @@ internal fun CaptureDetail(
                         modifier = Modifier.size(40.dp),
                         onClick = { noteChamps = noteChamps.filterIndexed { i, _ -> i != index }; noteDirty = true }
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Retirer la ligne de note")
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Retirer la ligne de note")
                     }
                 }
             }
             TextButton(onClick = { noteChamps = noteChamps + TicketChamp(nom = null, valeur = ""); noteDirty = true }) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Ajouter une ligne de note", style = MaterialTheme.typography.labelMedium)
             }
@@ -5236,10 +5235,10 @@ private fun GroupCoverDialog(
                                 Box(Modifier
                                     .padding(4.dp)
                                     .size(96.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(Rayons.Card)
                                     .border(if (f.name == current) 3.dp else 1.dp,
                                         if (f.name == current) MaterialTheme.colorScheme.primary else Color(0x33FFFFFF),
-                                        RoundedCornerShape(10.dp))
+                                        Rayons.Card)
                                     .clickable { onPick(f.name) }) {
                                     if (bmp != null) Image(bmp, contentDescription = f.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                                 }
@@ -5302,7 +5301,7 @@ private fun ImportTargetDialog(
                         Text("Racine", maxLines = 1)
                     }
                     path.forEachIndexed { i, g ->
-                        Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp))
                         TextButton(onClick = { path = path.take(i + 1) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
                             Text(g.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -5325,11 +5324,11 @@ private fun ImportTargetDialog(
                             }.padding(vertical = 10.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Outlined.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(10.dp))
                             Text(g.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (results == null) {
-                                Icon(Icons.Default.ChevronRight, contentDescription = "Ouvrir")
+                                Icon(Icons.Outlined.ChevronRight, contentDescription = "Ouvrir")
                             } else {
                                 TextButton(onClick = { onPick(g.id) }) { Text("Choisir") }
                             }
@@ -5367,7 +5366,7 @@ private fun ImportTargetDialog(
 private fun EmptyCapturesState() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.PhotoCamera, contentDescription = null,
+            Icon(Icons.Outlined.PhotoCamera, contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier.size(48.dp))
             Spacer(Modifier.height(8.dp))

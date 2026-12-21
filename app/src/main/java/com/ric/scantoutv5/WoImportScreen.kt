@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -176,7 +176,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
             ) {
                 IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -246,7 +246,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
                                     )
                                 }
                                 IconButton(onClick = { aSupprimer = r }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Supprimer ${r.wo}")
+                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Supprimer ${r.wo}")
                                 }
                             }
                             HorizontalDivider()

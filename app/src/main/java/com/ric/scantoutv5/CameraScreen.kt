@@ -1,5 +1,9 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Rayons
+
+import com.ric.scantoutv5.theme.Couleur
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -44,42 +48,32 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Crop
-import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.FlashAuto
-import androidx.compose.material.icons.filled.Highlight
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.LocalFlorist
-import androidx.compose.material.icons.filled.CenterFocusStrong
-import androidx.compose.material.icons.filled.MotionPhotosOn
-import androidx.compose.material.icons.filled.FlashOff
-import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.CreateNewFolder
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Vibration
-import androidx.compose.material.icons.filled.Brightness6
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.Science
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.PhotoSizeSelectSmall
-import androidx.compose.material.icons.filled.LinearScale
-import androidx.compose.material.icons.filled.OpenWith
-import androidx.compose.material.icons.filled.GridOff
-import androidx.compose.material.icons.filled.HorizontalRule
-import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.RequestQuote
-import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.Brightness6
+import androidx.compose.material.icons.outlined.CenterFocusStrong
+import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FlashAuto
+import androidx.compose.material.icons.outlined.FlashOff
+import androidx.compose.material.icons.outlined.FlashOn
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.GridOff
+import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.Highlight
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.HorizontalRule
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.RequestQuote
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material3.*
 import kotlin.math.roundToInt
 import androidx.compose.runtime.*
@@ -1125,15 +1119,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF05070F))
+                .background(Couleur.background)
                 .clickable { wakeCamera() },
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Default.Bedtime, contentDescription = null,
-                    tint = Color(0xFF00E5FF), modifier = Modifier.size(56.dp))
+                Icon(Icons.Outlined.Bedtime, contentDescription = null,
+                    tint = Couleur.primary, modifier = Modifier.size(56.dp))
                 Spacer(Modifier.height(12.dp))
-                Text("Caméra en veille", color = Color(0xFF00E5FF),
+                Text("Caméra en veille", color = Couleur.primary,
                     style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(EcoIdle.sleepHint(ecoTimeout), color = Color(0xCCFFFFFF),
@@ -1548,7 +1542,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 val r = 30.dp.toPx()
                 val ext = r + 12.dp.toPx()
                 val inner = r * 0.35f
-                val cyan = Color(0xFF00E5FF)
+                val cyan = Couleur.primary
                 val w = 2.5.dp.toPx()
                 drawCircle(Color.Black.copy(alpha = 0.55f), radius = r, center = c,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = w + 2.5.dp.toPx()))
@@ -1670,10 +1664,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             // Couleur de la ligne : pendant une stab, dégradé rouge -> jaune -> vert selon la stabilité
             val lineColor = if (stabilizing) {
                 val q = stabQuality.coerceIn(0f, 1f)
-                if (q < 0.5f) androidx.compose.ui.graphics.lerp(Color(0xFFFF5252), Color(0xFFFFD54A), q / 0.5f)
-                else androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (q - 0.5f) / 0.5f)
-            } else if (stabStep != null) Color(0xFF00E676)
-            else if (niveauLevel == true) Color(0xFF00E676) else Color(0xCCFFFFFF)
+                if (q < 0.5f) androidx.compose.ui.graphics.lerp(Couleur.danger, Color(0xFFFFD54A), q / 0.5f)
+                else androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Couleur.success, (q - 0.5f) / 0.5f)
+            } else if (stabStep != null) Couleur.success
+            else if (niveauLevel == true) Couleur.success else Color(0xCCFFFFFF)
             // Type « Horizon » : grande ligne d'horizon pivotant autour du centre (pas de geste : le niveau ne se désactive plus au doigt, uniquement via le bouton).
             Box(
                 modifier = Modifier
@@ -1709,7 +1703,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     .size(NIVEAU_FLAT_BOX)
             ) {
                 val locked = niveauLevel == true
-                val bubbleColor = if (locked) Color(0xFF00E676) else Color(0xCCFFFFFF)
+                val bubbleColor = if (locked) Couleur.success else Color(0xCCFFFFFF)
                 androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
                     val r = size.minDimension / 2f
                     val stroke = 3.dp.toPx()
@@ -1781,23 +1775,23 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val (docLabel, docFg, docBg) = when {
                 // P5.1 — cadre gelé : état PRIORITAIRE (l'overlay ne suit plus la mesure ; afficher
                 // « Document / Recherche » mentirait sur ce que l'utilisateur voit).
-                overlayFrozen -> Triple("Cadre gelé ($docTag)", Color(0xFFFFC400), Color(0x9905070F))
+                overlayFrozen -> Triple("Cadre gelé ($docTag)", Couleur.hudAmber, Color(0x9905070F))
                 // Trait ancré : état prioritaire (le cadre est aimanté sur ce trait).
                 lineAnchored -> Triple(
                     if (docLineState.value.size > 1) "Traits ancrés ×${docLineState.value.size} ($docTag)"
                     else if (docLineState.value.firstOrNull()?.axis == true) "Trait ancré · axe ($docTag)" else "Trait ancré ($docTag)",
-                    Color(0xFFFFC400), Color(0x6605070F)
+                    Couleur.hudAmber, Color(0x6605070F)
                 )
                 docFrameNow == null -> Triple("Recherche ($docTag)", Color(0xFFECEFF8), Color(0x6605070F))
                 // Quad approximé : jamais l'état vert « aligné » (ce n'est pas une cible fiable).
                 docFrameNow.approx -> Triple("Forme approx. ($docTag)", Color(0xFFFF9800), Color(0x6605070F))
-                else -> Triple("Document ($docTag)", Color(0xFF00E5FF), Color(0x6605070F))
+                else -> Triple("Document ($docTag)", Couleur.primary, Color(0x6605070F))
             }
             if (docChipVisible) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .background(docBg, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .background(docBg, Rayons.Small)
                     .padding(horizontal = 10.dp, vertical = 3.dp)
             ) {
                 // Cible verrouillée : petit cadenas « bac à sable » dessiné en Canvas (aucun drawable).
@@ -1818,12 +1812,12 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .background(Color(0x6605070F), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                        .background(Color(0x6605070F), Rayons.Small)
                         .padding(horizontal = 9.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = if (badgeDroit) "DROIT" else String.format(java.util.Locale.FRANCE, "%.1f°", kotlin.math.abs(badgeDeg)),
-                        color = if (badgeDroit) Color(0xFF00E676) else Color(0xFF9EA7B8),
+                        color = if (badgeDroit) Couleur.success else Color(0xFF9EA7B8),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                     )
@@ -1888,10 +1882,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         Box {
             TextButton(
                 onClick = { groups = GroupsStore.list(context); groupPickerOpen = true },
-                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF00E5FF)),
-                modifier = Modifier.background(Color(0x8805070F), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                colors = ButtonDefaults.textButtonColors(contentColor = Couleur.primary),
+                modifier = Modifier.background(Color(0x8805070F), Rayons.XXL)
             ) {
-                Icon(Icons.Default.Folder, contentDescription = "Groupe actif", modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.Folder, contentDescription = "Groupe actif", modifier = Modifier.size(18.dp))
                 Spacer(Modifier.size(6.dp))
                 Text(activeGroup?.name ?: "SANS GROUPE", maxLines = 1,
                     color = if (activeGroup == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -1937,7 +1931,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             if (dragging) Settings.setOptionsPanelPos(context, cur.first, cur.second)
                         }
                     }
-                    .background(Color(0x6605070F), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                    .background(Color(0x6605070F), Rayons.Bubble)
                     .padding(horizontal = 2.dp, vertical = 4.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1981,16 +1975,16 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         // ce que le tap venait de faire.
                         Icon(
                             when {
-                                gridOn -> Icons.Default.GridOn
-                                niveauOn -> Icons.Default.HorizontalRule
-                                else -> Icons.Default.GridOff
+                                gridOn -> Icons.Outlined.GridOn
+                                niveauOn -> Icons.Outlined.HorizontalRule
+                                else -> Icons.Outlined.GridOff
                             },
                             contentDescription = when {
                                 gridOn -> "Cadrage : grille ON — tap : niveau, appui long : réglages"
                                 niveauOn -> "Cadrage : niveau ON — tap : rien, appui long : réglages"
                                 else -> "Cadrage : rien — tap : grille, appui long : réglages"
                             },
-                            tint = if (gridOn || niveauOn) Color(0xFF00E5FF) else Color(0x88FFFFFF),
+                            tint = if (gridOn || niveauOn) Couleur.primary else Color(0x88FFFFFF),
                         )
                     }
             // Détection : l'état de suivi est porté par CETTE icône (couleur = état, cadenas =
@@ -1999,10 +1993,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             val docIconLocked = docIconFrame?.lockState == DocLockState.LOCKED && docIconFrame?.approx == false
             val docIconColor = when {
                 docMode == Settings.DOC_DETECT_OFF -> Color(0x55FFFFFF)
-                overlayFrozen -> Color(0xFFFFC400)
-                docIconFrame == null -> Color(0xFFFFC400)
+                overlayFrozen -> Couleur.hudAmber
+                docIconFrame == null -> Couleur.hudAmber
                 docIconFrame.approx -> Color(0xFFFF9800)
-                else -> Color(0xFF00E5FF)
+                else -> Couleur.primary
             }
             val docIconState = when {
                 docMode == Settings.DOC_DETECT_OFF -> "OFF"
@@ -2022,7 +2016,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    Icons.Default.DocumentScanner,
+                    Icons.Outlined.DocumentScanner,
                     contentDescription = "Détection : $docIconState" +
                         if (docMode != Settings.DOC_DETECT_OFF) " (${docModeName(docMode)}) — tap : OFF, appui long : réglages"
                         else " — tap : activer, appui long : réglages",
@@ -2030,7 +2024,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 )
                 if (docIconLocked) {
                     Box(Modifier.align(Alignment.TopEnd).padding(top = 5.dp, end = 3.dp)) {
-                        LockGlyph(color = Color(0xFF00E5FF), modifier = Modifier.size(11.dp))
+                        LockGlyph(color = Couleur.primary, modifier = Modifier.size(11.dp))
                     }
                 }
             }
@@ -2049,10 +2043,10 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
         ) {
             Icon(
                 when (flashStep) {
-                    1 -> Icons.Default.FlashOn
-                    2 -> Icons.Default.FlashAuto
-                    3 -> Icons.Default.Highlight
-                    else -> Icons.Default.FlashOff
+                    1 -> Icons.Outlined.FlashOn
+                    2 -> Icons.Outlined.FlashAuto
+                    3 -> Icons.Outlined.Highlight
+                    else -> Icons.Outlined.FlashOff
                 },
                 contentDescription = "Flash",
                 tint = Color(0xFFFFEB3B)
@@ -2067,15 +2061,15 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         initialValue = 0.35f, targetValue = 1f,
                         animationSpec = infiniteRepeatable(tween(450), RepeatMode.Reverse), label = "afPulse")
                     val afModeColor = when {
-                        manualLock -> Color(0xFFFF5252)
+                        manualLock -> Couleur.danger
                         !tapFocusOn -> Color(0x55FFFFFF)
-                        else -> Color(0xFF00E676)
+                        else -> Couleur.success
                     }
                     val afTint = when (afMode) {
                         AfMode.SEARCHING -> Color(0xFFFFC107).copy(alpha = afPulse)
-                        AfMode.FAILED -> Color(0xFFFFA726)
-                        AfMode.JUST_OK -> Color(0xFF00E676)
-                        AfMode.LOCKED_MANUAL -> Color(0xFFFF5252)
+                        AfMode.FAILED -> Couleur.warning
+                        AfMode.JUST_OK -> Couleur.success
+                        AfMode.LOCKED_MANUAL -> Couleur.danger
                         AfMode.AUTO -> afModeColor
                     }
                     Box(
@@ -2097,7 +2091,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
-                                Icons.Default.CenterFocusStrong,
+                                Icons.Outlined.CenterFocusStrong,
                                 modifier = Modifier.size(18.dp),
                                 contentDescription = when (afMode) {
                                     AfMode.LOCKED_MANUAL -> "Focus manuel verrouillé — appui : AF auto, appui long : réglages"
@@ -2115,7 +2109,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         }
                         if (manualLock) {
                             Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 2.dp)) {
-                                LockGlyph(color = Color(0xFFFF5252), modifier = Modifier.size(11.dp))
+                                LockGlyph(color = Couleur.danger, modifier = Modifier.size(11.dp))
                             }
                         }
                     }
@@ -2139,9 +2133,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
             val detStateColor = when {
                 docMode == Settings.DOC_DETECT_OFF -> Color(0xFF9EA7B8)
-                overlayFrozen || sheetFrame == null -> Color(0xFFFFC400)
+                overlayFrozen || sheetFrame == null -> Couleur.hudAmber
                 sheetFrame.approx -> Color(0xFFFF9800)
-                else -> Color(0xFF00E5FF)
+                else -> Couleur.primary
             }
             val afLockedNow = manualFocusAt.longValue > 0L
             val afStateLabel = when {
@@ -2152,11 +2146,11 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 else -> "AF auto continu — aucun verrou"
             }
             val afStateColor = when {
-                afLockedNow -> Color(0xFFFF5252)
+                afLockedNow -> Couleur.danger
                 !tapFocusOn -> Color(0xFF9EA7B8)
                 afState == 1 -> Color(0xFFFFC107)
-                afState == 3 -> Color(0xFFFFA726)
-                else -> Color(0xFF00E676)
+                afState == 3 -> Couleur.warning
+                else -> Couleur.success
             }
             when (sheet) {
                 CamSheet.CADRAGE -> CadrageSheet(
@@ -2235,13 +2229,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 ) {
                     // Section Capture : ex-items du menu ⋮ (QR, compression, vibrations, éco).
                     CamOptionRow(
-                        Icons.Default.QrCodeScanner,
+                        Icons.Outlined.QrCodeScanner,
                         "QR / codes-barres",
                         if (barcodesOn) "lecture active" else "OFF — forcé par SN ↔ code-barres",
                         if (barcodesOn) CAM_ACCENT else null,
                     ) { CamSwitch(barcodesOn) { barcodesOn = it; Settings.setBarcodesEnabled(context, it) } }
                     CamOptionRow(
-                        Icons.Default.PhotoSizeSelectSmall,
+                        Icons.Outlined.SwapHoriz,
                         "Compression q$optQuality",
                         "${optStats.optCount}/${optStats.total} dérivés · " +
                             "${optStats.origBytes / 1_000_000} Mo → ${optStats.optBytes / 1_000_000} Mo (-${optStats.gainPct} %)",
@@ -2273,13 +2267,13 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         }
                     }
                     CamOptionRow(
-                        Icons.Default.Vibration,
+                        Icons.Outlined.Vibration,
                         "Vibrations",
                         "retour haptique des captures et des alignements",
                         if (hapticsOn) CAM_ACCENT else null,
                     ) { CamSwitch(hapticsOn) { hapticsOn = it; Settings.setHapticsEnabled(context, it) } }
                     CamOptionRow(
-                        Icons.Default.Bedtime,
+                        Icons.Outlined.Bedtime,
                         "Économie caméra",
                         if (ecoOn) "veille après ${EcoIdle.label(ecoTimeout)} sans mouvement ni toucher"
                         else "coupe la caméra après inactivité (batterie)",
@@ -2293,7 +2287,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     }
                     if (ecoOn) {
                         CamOptionRow(
-                            Icons.Default.Timer,
+                            Icons.Outlined.Timer,
                             "Veille caméra après",
                             EcoIdle.label(ecoTimeout),
                             null,
@@ -2333,8 +2327,8 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         contentDescription = "Dernière capture — ouvrir l'historique",
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                            .border(1.5.dp, Color(0xFF00E5FF), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .clip(Rayons.Medium)
+                            .border(1.5.dp, Couleur.primary, Rayons.Medium)
                             .clickable { onOpenCaptures(file.name) }
                     )
                     if (badgeNdfVignette != BadgeNdf.AUCUN) {
@@ -2342,7 +2336,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(3.dp)
-                                .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                                .background(Color(0xCC05070F), Rayons.Micro)
                                 .padding(2.dp)
                         ) {
                             NdfBadge(badgeNdfVignette, sizeDp = 12)
@@ -2363,7 +2357,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             IconButton(modifier = Modifier.size(48.dp), onClick = { onOpenCaptures(null) }) {
-                Icon(Icons.Default.History, contentDescription = "Historique", tint = Color(0xFF00E5FF))
+                Icon(Icons.Outlined.History, contentDescription = "Historique", tint = Couleur.primary)
             }
             Box(
                 modifier = Modifier
@@ -2406,14 +2400,14 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 contentAlignment = Alignment.Center
             ) {
                 if (holdingShutter) {
-                    Box(Modifier.fillMaxSize().border(2.dp, Color(0xFF00E5FF).copy(alpha = 0.4f + 0.6f * holdProgress.value), CircleShape))
+                    Box(Modifier.fillMaxSize().border(2.dp, Couleur.primary.copy(alpha = 0.4f + 0.6f * holdProgress.value), CircleShape))
                 }
                 if (stabilizing) {
                     androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
                         val c = if (stabQuality < 0.5f)
-                            androidx.compose.ui.graphics.lerp(Color(0xFFFF5252), Color(0xFFFFD54A), stabQuality / 0.5f)
+                            androidx.compose.ui.graphics.lerp(Couleur.danger, Color(0xFFFFD54A), stabQuality / 0.5f)
                         else
-                            androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Color(0xFF00E676), (stabQuality - 0.5f) / 0.5f)
+                            androidx.compose.ui.graphics.lerp(Color(0xFFFFD54A), Couleur.success, (stabQuality - 0.5f) / 0.5f)
                         drawArc(
                             color = c,
                             startAngle = -90f,
@@ -2427,7 +2421,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
             }
             Box {
                 IconButton(modifier = Modifier.size(48.dp), onClick = { menuOpen = true }) {
-                    Icon(Icons.Default.Settings, contentDescription = "Options", tint = Color(0xFF00E5FF))
+                    Icon(Icons.Outlined.Settings, contentDescription = "Options", tint = Couleur.primary)
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     // Menu volumineux (options caméra + NDF + navigation) : scroll vertical borné,
@@ -2442,7 +2436,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     // est passé dans les feuilles ci-dessous, accessibles aussi par appui long sur
                     // l'icône correspondante. Un réglage = une implémentation, deux chemins.
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
                         text = {
                             Column {
                                 Text("Réglages caméra…")
@@ -2456,7 +2450,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         onClick = { menuOpen = false; camSheet = CamSheet.REGLAGES }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Brightness6, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Outlined.Brightness6, contentDescription = null) },
                         text = { Text(if (Settings.darkTheme(context)) "Thème : sombre" else "Thème : clair") },
                         onClick = {
                             Settings.setDarkTheme(context, !Settings.darkTheme(context))
@@ -2465,17 +2459,17 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.RequestQuote, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Outlined.RequestQuote, contentDescription = null) },
                         text = { Text("Notes de frais…") },
                         onClick = { menuOpen = false; onOpenNdf() }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.List, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.List, contentDescription = null) },
                         text = { Text("Base locale…") },
                         onClick = { menuOpen = false; onOpenBase() }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
                         text = {
                             Column {
                                 Text("Mon profil…")
@@ -2490,22 +2484,22 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                         onClick = { menuOpen = false; onOpenProfile() }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                         text = { Text("Modèles de documents…") },
                         onClick = { menuOpen = false; onOpenTemplates() }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                         text = { Text("Réglages…") },
                         onClick = { menuOpen = false; onOpenSettings() }
                     )
                     DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
                         text = { Text("À propos") },
                         trailingIcon = if (AvailableUpdate.info != null) {
                             {
                                 Icon(
-                                    Icons.Default.SystemUpdate,
+                                    Icons.Outlined.SystemUpdate,
                                     contentDescription = "Mise à jour disponible",
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
@@ -2532,7 +2526,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     modifier = Modifier
                         .offset { IntOffset((fp.x - ringHalf).roundToInt(), (fp.y - ringHalf).roundToInt()) }
                         .size(80.dp)
-                        .border(2.dp, Color(0xFF00E5FF).copy(alpha = anim.value), CircleShape)
+                        .border(2.dp, Couleur.primary.copy(alpha = anim.value), CircleShape)
                 )
             }
         }
@@ -2605,7 +2599,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
                         val stroke = 3.dp.toPx()
                         drawArc(
-                            color = Color(0xFF00E5FF),
+                            color = Couleur.primary,
                             startAngle = -90f,
                             sweepAngle = 360f * holdProgress.value,
                             useCenter = false,
@@ -2614,9 +2608,9 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                     }
                 }
                 Icon(
-                    Icons.Default.PhotoCamera,
+                    Icons.Outlined.PhotoCamera,
                     contentDescription = "2e déclencheur (tap : photo, maintien : stab auto)",
-                    tint = if (holdingShutter) Color(0xFF00E5FF) else Color(0xCCFFFFFF),
+                    tint = if (holdingShutter) Couleur.primary else Color(0xCCFFFFFF),
                     modifier = Modifier.size(26.dp)
                 )
             }
@@ -2628,7 +2622,7 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 190.dp)
-                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    .background(Color(0xCC05070F), Rayons.Medium)
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
@@ -2647,20 +2641,20 @@ fun CameraScreen(onOpenCaptures: (String?) -> Unit = {}, onOpenBase: () -> Unit 
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = if (niveauOn && !horizonTilt.isNaN()) 82.dp else 56.dp)
-                    .background(Color(0xCC05070F), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                    .background(Color(0xCC05070F), Rayons.Large)
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         if (total > 0) "Compression… $done/$total (${done * 100 / total}%)" else "Compression…",
-                        color = Color(0xFF00E5FF),
+                        color = Couleur.primary,
                         style = MaterialTheme.typography.labelLarge
                     )
                     Spacer(Modifier.height(4.dp))
                     LinearProgressIndicator(
                         progress = { if (total > 0) done.toFloat() / total else 0f },
                         modifier = Modifier.width(220.dp),
-                        color = Color(0xFF00E5FF),
+                        color = Couleur.primary,
                         trackColor = Color(0x33FFFFFF)
                     )
                 }
@@ -2948,7 +2942,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSearchReticle(
     val halo = Color.Black.copy(alpha = RETICLE_HALO_ALPHA)
     ring(halo, haloW)
     arms(halo, haloW)
-    val amber = Color(0xFFFFC400).copy(alpha = RETICLE_ALPHA)
+    val amber = Couleur.hudAmber.copy(alpha = RETICLE_ALPHA)
     ring(amber, w)
     arms(amber, w)
 }
@@ -3387,8 +3381,8 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             // La couleur NE CHANGE PAS pendant la retenue : c'est justement l'alternance
             // vert/blanc d'une frame sur deux qui clignotait.
             val base = when (holdEtat[0]) {
-                2 -> Color(0xFF00E676)   // accroche ferme
-                1 -> Color(0xFFFFA726)   // analyse en cours
+                2 -> Couleur.success   // accroche ferme
+                1 -> Couleur.warning   // analyse en cours
                 else -> Color(0x99FFFFFF)
             }
             // La visibilité ne dépend QUE de la mesure du détecteur : l'alpha du suiveur tombait à
@@ -3429,7 +3423,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         ) {
             val c2 = androidx.compose.ui.geometry.Offset(size.width / 2f + ffo.x, size.height / 2f + ffo.y)
             drawSearchReticle(c2, 34.dp.toPx())
-            drawCircle(Color(0xFFFFC400).copy(alpha = RETICLE_ORIGIN_ALPHA), radius = 2.5.dp.toPx(),
+            drawCircle(Couleur.hudAmber.copy(alpha = RETICLE_ORIGIN_ALPHA), radius = 2.5.dp.toPx(),
                 center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f))
             return@Canvas
         }
@@ -3443,7 +3437,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             // (sans lui, un cadre décalé se lit comme un bug de cadrage).
             if (kotlin.math.abs(fo.x) > 1f || kotlin.math.abs(fo.y) > 1f) {
                 drawCircle(
-                    Color(0xFFFFC400).copy(alpha = RETICLE_ORIGIN_ALPHA), radius = 2.5.dp.toPx(),
+                    Couleur.hudAmber.copy(alpha = RETICLE_ORIGIN_ALPHA), radius = 2.5.dp.toPx(),
                     center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
                 )
             }
@@ -3462,12 +3456,12 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
         // voulu et non comme une détection perdue (la chip d'état affiche « Cadre gelé »).
         val frozenNow = held == null && o!!.frozen
         val col = when {
-            held != null -> Color(0xFF00E5FF)
-            frozenNow -> Color(0xFFFFC400)
+            held != null -> Couleur.primary
+            frozenNow -> Couleur.hudAmber
             m!!.approx -> Color(0xFFFF9800)      // approximé : orange, jamais vert/cyan
-            m.lockState == com.ric.scantoutv5.DocLockState.SEARCH -> Color(0xFFFFC400) // recherche : ambre
-            m.aligned -> Color(0xFF00E676)
-            else -> Color(0xFF00E5FF)
+            m.lockState == com.ric.scantoutv5.DocLockState.SEARCH -> Couleur.hudAmber // recherche : ambre
+            m.aligned -> Couleur.success
+            else -> Couleur.primary
         }.copy(alpha = alpha)
         val path = androidx.compose.ui.graphics.Path().apply {
             moveTo(mapped[0].x, mapped[0].y)
@@ -3493,9 +3487,9 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             drawCircle(Color(0x8A05070F), radius = 15.dp.toPx(), center = c)
             val bh = 14.dp.toPx()
             val bw = 3.5.dp.toPx()
-            drawLine(Color(0xFFFFC400), Offset(c.x - 4.dp.toPx(), c.y - bh / 2f), Offset(c.x - 4.dp.toPx(), c.y + bh / 2f),
+            drawLine(Couleur.hudAmber, Offset(c.x - 4.dp.toPx(), c.y - bh / 2f), Offset(c.x - 4.dp.toPx(), c.y + bh / 2f),
                 strokeWidth = bw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-            drawLine(Color(0xFFFFC400), Offset(c.x + 4.dp.toPx(), c.y - bh / 2f), Offset(c.x + 4.dp.toPx(), c.y + bh / 2f),
+            drawLine(Couleur.hudAmber, Offset(c.x + 4.dp.toPx(), c.y - bh / 2f), Offset(c.x + 4.dp.toPx(), c.y + bh / 2f),
                 strokeWidth = bw, cap = androidx.compose.ui.graphics.StrokeCap.Round)
         }
         // P2.1 — état LOST : correction gelée à 60 % d'opacité ⇒ indicateur explicite au centre du
@@ -3504,7 +3498,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             var cx = 0f; var cy = 0f
             mapped.forEach { cx += it.x; cy += it.y }
             val badge = androidx.compose.ui.geometry.Offset(cx / 4f, cy / 4f)
-            val amber = Color(0xFFFFC400).copy(alpha = 0.9f)
+            val amber = Couleur.hudAmber.copy(alpha = 0.9f)
             drawCircle(amber, radius = 5.dp.toPx(), center = badge)
             drawCircle(amber, radius = 13.dp.toPx(), center = badge,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
@@ -3513,7 +3507,7 @@ private fun DocOverlay(enabled: Boolean, frameState: androidx.compose.runtime.St
             for (p in mapped) drawCircle(col, radius = 3.dp.toPx(), center = p)
             for (p in mapped) {
                 drawCircle(Color.White.copy(alpha = 0.92f), radius = 11.dp.toPx(), center = p)
-                drawCircle(Color(0xFF00E5FF), radius = 11.dp.toPx(), center = p,
+                drawCircle(Couleur.primary, radius = 11.dp.toPx(), center = p,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()))
             }
             return@Canvas
@@ -3560,7 +3554,7 @@ private fun LineAnchorOverlay(lineState: androidx.compose.runtime.State<List<Lin
         val a = mapped[0]
         val b = mapped[1]
         // Trait d'axe quand le tel est droit : vert transparent (validé, rien à corriger).
-        val col = if (frame.axis && niveauLevel == true) Color(0x5500E676) else if (frame.axis) Color(0xFFFFC400) else Color(0xFFFF9100)
+        val col = if (frame.axis && niveauLevel == true) Color(0x5500E676) else if (frame.axis) Couleur.hudAmber else Color(0xFFFF9100)
         // halo large puis trait net
         drawLine(col.copy(alpha = 0.22f), a, b, strokeWidth = 16.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
         drawLine(col, a, b, strokeWidth = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
@@ -3610,7 +3604,7 @@ private fun GuideOverlay(
         val mask = alignedState?.value ?: 0
         // Lisibilité (retour Ric : invisibles sur fond clair) : alpha plein, trait 3,5 dp et halo
         // sombre — un filet ambre mince se perdait sur un mur blanc.
-        val amber = Color(0xFFFFC400)
+        val amber = Couleur.hudAmber
         val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(26f, 16f), 0f)
         val style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.5.dp.toPx(), pathEffect = dash)
         val haloStyle = androidx.compose.ui.graphics.drawscope.Stroke(
@@ -3621,7 +3615,7 @@ private fun GuideOverlay(
             // « Calé sur le filet » : deux chevrons verts plein, à 1/4 et 3/4 du filet. Affichés
             // seulement quand le cadre est RÉELLEMENT dessus (masque calculé avec le seuil de
             // 2,5 % de diagonale), pas dès qu'il entre dans la zone d'attraction de 8 % (revue N6).
-            val col = Color(0xFF00E676)
+            val col = Couleur.success
             val arm = 9.dp.toPx()
             for (f in floatArrayOf(0.25f, 0.75f)) {
                 val c = if (vertical) androidx.compose.ui.geometry.Offset(center.x, vh * f)

@@ -32,15 +32,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.ui.unit.sp
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -70,7 +71,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.graphics.Color
 import com.ric.scantoutv5.CopyIconButton
 
@@ -144,10 +144,10 @@ fun TemplatesScreen(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = "Fermer") }
             Text("Modèles de documents", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             IconButton(modifier = Modifier.size(48.dp), onClick = { importLauncher.launch(arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream", "*/*")) }) {
-                Icon(Icons.Default.Add, contentDescription = "Importer un modèle .docx")
+                Icon(Icons.Outlined.Add, contentDescription = "Importer un modèle .docx")
             }
         }
         Text(
@@ -165,8 +165,8 @@ fun TemplatesScreen(
             onValueChange = { query = it },
             singleLine = true,
             label = { Text("Rechercher un modèle…") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            trailingIcon = if (query.isNotBlank()) ({ IconButton(modifier = Modifier.size(48.dp), onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Effacer") } }) else null,
+            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+            trailingIcon = if (query.isNotBlank()) ({ IconButton(modifier = Modifier.size(48.dp), onClick = { query = "" }) { Icon(Icons.Outlined.Close, contentDescription = "Effacer") } }) else null,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
         Spacer(Modifier.height(8.dp))
@@ -194,9 +194,9 @@ fun TemplatesScreen(
                         color = if (unmapped > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(modifier = Modifier.size(48.dp), onClick = { tokenEditing = t }) { Icon(Icons.Default.Edit, contentDescription = "Éditer les zones et jetons") }
-                IconButton(modifier = Modifier.size(48.dp), onClick = { editing = t }) { Icon(Icons.Default.Settings, contentDescription = "Régler le mapping") }
-                IconButton(modifier = Modifier.size(48.dp), onClick = { deleteTarget = t }) { Icon(Icons.Default.Delete, contentDescription = "Supprimer le modèle", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)) }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { tokenEditing = t }) { Icon(Icons.Outlined.Edit, contentDescription = "Éditer les zones et jetons") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { editing = t }) { Icon(Icons.Outlined.Settings, contentDescription = "Régler le mapping") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { deleteTarget = t }) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "Supprimer le modèle", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)) }
                 if (onGenerate != null) Button(onClick = { onGenerate(t) }) { Text("Générer") }
             }
         }
@@ -261,7 +261,7 @@ private fun TokenMappingEditor(
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour") }
             Column(Modifier.weight(1f)) {
                 Text("Mapping — ${template.name}", fontWeight = FontWeight.Bold, maxLines = 1)
                 Text("$bound/$total jetons liés · ${required.size} obligatoire(s)", style = MaterialTheme.typography.bodySmall,
@@ -276,7 +276,7 @@ private fun TokenMappingEditor(
             Spacer(Modifier.height(6.dp))
             Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
+                    Icon(Icons.Outlined.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text("${orphans.size} liaison(s) vers une table supprimée", fontWeight = FontWeight.Bold,
@@ -404,8 +404,8 @@ private fun TokenMappingEditor(
                                 maxLines = 1,
                             )
                             when (st) {
-                                "ok" -> Icon(Icons.Default.Check, contentDescription = "Lié", tint = MaterialTheme.colorScheme.primary)
-                                "orphan" -> Icon(Icons.Default.Warning, contentDescription = "Liaison orpheline", tint = MaterialTheme.colorScheme.error)
+                                "ok" -> Icon(Icons.Outlined.Check, contentDescription = "Lié", tint = MaterialTheme.colorScheme.primary)
+                                "orphan" -> Icon(Icons.Outlined.Warning, contentDescription = "Liaison orpheline", tint = MaterialTheme.colorScheme.error)
                             }
                             IconButton(onClick = { required = if (required.contains(token)) required - token else required + token }, modifier = Modifier.size(48.dp)) {
                                 Text(if (required.contains(token)) "★" else "☆",

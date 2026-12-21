@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.receipt
 
+import com.ric.scantoutv5.theme.Rayons
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,9 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -170,7 +172,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
                 }
                 Text(
                     data?.nomGroupe?.takeIf { it.isNotBlank() }?.let { "NDF · $it" } ?: "Fiche NDF",
@@ -213,7 +215,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                 }
                 if (data != null) {
                     IconButton(onClick = { editeurGroupe = true }) {
-                        Icon(Icons.Default.Edit, contentDescription = "Modifier les fiches du groupe")
+                        Icon(Icons.Outlined.Edit, contentDescription = "Modifier les fiches du groupe")
                     }
                 }
             }
@@ -354,7 +356,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                                     modifier = Modifier.size(36.dp),
                                 ) {
                                     Icon(
-                                        Icons.Default.Share,
+                                        Icons.Outlined.Share,
                                         contentDescription = "Partager ${RecapNdf.libelleMois(rm.mois)}",
                                         modifier = Modifier.size(18.dp),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -511,7 +513,7 @@ private fun chargerGroupeNdf(context: android.content.Context, groupId: String):
 private fun TotauxGroupeCompact(t: TicketTotaux) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(10.dp),
+        shape = Rayons.Card,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

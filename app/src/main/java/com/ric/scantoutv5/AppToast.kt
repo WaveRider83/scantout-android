@@ -1,5 +1,7 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Rayons
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -68,7 +70,7 @@ fun AppToastHost() {
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(Rayons.Pill)
                         .background(Color(0xD90A0E1A))
                         .clickable { AppToast.dismiss(m.id) }
                         .padding(horizontal = 14.dp, vertical = 8.dp)

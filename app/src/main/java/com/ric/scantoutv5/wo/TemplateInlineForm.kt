@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.theme.Rayons
+
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -99,7 +101,7 @@ fun TemplateInlineForm(
             } else {
                 Surface(
                     color = Color.White,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = Rayons.Card,
                     shadowElevation = 1.dp,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -174,9 +176,9 @@ private fun InlineTokenField(
                     Box(
                         Modifier
                             .let { if (fillWidth) it.fillMaxWidth() else it.width(w) }
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(Rayons.Micro)
                             .background(if (lightOnDark) Color.White.copy(alpha = 0.15f) else color.copy(alpha = 0.10f))
-                            .border(1.dp, color, RoundedCornerShape(6.dp))
+                            .border(1.dp, color, Rayons.Micro)
                             .padding(horizontal = 6.dp, vertical = 3.dp),
                     ) { inner() }
                 },
@@ -347,7 +349,7 @@ private fun SuggestionStrip(
         Modifier
             .fillMaxWidth()
             .padding(top = 8.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Rayons.Card)
             .background(Color(0xFF152A3A))
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {

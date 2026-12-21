@@ -1,14 +1,16 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Couleur
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Height
-import androidx.compose.material.icons.filled.RotateLeft
-import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.outlined.Height
+import androidx.compose.material.icons.automirrored.outlined.RotateLeft
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -52,21 +54,21 @@ fun NiveauPanneau(
         if (!angleDeg.isNaN()) {
             // La flèche donne le sens dans lequel tourner l'appareil pour remettre l'horizon droit.
             BulleNiveau(
-                icone = if (angleDeg < 0f) Icons.Filled.RotateRight else Icons.Filled.RotateLeft,
+                icone = if (angleDeg < 0f) Icons.AutoMirrored.Outlined.RotateRight else Icons.AutoMirrored.Outlined.RotateLeft,
                 texte = "%.1f°".format(Locale.FRANCE, abs(angleDeg)),
                 actif = droit,
             )
         }
         if (!ecartDeg.isNaN()) {
             BulleNiveau(
-                icone = Icons.Filled.Height,
+                icone = Icons.Outlined.Height,
                 texte = "%.1f°".format(Locale.FRANCE, ecartDeg),
                 actif = ecartDeg < 2.0f, // même seuil d'accroche que FLAT_LOCK_DEG (privé du fichier écran)
             )
         }
         if (!verticalDeg.isNaN()) {
             BulleNiveau(
-                icone = Icons.Filled.Height,
+                icone = Icons.Outlined.Height,
                 texte = "%.0f°".format(Locale.FRANCE, verticalDeg),
                 actif = false,
             )
@@ -81,7 +83,7 @@ private fun BulleNiveau(
     texte: String,
     actif: Boolean,
 ) {
-    val teinte = if (actif) Color(0xFF00E676) else Color(0xF2ECEFF8)
+    val teinte = if (actif) Couleur.success else Color(0xF2ECEFF8)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),

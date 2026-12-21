@@ -22,14 +22,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Surface
@@ -115,7 +115,7 @@ fun BaseScreen(onClose: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = "Fermer") }
             Text("Base locale", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Text("${rows.size} ligne(s)", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -185,10 +185,10 @@ fun BaseScreen(onClose: () -> Unit) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (!readOnly && (!isAuto || table?.manualRows == true)) {
-                        IconButton(modifier = Modifier.size(48.dp), onClick = { requestEdit(row) }) { Icon(Icons.Default.Edit, contentDescription = "Modifier") }
+                        IconButton(modifier = Modifier.size(48.dp), onClick = { requestEdit(row) }) { Icon(Icons.Outlined.Edit, contentDescription = "Modifier") }
                     }
                     if (!readOnly && !isAuto) {
-                        IconButton(modifier = Modifier.size(48.dp), onClick = { deleteTarget = row }) { Icon(Icons.Default.Delete, contentDescription = "Supprimer", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)) }
+                        IconButton(modifier = Modifier.size(48.dp), onClick = { deleteTarget = row }) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "Supprimer", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)) }
                     }
                 }
             }
@@ -216,7 +216,7 @@ fun BaseScreen(onClose: () -> Unit) {
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                 ) {
-                    Icon(androidx.compose.material.icons.Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(8.dp))
                     Text("Importer", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                 }
@@ -225,7 +225,7 @@ fun BaseScreen(onClose: () -> Unit) {
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                 ) {
-                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(8.dp))
                     Text("Modèle", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                 }
@@ -238,7 +238,7 @@ fun BaseScreen(onClose: () -> Unit) {
                         }
                     }
                 }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Synchroniser OCR", tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Synchroniser OCR", tint = MaterialTheme.colorScheme.primary)
                 }
                 if (table != null && !readOnly && (!isAuto || table.manualRows)) {
                     FilledTonalButton(
@@ -252,7 +252,7 @@ fun BaseScreen(onClose: () -> Unit) {
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(6.dp))
                         Text("Ligne", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                     }
@@ -262,7 +262,7 @@ fun BaseScreen(onClose: () -> Unit) {
                         onClick = { confirmClear = true },
                         enabled = table != null,
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Vider la table", tint = MaterialTheme.colorScheme.error)
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Vider la table", tint = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -315,7 +315,7 @@ fun BaseScreen(onClose: () -> Unit) {
                                     onValueChange = {}, readOnly = true, singleLine = true,
                                     label = { Text(f.label) },
                                     modifier = Modifier.fillMaxWidth().clickable { refOpen = true },
-                                    trailingIcon = { IconButton(modifier = Modifier.size(48.dp), onClick = { refOpen = true }) { Icon(Icons.Default.ArrowDropDown, contentDescription = "Ouvrir la liste") } })
+                                    trailingIcon = { IconButton(modifier = Modifier.size(48.dp), onClick = { refOpen = true }) { Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Ouvrir la liste") } })
                                 DropdownMenu(expanded = refOpen, onDismissRequest = { refOpen = false }) {
                                     DropdownMenuItem(text = { Text("— aucune —") }, onClick = { draft[f.id] = ""; tick++; refOpen = false })
                                     targetRows.forEach { r ->

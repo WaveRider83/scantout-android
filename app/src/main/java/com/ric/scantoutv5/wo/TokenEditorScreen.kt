@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.wo
 
+import com.ric.scantoutv5.theme.Rayons
+
 import com.ric.scantoutv5.Texte
 
 import androidx.compose.foundation.background
@@ -19,7 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.AlertDialog
@@ -164,7 +166,7 @@ fun TokenEditorScreen(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
-            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.Default.ArrowBack, contentDescription = "Retour") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour") }
             Column(Modifier.weight(1f)) {
                 Text("Éditer les zones — $templateName", fontWeight = FontWeight.Bold, maxLines = 1)
                 Text(
@@ -204,7 +206,7 @@ fun TokenEditorScreen(
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         ) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = Rayons.Large,
                 tonalElevation = 3.dp,
                 modifier = Modifier.fillMaxWidth(0.94f).padding(vertical = 24.dp),
             ) {
@@ -223,7 +225,7 @@ fun TokenEditorScreen(
                     Text("Aperçu", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = Rayons.Small,
                         modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 8.dp),
                     ) { RichTokenText(editValue.text, Modifier.padding(10.dp)) }
 
@@ -232,7 +234,7 @@ fun TokenEditorScreen(
                         onValueChange = { jetonFilter = it },
                         label = { Text("Filtrer les jetons…") },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = Rayons.Card,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), jetonFilter) })
                     val q = jetonFilter.trim().lowercase()
@@ -312,7 +314,7 @@ private fun ParagraphRow(p: DocPara, onOpen: (DocPara) -> Unit) {
             Surface(
                 color = if (hasToken) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
                         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                shape = RoundedCornerShape(8.dp),
+                shape = Rayons.Small,
                 modifier = Modifier.weight(1f),
             ) {
                 RichTokenText(p.text, Modifier.padding(horizontal = 10.dp, vertical = 6.dp), bold = p.bold, sizeHalfPt = p.sizeHalfPt)

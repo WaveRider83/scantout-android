@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.receipt
 
+import com.ric.scantoutv5.theme.Rayons
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,12 +21,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
@@ -230,7 +232,7 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
                 }
                 Column(Modifier.weight(1f)) {
                     Text("Récap notes de frais", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -241,17 +243,17 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                     )
                 }
                 IconButton(onClick = { importerWo = true }) {
-                    Icon(Icons.Default.UploadFile, contentDescription = "Importer un rapport WO (PDF)")
+                    Icon(Icons.Outlined.UploadFile, contentDescription = "Importer un rapport WO (PDF)")
                 }
                 IconButton(onClick = { confirmerPurge = true }, enabled = !purgerEnCours && entrees.isNotEmpty()) {
                     if (purgerEnCours) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     } else {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = "Re-analyser la bibliothèque (purger les fausses fiches)")
+                        Icon(Icons.Outlined.CleaningServices, contentDescription = "Re-analyser la bibliothèque (purger les fausses fiches)")
                     }
                 }
                 IconButton(onClick = { showShare = true }, enabled = entrees.isNotEmpty()) {
-                    Icon(Icons.Default.Share, contentDescription = "Partager le récap (format au choix)")
+                    Icon(Icons.Outlined.Share, contentDescription = "Partager le récap (format au choix)")
                 }
             }
             HorizontalDivider()
@@ -305,7 +307,7 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                                 modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
-                                    Icons.Default.Share,
+                                    Icons.Outlined.Share,
                                     contentDescription = "Partager ${RecapNdf.libelleMois(rm.mois)}",
                                     modifier = Modifier.size(18.dp),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -431,7 +433,7 @@ internal fun LigneRecap(
             }
         }
         Icon(
-            Icons.Default.ChevronRight,
+            Icons.Outlined.ChevronRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp),
@@ -459,7 +461,7 @@ private fun Vignette(
     }
     Box(
         Modifier.size(width = 86.dp, height = 112.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(Rayons.Micro)
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
@@ -479,7 +481,7 @@ private fun Vignette(
 internal fun TotauxCard(titre: String, t: TicketTotaux, detailPaiement: Boolean) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(10.dp),
+        shape = Rayons.Card,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -519,7 +521,7 @@ internal fun BanniereDoublons(groupes: List<GroupeDoublon>, onOpen: () -> Unit) 
     val n = groupes.sumOf { it.captures.size - 1 }
     Surface(
         color = MaterialTheme.colorScheme.tertiaryContainer,
-        shape = RoundedCornerShape(10.dp),
+        shape = Rayons.Card,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable(onClick = onOpen),
     ) {
         Row(
@@ -527,7 +529,7 @@ internal fun BanniereDoublons(groupes: List<GroupeDoublon>, onOpen: () -> Unit) 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                Icons.Default.Warning,
+                Icons.Outlined.Warning,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
                 modifier = Modifier.size(18.dp),
@@ -549,7 +551,7 @@ internal fun BanniereDoublons(groupes: List<GroupeDoublon>, onOpen: () -> Unit) 
                 )
             }
             Icon(
-                Icons.Default.ChevronRight,
+                Icons.Outlined.ChevronRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
             )
@@ -586,7 +588,7 @@ internal fun DoublonsNdfEcran(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
                 }
                 Column(Modifier.weight(1f)) {
                     Text("Doublons NDF", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -611,7 +613,7 @@ internal fun DoublonsNdfEcran(
                 items(groupes, key = { it.cle }) { g ->
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = Rayons.Card,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

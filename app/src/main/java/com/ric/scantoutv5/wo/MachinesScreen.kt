@@ -46,22 +46,22 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AssistChip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.ui.graphics.asImageBitmap
@@ -1360,7 +1360,7 @@ fun MachinesScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: S
         val importTarget = remember(ocrSyncTick) { prefs.getString("import_default_table_id", null) }
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(modifier = Modifier.size(48.dp), onClick = { showSettings = false }) { Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour") }
+                IconButton(modifier = Modifier.size(48.dp), onClick = { showSettings = false }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour") }
                 Text("Réglages", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -1461,7 +1461,7 @@ fun MachinesScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: S
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(modifier = Modifier.size(48.dp), onClick = { editingProfile = null; showProfiles = profiles.isEmpty().let { true } }) {
-                        Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
                     }
                     Text("Profil", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
@@ -1525,7 +1525,7 @@ fun MachinesScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: S
         Column(Modifier.fillMaxSize().padding(12.dp).verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(modifier = Modifier.size(48.dp), onClick = { showProfiles = false }) {
-                    Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
                 }
                 Text("Profils technicien / ingénieur", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 TextButton(onClick = { editingProfile = Profile() }) { Text("+ Nouveau") }
@@ -1552,8 +1552,8 @@ fun MachinesScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: S
                                 technician = p.name; matricule = p.matricule
                             }) { Text("Utiliser") }
                         }
-                        IconButton(modifier = Modifier.size(48.dp), onClick = { editingProfile = p }) { Icon(androidx.compose.material.icons.Icons.Default.Edit, contentDescription = "Modifier") }
-                        IconButton(modifier = Modifier.size(48.dp), onClick = { confirmDeleteProfile = p }) { Icon(androidx.compose.material.icons.Icons.Default.Delete, contentDescription = "Supprimer") }
+                        IconButton(modifier = Modifier.size(48.dp), onClick = { editingProfile = p }) { Icon(Icons.Outlined.Edit, contentDescription = "Modifier") }
+                        IconButton(modifier = Modifier.size(48.dp), onClick = { confirmDeleteProfile = p }) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "Supprimer") }
                     }
                 }
             }
@@ -1575,10 +1575,10 @@ fun MachinesScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: S
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(modifier = Modifier.size(48.dp), onClick = onBack) {
-                Icon(androidx.compose.material.icons.Icons.Default.ArrowBack, contentDescription = "Retour")
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
             }
             Text("Nouveau WO", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(modifier = Modifier.size(48.dp), onClick = { showSettings = true }) { Icon(Icons.Default.Settings, contentDescription = "Réglages") }
+            IconButton(modifier = Modifier.size(48.dp), onClick = { showSettings = true }) { Icon(Icons.Outlined.Settings, contentDescription = "Réglages") }
         }
         // ---- Modèle & Profil : compact, repliable ----
         Card(
@@ -1597,7 +1597,7 @@ fun MachinesScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: S
                     }
                     IconButton(modifier = Modifier.size(48.dp), onClick = { modelProfileExpanded = !modelProfileExpanded }) {
                         Icon(
-                            if (modelProfileExpanded) androidx.compose.material.icons.Icons.Default.KeyboardArrowUp else androidx.compose.material.icons.Icons.Default.KeyboardArrowDown,
+                            if (modelProfileExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
                             contentDescription = if (modelProfileExpanded) "Réduire" else "Déployer",
                         )
                     }
@@ -1621,7 +1621,7 @@ fun MachinesScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: S
                                 if (defaultTemplateId == null) prefs.edit().remove("default_template_id").apply()
                                 else prefs.edit().putString("default_template_id", t.id).apply()
                             }) {
-                                Icon(if (isDefault) androidx.compose.material.icons.Icons.Filled.Star else androidx.compose.material.icons.Icons.Default.StarBorder, contentDescription = "Modèle par défaut", tint = if (isDefault) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(if (isDefault) Icons.Outlined.Star else Icons.Outlined.StarBorder, contentDescription = "Modèle par défaut", tint = if (isDefault) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     )
@@ -1778,7 +1778,7 @@ fun MachinesScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: S
                             singleLine = true,
                             trailingIcon = {
                                 IconButton(modifier = Modifier.size(48.dp), onClick = { runVatSearch(vatPickerQuery) }) {
-                                    Icon(Icons.Default.Search, contentDescription = "Rechercher")
+                                    Icon(Icons.Outlined.Search, contentDescription = "Rechercher")
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -2005,7 +2005,7 @@ fun MachinesScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: S
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Remplissage auto depuis la base via le SN (ou scan).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                     IconButton(modifier = Modifier.size(48.dp), onClick = { pickFile.launch("*/*") }) {
-                        Icon(androidx.compose.material.icons.Icons.Default.FileUpload, contentDescription = "Charger un fichier (tableur ou document) pour assister le remplissage")
+                        Icon(Icons.Outlined.FileUpload, contentDescription = "Charger un fichier (tableur ou document) pour assister le remplissage")
                     }
                 }
                 Spacer(Modifier.height(8.dp))

@@ -1,5 +1,7 @@
 package com.ric.scantoutv5.receipt
 
+import com.ric.scantoutv5.theme.Rayons
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,12 +17,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Save
 import android.widget.Toast
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -238,7 +240,7 @@ fun TicketFicheScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = { close() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Retour")
                 }
                 Column(Modifier.weight(1f)) {
                     Text("Fiche NDF", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -251,7 +253,7 @@ fun TicketFicheScreen(
                     )
                 }
                 IconButton(onClick = { persist() }) {
-                    Icon(Icons.Default.Save, contentDescription = "Enregistrer")
+                    Icon(Icons.Outlined.Save, contentDescription = "Enregistrer")
                 }
             }
             HorizontalDivider()
@@ -319,7 +321,7 @@ fun TicketFicheScreen(
                             if (expanded == name) expanded = null
                         }) {
                             Icon(
-                                Icons.Default.Delete,
+                                Icons.Outlined.DeleteOutline,
                                 contentDescription = "Supprimer la fiche (refus)",
                                 tint = MaterialTheme.colorScheme.error,
                             )
@@ -327,8 +329,8 @@ fun TicketFicheScreen(
                         if (names.size > 1) {
                             IconButton(onClick = { expanded = if (ouvert) null else name }) {
                                 Icon(
-                                    if (ouvert) Icons.Default.Close else Icons.Default.Edit,
-                                    contentDescription = if (ouvert) "Replier" else "Modifier",
+                                    if (ouvert) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (ouvert) "Replier" else "Déplier la fiche",
                                 )
                             }
                         }
@@ -369,7 +371,7 @@ private fun TotauxCard(t: TicketTotaux) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.fillMaxWidth(),
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+        shape = Rayons.Card,
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("Totaux", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -514,7 +516,7 @@ private fun FicheEditor(
                     tvaRows.removeAt(index)
                     publierTva()
                 }) {
-                    Icon(Icons.Default.Delete, contentDescription = "Retirer la ligne TVA")
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Retirer la ligne TVA")
                 }
             }
         }
@@ -522,7 +524,7 @@ private fun FicheEditor(
             tvaRows.add(TvaUiRow(taux = 20.0, tauxText = "20", montant = null, montantText = ""))
             publierTva()
         }) {
-            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une ligne TVA")
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une ligne TVA")
         }
 
         OutlinedTextField(
@@ -634,12 +636,12 @@ private fun FicheEditor(
                     label = { Text("Valeur") }, singleLine = true, modifier = Modifier.weight(1.4f),
                 )
                 IconButton(onClick = { onChampsChange(champs.filterIndexed { i, _ -> i != index }) }) {
-                    Icon(Icons.Default.Delete, contentDescription = "Retirer la ligne")
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Retirer la ligne")
                 }
             }
         }
         TextButton(onClick = { onChampsChange(champs + TicketChamp(nom = null, valeur = "")) }) {
-            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une note")
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Ajouter une note")
         }
     }
 }

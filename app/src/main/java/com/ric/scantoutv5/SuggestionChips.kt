@@ -1,5 +1,7 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Rayons
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -24,7 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -181,7 +183,7 @@ private fun SuggestionTile(s: Suggestion, onPick: (String) -> Unit, maxWidth: Dp
         modifier = Modifier
             .widthIn(min = 44.dp, max = maxWidth)
             .height(tileHeight)
-            .clip(RoundedCornerShape(9.dp))
+            .clip(Rayons.Chip)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .combinedClickable(
                 onClick = { onPick(s.text) },
@@ -216,11 +218,11 @@ private fun SuggestionTile(s: Suggestion, onPick: (String) -> Unit, maxWidth: Dp
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(22.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .clip(Rayons.Micro)
                 .clickable { copyToClipboard(context, s.text) },
         ) {
             Icon(
-                Icons.Default.ContentCopy,
+                Icons.Outlined.ContentCopy,
                 contentDescription = "Copier ${s.text}",
                 modifier = Modifier.size(13.dp),
                 tint = tint.copy(alpha = 0.8f),
@@ -236,7 +238,7 @@ private fun MoreTile(label: String, maxWidth: Dp, tileHeight: Dp, onClick: () ->
         modifier = Modifier
             .widthIn(min = 44.dp, max = maxWidth)
             .height(tileHeight)
-            .clip(RoundedCornerShape(9.dp))
+            .clip(Rayons.Chip)
             .background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp),
@@ -259,7 +261,7 @@ private fun ModeSelector(selected: Int, onSelect: (Int) -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(Rayons.Pill)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(2.dp),
     ) {
@@ -273,7 +275,7 @@ private fun ModeSelector(selected: Int, onSelect: (Int) -> Unit) {
                 fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
                 color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(Rayons.Pill)
                     .background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent)
                     .clickable { onSelect(i) }
                     .padding(horizontal = 7.dp, vertical = 4.dp),

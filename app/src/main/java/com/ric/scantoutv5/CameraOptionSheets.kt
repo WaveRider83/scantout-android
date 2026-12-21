@@ -1,5 +1,9 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Rayons
+
+import com.ric.scantoutv5.theme.Couleur
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,17 +24,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CenterFocusStrong
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.LinearScale
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.MotionPhotosOn
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.CenterFocusStrong
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.LinearScale
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MotionPhotosOn
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,7 +65,7 @@ import kotlin.math.roundToInt
  */
 enum class CamSheet { REGLAGES, CADRAGE, DETECTION, FOCUS }
 
-internal val CAM_ACCENT = Color(0xFF00E5FF)
+internal val CAM_ACCENT = Couleur.primary
 internal val CAM_DIM = Color(0xFF9EA7B8)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -104,7 +108,7 @@ private fun CamSheetShell(
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+                IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "Fermer") }
             }
             content()
         }
@@ -165,7 +169,7 @@ fun CamSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
 fun CamSeg(items: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     Row(
         Modifier
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), Rayons.Card)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -178,7 +182,7 @@ fun CamSeg(items: List<String>, selected: Int, onSelect: (Int) -> Unit) {
                 modifier = Modifier
                     .background(
                         if (on) CAM_ACCENT.copy(alpha = 0.16f) else Color.Transparent,
-                        RoundedCornerShape(8.dp),
+                        Rayons.Small,
                     )
                     .clickable { onSelect(i) }
                     .padding(horizontal = 11.dp, vertical = 6.dp),
@@ -197,7 +201,7 @@ private fun CamStateLine(color: Color, text: String) {
             .padding(start = 20.dp, end = 20.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(Modifier.size(8.dp).background(color, RoundedCornerShape(50)))
+        Spacer(Modifier.size(8.dp).background(color, Rayons.Circle))
         Spacer(Modifier.width(9.dp))
         Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -227,21 +231,21 @@ fun CadrageSheet(
     onStabAuto: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    CamSheetShell("Cadrage", "appui long sur l'icône", Icons.Default.GridOn, onDismiss) {
-        CamOptionRow(Icons.Default.GridOn, "Grille de cadrage", "tap simple sur l'icône = ON/OFF", if (gridOn) CAM_ACCENT else null) {
+    CamSheetShell("Cadrage", "appui long sur l'icône", Icons.Outlined.GridOn, onDismiss) {
+        CamOptionRow(Icons.Outlined.GridOn, "Grille de cadrage", "tap simple sur l'icône = ON/OFF", if (gridOn) CAM_ACCENT else null) {
             CamSwitch(gridOn, onGrid)
         }
-        CamOptionRow(Icons.Default.LinearScale, "Niveau", "ligne d'horizon + angle vertical", if (niveauOn) CAM_ACCENT else null) {
+        CamOptionRow(Icons.Outlined.LinearScale, "Niveau", "ligne d'horizon + angle vertical", if (niveauOn) CAM_ACCENT else null) {
             CamSwitch(niveauOn, onNiveau)
         }
         CamOptionRow(
-            Icons.Default.CheckCircle,
+            Icons.Outlined.CheckCircle,
             "Indicateur « droit »",
             "badge DROIT / écart en degrés, sous-option du niveau",
             if (levelBadgeOn) CAM_ACCENT else null,
         ) { CamSwitch(levelBadgeOn, onLevelBadge) }
         CamOptionRow(
-            Icons.Default.MotionPhotosOn,
+            Icons.Outlined.MotionPhotosOn,
             "Stabilisation au maintien",
             "rafale stabilisée sur appui maintenu",
             if (stabAutoOn) CAM_ACCENT else null,
@@ -265,28 +269,28 @@ fun DetectionSheet(
     onAutoCrop: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    CamSheetShell("Détection", "appui long sur l'icône", Icons.Default.DocumentScanner, onDismiss) {
+    CamSheetShell("Détection", "appui long sur l'icône", Icons.Outlined.DocumentScanner, onDismiss) {
         CamStateLine(stateColor, stateLabel)
-        CamOptionRow(Icons.Default.DocumentScanner, "Moteur", "contour papier (OpenCV) ou boîtes de texte (ML Kit)") {
+        CamOptionRow(Icons.Outlined.DocumentScanner, "Moteur", "contour papier (OpenCV) ou boîtes de texte (ML Kit)") {
             CamSeg(listOf("OCV", "ML Kit"), if (engine == Settings.DOC_DETECT_MLKIT) 1 else 0) { i ->
                 onEngine(if (i == 1) Settings.DOC_DETECT_MLKIT else Settings.DOC_DETECT_OPENCV)
             }
         }
         CamOptionRow(
-            Icons.Default.Tune,
+            Icons.Outlined.Tune,
             "Prior de forme rigide",
             "stabilise les coins sur une page plane",
             if (rigid) CAM_ACCENT else null,
         ) { CamSwitch(rigid, onRigid) }
         CamOptionRow(
-            Icons.Default.GridOn,
+            Icons.Outlined.GridOn,
             "Recadrage auto (quad)",
             "à la capture, sur le cadre détecté",
             if (autoCrop) CAM_ACCENT else null,
         ) { CamSwitch(autoCrop, onAutoCrop) }
         // Marge du cadre : élargit ou resserre le cadre détecté, sans toucher à la détection.
         CamOptionRow(
-            Icons.Default.Tune,
+            Icons.Outlined.Tune,
             "Marge du cadre",
             when {
                 margin == 0f -> "cadre exactement sur le contour trouvé"
@@ -327,23 +331,23 @@ fun FocusSheet(
     onRelease: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    CamSheetShell("Mise au point", "appui long sur AF", Icons.Default.CenterFocusStrong, onDismiss) {
+    CamSheetShell("Mise au point", "appui long sur AF", Icons.Outlined.CenterFocusStrong, onDismiss) {
         CamStateLine(stateColor, stateLabel)
         CamOptionRow(
-            Icons.Default.CenterFocusStrong,
+            Icons.Outlined.CenterFocusStrong,
             "Tap sur l'écran",
             "AF ponctuel auto-annulé (~3 s), le reste du temps AF continu",
             if (tapFocusOn) CAM_ACCENT else null,
         ) { CamSwitch(tapFocusOn, onTapFocus) }
         CamOptionRow(
-            Icons.Default.Lock,
+            Icons.Outlined.Lock,
             "Verrouiller le focus ici",
             if (manualLocked) "un verrou est déjà posé — le relâcher d'abord" else "fige la distance sur le centre du cadre",
-            if (manualLocked) Color(0xFFFF5252) else null,
+            if (manualLocked) Couleur.danger else null,
             onClick = if (manualLocked) null else onLockHere,
         )
         CamOptionRow(
-            Icons.Default.LockOpen,
+            Icons.Outlined.LockOpen,
             "Relâcher le verrou",
             "revient à l'AF continu (réarme la caméra)",
             null,
@@ -360,22 +364,22 @@ fun CameraSettingsSheet(
     onOpen: (CamSheet) -> Unit,
     captureContent: @Composable ColumnScope.() -> Unit,
 ) {
-    CamSheetShell("Réglages caméra", "⋮ → ici, ou appui long sur une icône", Icons.Default.Tune, onDismiss) {
+    CamSheetShell("Réglages caméra", "⋮ → ici, ou appui long sur une icône", Icons.Outlined.Tune, onDismiss) {
         CamSectionLabel("Cadrage")
         CamOptionRow(
-            Icons.Default.GridOn, "Grille · niveau · droit · stabilisation",
+            Icons.Outlined.GridOn, "Grille · niveau · droit · stabilisation",
             "4 réglages de cadrage", null, onClick = { onOpen(CamSheet.CADRAGE) },
-        ) { Icon(Icons.Default.ChevronRight, contentDescription = "Ouvrir", tint = CAM_DIM) }
+        ) { Icon(Icons.Outlined.ChevronRight, contentDescription = "Ouvrir", tint = CAM_DIM) }
         CamSectionLabel("Détection")
         CamOptionRow(
-            Icons.Default.DocumentScanner, "Moteur · prior rigide · recadrage · calib",
+            Icons.Outlined.DocumentScanner, "Moteur · prior rigide · recadrage · calib",
             "réglages de détection document", null, onClick = { onOpen(CamSheet.DETECTION) },
-        ) { Icon(Icons.Default.ChevronRight, contentDescription = "Ouvrir", tint = CAM_DIM) }
+        ) { Icon(Icons.Outlined.ChevronRight, contentDescription = "Ouvrir", tint = CAM_DIM) }
         CamSectionLabel("Mise au point")
         CamOptionRow(
-            Icons.Default.CenterFocusStrong, "Mode AF · tap-focus · verrou",
+            Icons.Outlined.CenterFocusStrong, "Mode AF · tap-focus · verrou",
             "réglages de mise au point", null, onClick = { onOpen(CamSheet.FOCUS) },
-        ) { Icon(Icons.Default.ChevronRight, contentDescription = "Ouvrir", tint = CAM_DIM) }
+        ) { Icon(Icons.Outlined.ChevronRight, contentDescription = "Ouvrir", tint = CAM_DIM) }
         CamSectionLabel("Capture")
         captureContent()
         Spacer(Modifier.height(6.dp))

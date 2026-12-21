@@ -1,5 +1,9 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Rayons
+
+import com.ric.scantoutv5.theme.Couleur
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +21,15 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.FolderSpecial
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -24,15 +37,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CreateNewFolder
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.FolderSpecial
-import androidx.compose.material.icons.filled.Inbox
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -129,29 +133,29 @@ fun GroupPickerSheet(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Fermer") }
+                IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "Fermer") }
             }
 
             // Ligne « Sans groupe » (capture à la racine)
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(Rayons.Card)
                     .clickable { if (pickTarget != null) pickTarget(null) else onPick(null) }
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Default.Inbox, contentDescription = null,
-                    tint = if (!pickMode && activeGroupId == null) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurfaceVariant,
+                Icon(Icons.Outlined.Inbox, contentDescription = null,
+                    tint = if (!pickMode && activeGroupId == null) Couleur.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(22.dp))
                 Spacer10()
                 Text(
                     if (pickMode) "Racine (retirer du groupe)" else "Sans groupe",
                     modifier = Modifier.weight(1f),
-                    color = if (!pickMode && activeGroupId == null) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurface,
+                    color = if (!pickMode && activeGroupId == null) Couleur.primary else MaterialTheme.colorScheme.onSurface,
                     fontWeight = if (!pickMode && activeGroupId == null) FontWeight.Bold else FontWeight.Normal,
                 )
-                if (!pickMode && activeGroupId == null) Icon(Icons.Default.Check, contentDescription = "Actif", tint = Color(0xFF00E5FF))
+                if (!pickMode && activeGroupId == null) Icon(Icons.Outlined.Check, contentDescription = "Actif", tint = Couleur.primary)
             }
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
 
@@ -172,7 +176,7 @@ fun GroupPickerSheet(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(start = (8 + row.depth * 20).dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(Rayons.Card)
                                 .clickable { if (pickTarget != null) pickTarget(g.id) else onPick(g.id) }
                                 .padding(vertical = 6.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -181,7 +185,7 @@ fun GroupPickerSheet(
                             Box(
                                 Modifier
                                     .size(36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(Rayons.Small)
                                     .clickable(enabled = row.hasChildren) {
                                         expanded = if (row.isOpen) expanded - g.id else expanded + g.id
                                     },
@@ -189,16 +193,16 @@ fun GroupPickerSheet(
                             ) {
                                 if (row.hasChildren) {
                                     Icon(
-                                        if (row.isOpen) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
+                                        if (row.isOpen) Icons.Outlined.KeyboardArrowDown else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                                         contentDescription = if (row.isOpen) "Replier" else "Déplier",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
                             Icon(
-                                if (row.isOpen) Icons.Default.FolderOpen else Icons.Default.Folder,
+                                if (row.isOpen) Icons.Outlined.FolderOpen else Icons.Outlined.Folder,
                                 contentDescription = null,
-                                tint = if (isActive) Color(0xFF00E5FF) else Color(0xFFD9B95B),
+                                tint = if (isActive) Couleur.primary else Color(0xFFD9B95B),
                                 modifier = Modifier.size(22.dp),
                             )
                             Spacer10()
@@ -207,7 +211,7 @@ fun GroupPickerSheet(
                                 modifier = Modifier.weight(1f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                color = if (isActive) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurface,
+                                color = if (isActive) Couleur.primary else MaterialTheme.colorScheme.onSurface,
                                 fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                             )
                             Text(
@@ -216,7 +220,7 @@ fun GroupPickerSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 6.dp),
                             )
-                            if (isActive) Icon(Icons.Default.Check, contentDescription = "Actif", tint = Color(0xFF00E5FF), modifier = Modifier.size(20.dp))
+                            if (isActive) Icon(Icons.Outlined.Check, contentDescription = "Actif", tint = Couleur.primary, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -228,30 +232,30 @@ fun GroupPickerSheet(
                     if (activeGroupId != null) {
                         val activeName = byId[activeGroupId]?.name
                         TextButton(onClick = { onPickNewFolder(activeGroupId) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                            Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
                             Text("Nouveau groupe dans « $activeName » → déplacer ici")
                         }
                     }
                     TextButton(onClick = { onPickNewFolder(null) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                        Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
                         Text("Nouveau dossier à la racine → déplacer ici")
                     }
                 }
                 if (onNewParent != null) {
                     TextButton(onClick = onNewParent, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
                         Text("Créer un groupe parent pour la sélection…")
                     }
                 }
             } else if (!pickMode) {
                 val activeName = activeGroupId?.let { id -> byId[id]?.name }
                 TextButton(onClick = { createAtRoot = false; showNewSub = true }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                    Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
                     Text(if (activeName != null) "Nouveau groupe dans « $activeName »…" else "Nouveau groupe…")
                 }
                 if (showManage) {
                     TextButton(onClick = onManage, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                        Icon(Icons.Default.FolderSpecial, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                        Icon(Icons.Outlined.FolderSpecial, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
                         Text("Gérer les groupes dans l'historique…")
                     }
                 }

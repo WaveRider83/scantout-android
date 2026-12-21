@@ -1,5 +1,7 @@
 package com.ric.scantoutv5
 
+import com.ric.scantoutv5.theme.Couleur
+
 import android.os.Process
 import android.util.Log
 import androidx.compose.animation.core.RepeatMode
@@ -8,7 +10,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.SdCard
+import androidx.compose.material.icons.outlined.SdCard
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -82,9 +84,9 @@ fun BackgroundWorkBadge(modifier: Modifier = Modifier) {
     )
 
     Icon(
-        Icons.Default.SdCard,
+        Icons.Outlined.SdCard,
         contentDescription = "Traitement en arrière-plan",
-        tint = Color(0xFF00E5FF),
+        tint = Couleur.primary,
         modifier = modifier.size(22.dp).alpha(alpha)
     )
 }
