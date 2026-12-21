@@ -75,6 +75,7 @@ import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOff
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.HighlightAlt
@@ -106,12 +107,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -1580,7 +1585,7 @@ private fun Modifier.dropHighlight(active: Boolean, radius: Float = 12f, strokeD
     }
 
 @Composable
-fun GroupMenu(onRename: (() -> Unit)?, onCover: (() -> Unit)?, onShare: (() -> Unit)?, onUngroup: (() -> Unit)?, onDelete: () -> Unit, onNewSubgroup: (() -> Unit)?, onEdit: (() -> Unit)? = null) {
+fun GroupMenu(onRename: (() -> Unit)?, onCover: (() -> Unit)?, onShare: (() -> Unit)?, onUngroup: (() -> Unit)?, onDelete: () -> Unit, onNewSubgroup: (() -> Unit)?, onEdit: (() -> Unit)? = null, buttonSize: Dp = 48.dp, iconSize: Dp = 24.dp) {
     var open by remember { mutableStateOf(false) }
     @Composable
     fun item(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, action: (() -> Unit)?, tint: androidx.compose.ui.graphics.Color? = null) {
@@ -1591,8 +1596,8 @@ fun GroupMenu(onRename: (() -> Unit)?, onCover: (() -> Unit)?, onShare: (() -> U
         )
     }
     Box {
-        IconButton(modifier = Modifier.size(48.dp), onClick = { open = true }) {
-            Icon(Icons.Outlined.MoreVert, contentDescription = "Options du groupe")
+        IconButton(modifier = Modifier.size(buttonSize), onClick = { open = true }) {
+            Icon(Icons.Outlined.MoreVert, contentDescription = "Options du groupe", modifier = Modifier.size(iconSize))
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             item(Icons.AutoMirrored.Outlined.ReceiptLong, "Fiche du groupe…", onEdit)
@@ -1612,19 +1617,29 @@ private fun DragHandleIcon(onDragStart: (Rect?) -> Unit, modifier: Modifier = Mo
     val haptics = LocalHapticFeedback.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var handleBounds by remember { mutableStateOf<Rect?>(null) }
-    Icon(
-        Icons.Outlined.DragIndicator,
-        contentDescription = "Maintenir puis glisser pour déplacer",
-        tint = Color.White,
+    // Zone tactile 40 dp transparente ; la pastille visuelle (30 dp, fond 40 %) est centrée dedans.
+    // `handleBounds` = zone tactile entière, pour que le drop/drag suive le doigt même hors pastille.
+    Box(
         modifier = modifier
+            .size(40.dp)
             .onGloballyPositioned { handleBounds = it.boundsInRoot() }
-            .background(Color(0x88000000), Rayons.Circle)
-            .padding(4.dp)
-            .size(48.dp)
             .dragHandleGesture(
                 onHold = { if (Settings.hapticsEnabled(ctx)) haptics.performHapticFeedback(HapticFeedbackType.LongPress); onDragStart(handleBounds) }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            Modifier.size(30.dp).background(Color(0x66000000), Rayons.Circle),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Outlined.DragIndicator,
+                contentDescription = "Maintenir puis glisser pour déplacer",
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
             )
-    )
+        }
+    }
 }
 
 private fun groupCountText(group: CaptureGroup, subCount: Int, totalPages: Int = group.pages.size): String {
@@ -1634,7 +1649,7 @@ private fun groupCountText(group: CaptureGroup, subCount: Int, totalPages: Int =
 }
 
 @Composable
-private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, rounded: Boolean = true, showBadge: Boolean = true, subCount: Int = 0,
+private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, rounded: Boolean = true, showBadge: Boolean = true, folderBadge: Boolean = true, subCount: Int = 0,
                        crops: Map<String, FloatArray> = emptyMap()) {
     val context = LocalContext.current
     val scansDir = remember { CapturesStore.scansDir(context) }
@@ -1657,7 +1672,7 @@ private fun GroupThumb(group: CaptureGroup, modifier: Modifier = Modifier, round
                 modifier = Modifier.align(Alignment.Center).size(44.dp),
                 tint = MaterialTheme.colorScheme.primary)
         }
-        if (showBadge) {
+        if (showBadge && folderBadge) {
             Icon(Icons.Outlined.Folder, contentDescription = "Groupe", tint = Couleur.primary,
                 modifier = Modifier.align(Alignment.TopStart).padding(4.dp).size(18.dp)
                     .background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape).padding(2.dp))
@@ -1740,19 +1755,46 @@ private fun Modifier.dragTrackerGesture(armed: () -> Boolean, onMove: (Offset) -
 
 @Composable
 private fun ExpandChevron(expanded: Boolean, onClick: (() -> Unit)? = null) {
-    val base = Modifier
-        .size(28.dp)
-        .background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape)
-        .padding(2.dp)
-    val mod = if (onClick != null) base
-        .clickable(onClickLabel = if (expanded) "Replier le groupe" else "Déplier le groupe", onClick = onClick)
-        .size(40.dp) else base
-    Icon(
-        if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-        contentDescription = if (expanded) "Replier le groupe" else "Déplier le groupe",
-        tint = Color.White,
-        modifier = mod
-    )
+    val label = if (expanded) "Replier le groupe" else "Déplier le groupe"
+    @Composable
+    fun visual() {
+        Box(
+            Modifier.size(28.dp).background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                contentDescription = label,
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+    if (onClick != null) {
+        // Zone tactile 40 dp, visuel 28 dp (les modes liste utilisent ExpandChevronButton à gauche).
+        Box(
+            Modifier.size(40.dp).clickable(onClickLabel = label, onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) { visual() }
+    } else visual()
+}
+
+/** Chevron d'explorateur placé à gauche de la vignette/nom (LIST/COMPACT) : zone de tap 40 dp, rotation plié/déplié. */
+@Composable
+private fun ExpandChevronButton(expanded: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val label = if (expanded) "Replier le groupe" else "Déplier le groupe"
+    val angle by animateFloatAsState(if (expanded) 90f else 0f, label = "chevron")
+    Box(
+        modifier = modifier.size(40.dp).clickable(onClickLabel = label, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            Icons.Outlined.ChevronRight,
+            contentDescription = label,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp).graphicsLayer { rotationZ = angle }
+        )
+    }
 }
 
 @Composable
@@ -1791,21 +1833,40 @@ private fun GroupGridItem(group: CaptureGroup, selectionMode: Boolean, isChecked
                 }
             }
             Box(Modifier.align(Alignment.BottomStart).padding(4.dp)) { ExpandChevron(expanded, onOpen) }
-            if (selectionMode) DragHandleIcon(onDragStart, Modifier.align(Alignment.BottomEnd).padding(4.dp))
+            if (selectionMode) DragHandleIcon(onDragStart, Modifier.align(Alignment.BottomEnd).padding(2.dp))
         }
-        Text((if (depth > 0) "↳ ".repeat(depth) else "") + group.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        Text((if (depth > 0) "↳ ".repeat(depth) else "") + group.name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
         Text("${groupCountText(group, subCount, totalPages.takeIf { it >= 0 } ?: group.pages.size)} · ${fmtDateMs(CapturesStore.newestPageTime(LocalContext.current, group.pages, group.createdAt))}",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
 
+/**
+ * Guides d'arbre façon explorateur : un niveau = 20 dp. `continues[k]` indique si le trait
+ * vertical du niveau k continue sous la ligne (faux = fin de branche pour le dernier enfant).
+ * Le dernier niveau porte le coude horizontal qui relie l'entrée au trait de son parent.
+ */
 @Composable
-private fun TreeGuides(depth: Int) {
-    repeat(depth) {
-        Box(Modifier.width(18.dp).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
-            Box(Modifier.fillMaxHeight().padding(start = 8.dp).width(2.dp).background(Color(0x59FFFFFF)))
-        }
+private fun TreeGuides(continues: List<Boolean>) {
+    val line = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    val stroke = 1.6.dp
+    continues.forEachIndexed { level, cont ->
+        val ownLevel = level == continues.lastIndex
+        Box(
+            Modifier.width(20.dp).fillMaxHeight().drawBehind {
+                val x = 8.dp.toPx()
+                val w = stroke.toPx()
+                val cy = size.height / 2f
+                if (ownLevel) {
+                    // Montée jusqu'au centre (+ descente si un frère suit), puis coude vers l'entrée.
+                    drawLine(line, Offset(x, 0f), Offset(x, if (cont) size.height else cy), strokeWidth = w)
+                    drawLine(line, Offset(x, cy), Offset(20.dp.toPx(), cy), strokeWidth = w)
+                } else if (cont) {
+                    drawLine(line, Offset(x, 0f), Offset(x, size.height), strokeWidth = w)
+                }
+            }
+        )
     }
 }
 
@@ -1817,46 +1878,62 @@ private fun GroupListRow(group: CaptureGroup, selectionMode: Boolean, isChecked:
                          onNewSubgroup: () -> Unit, onEdit: () -> Unit,
                          onDragStart: (Rect?) -> Unit,
                          dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1,
-                         crops: Map<String, FloatArray> = emptyMap()) {
+                         crops: Map<String, FloatArray> = emptyMap(), compact: Boolean = false,
+                         branch: List<Boolean> = emptyList()) {
+    val rowMin = if (compact) 44.dp else 48.dp
+    val thumbSize = if (compact) 36.dp else 40.dp
+    val vPad = if (compact) 1.dp else 2.dp
+    val meta = "${groupCountText(group, subCount, totalPages.takeIf { it >= 0 } ?: group.pages.size)} · ${fmtDateMs(CapturesStore.newestPageTime(LocalContext.current, group.pages, group.createdAt))}"
     Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+        Modifier.fillMaxWidth().heightIn(min = rowMin).height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TreeGuides(depth)
+        TreeGuides(if (branch.size == depth) branch else List(depth) { true })
         Row(
         Modifier.weight(1f)
             .alpha(if (dragging) 0.35f else 1f)
             .clipToBounds()
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 0.25f else 0.10f), Rayons.Medium)
-            .then(if (isActive || isChecked) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, Rayons.Medium) else Modifier)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 0.25f else 0.09f), Rayons.Medium)
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (isActive || isChecked) 1f else 0.22f), Rayons.Medium)
             .tapOrLongPress(
             onTap = { if (selectionMode) onToggle() else onActivate() },
             onLongPress = onLongPress,
             onDoubleTap = { if (!selectionMode) onEdit() }, clickLabel = "Ouvrir le groupe")
-            .padding(vertical = 2.dp, horizontal = 6.dp),
+            .padding(vertical = vPad, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selectionMode) {
             Checkbox(checked = isChecked, onCheckedChange = { onToggle() }, modifier = Modifier.size(36.dp).semantics { contentDescription = "Sélectionner le groupe ${group.name}" })
         }
-        GroupThumb(group, Modifier.size(44.dp), showBadge = !selectionMode, subCount = subCount, crops = crops)
-        Spacer(Modifier.width(8.dp))
+        // Chevron à gauche : lecture explorateur parent → enfants (zone de tap 40 dp).
+        ExpandChevronButton(expanded, onOpen)
+        GroupThumb(group, Modifier.size(thumbSize), showBadge = !selectionMode, folderBadge = false, subCount = subCount, crops = crops)
+        Spacer(Modifier.width(6.dp))
         Column(Modifier.weight(1f)) {
-            Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
-            Text("${groupCountText(group, subCount, totalPages.takeIf { it >= 0 } ?: group.pages.size)} · ${fmtDateMs(CapturesStore.newestPageTime(LocalContext.current, group.pages, group.createdAt))}",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (expanded) Icons.Outlined.FolderOpen else Icons.Outlined.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(if (compact) 14.dp else 16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(group.name,
+                    style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = if (selectionMode) Modifier else Modifier.weight(1f, fill = false).clickable { onRename() })
+            }
+            Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         if (selectionMode) DragHandleIcon(onDragStart)
-        if (!selectionMode) IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
+        if (!selectionMode) IconButton(onClick = onEdit, modifier = Modifier.size(40.dp)) {
             Icon(Icons.AutoMirrored.Outlined.ReceiptLong, contentDescription = "Ouvrir la fiche du groupe",
-                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
         }
-        ExpandChevron(expanded, onOpen)
         if (!selectionMode) {
-            GroupMenu(onRename = onRename, onCover = onCover, onShare = onShare, onUngroup = onUngroup, onDelete = onDelete, onNewSubgroup = onNewSubgroup, onEdit = { onEdit() })
+            GroupMenu(onRename = onRename, onCover = onCover, onShare = onShare, onUngroup = onUngroup, onDelete = onDelete, onNewSubgroup = onNewSubgroup, onEdit = { onEdit() }, buttonSize = 40.dp, iconSize = 20.dp)
         }
     }
     }
@@ -1870,9 +1947,9 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                             onNewSubgroup: () -> Unit, onEdit: () -> Unit,
                             onDragStart: (Rect?) -> Unit,
                             dragging: Boolean = false, depth: Int = 0, subCount: Int = 0, totalPages: Int = -1,
-                            crops: Map<String, FloatArray> = emptyMap()) {
+                            crops: Map<String, FloatArray> = emptyMap(), branch: List<Boolean> = emptyList()) {
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
-        TreeGuides(depth)
+        TreeGuides(if (branch.size == depth) branch else List(depth) { true })
         Card(
         modifier = Modifier.weight(1f).alpha(if (dragging) 0.35f else 1f).tapOrLongPress(
             onTap = { if (selectionMode) onToggle() else onActivate() },
@@ -1895,11 +1972,11 @@ private fun GroupDetailCard(group: CaptureGroup, selectionMode: Boolean, isCheck
                     }
                 }
                 Box(Modifier.align(Alignment.BottomStart).padding(8.dp)) { ExpandChevron(expanded, onOpen) }
-                if (selectionMode) DragHandleIcon(onDragStart, Modifier.align(Alignment.BottomEnd).padding(6.dp))
+                if (selectionMode) DragHandleIcon(onDragStart, Modifier.align(Alignment.BottomEnd).padding(2.dp))
             }
             Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(group.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                    Text(group.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 2,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = if (selectionMode) Modifier else Modifier.clickable { onRename() })
                     Text("${groupCountText(group, subCount, totalPages.takeIf { it >= 0 } ?: group.pages.size)} · ${fmtDateMs(CapturesStore.newestPageTime(LocalContext.current, group.pages, group.createdAt))}",
@@ -2478,6 +2555,27 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             }
         }
     }
+    // Guides d'arbre : pour chaque entrée et chaque niveau de profondeur, le trait vertical
+    // continue-t-il sous la ligne ? (faux = dernier enfant, fin de branche).
+    val branchMap = remember(entries) {
+        val res = HashMap<String, List<Boolean>>(entries.size)
+        entries.forEachIndexed { i, e ->
+            res[e.key] = List(e.depth) { k ->
+                var cont = false
+                var j = i + 1
+                while (j < entries.size) {
+                    val dj = entries[j].depth
+                    if (dj == k + 1) { cont = true; break }
+                    if (dj <= k) break
+                    j++
+                }
+                cont
+            }
+        }
+        res
+    }
+    fun branchOf(key: String, depth: Int): List<Boolean> =
+        branchMap[key]?.takeIf { it.size == depth } ?: List(depth) { true }
     val groupTotals = remember(groups) {
         val byParent = groups.groupBy { it.parentId }
         val memo = HashMap<String, Int>()
@@ -3475,7 +3573,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     CropBadge(Modifier.align(Alignment.BottomStart).padding(3.dp))
                                 }
                                 if (selectionMode) DragHandleIcon({ b -> dragStarted(file, b) },
-                                    Modifier.align(Alignment.BottomEnd).padding(3.dp))
+                                    Modifier.align(Alignment.BottomEnd).padding(2.dp))
                             }
                             Text(fmtDate(file), style = MaterialTheme.typography.labelSmall, maxLines = 1,
                                 modifier = if (depth > 0) Modifier.padding(start = (depth * 18).dp) else Modifier)
@@ -3515,19 +3613,22 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 onEdit = { editGroupId = entry.group.id },
                                 dragging = dragGroupId == entry.group.id,
                                 depth = entry.depth,
+                                compact = false,
+                                branch = branchOf(entry.key, entry.depth),
                                 totalPages = groupTotals[entry.group.id] ?: entry.group.pages.size)
                             }
                             return@items
                         }
                         val file = (entry as CaptureEntry).file
-                        val depth = entry.depth; val indented = depth > 0
+                        val depth = entry.depth
+                        val branch = branchOf(entry.key, depth)
                         val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 512, cropMap[file.name])
                         val isChecked = file.absolutePath in checked
                         Row(
-                            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).height(IntrinsicSize.Min),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TreeGuides(depth)
+                            TreeGuides(branch)
                             Row(
                             Modifier
                                 .weight(1f)
@@ -3538,7 +3639,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 .tapOrLongPress(
                                                 onTap = { if (selectionMode) toggleCheck(file) else openCapture(file) },
                                                 onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
-                                .padding(vertical = 2.dp),
+                                .padding(vertical = 2.dp, horizontal = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (selectionMode) {
@@ -3548,16 +3649,16 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 Image(
                                     bitmap = bmp,
                                     contentDescription = file.name,
-                                    modifier = Modifier.size(48.dp)
+                                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(6.dp))
                                 )
                             }
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(fmtDate(file), style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                                    Text(fmtDate(file), style = MaterialTheme.typography.bodySmall, maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                     Spacer(Modifier.width(6.dp))
-                                    Text(fmtSize(file), style = MaterialTheme.typography.bodySmall,
+                                    Text(fmtSize(file), style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f))
@@ -3615,12 +3716,15 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 onEdit = { editGroupId = entry.group.id },
                                 dragging = dragGroupId == entry.group.id,
                                 depth = entry.depth,
+                                compact = true,
+                                branch = branchOf(entry.key, entry.depth),
                                 totalPages = groupTotals[entry.group.id] ?: entry.group.pages.size)
                             }
                             return@items
                         }
                         val file = (entry as CaptureEntry).file
                         val depth = entry.depth
+                        val branch = branchOf(entry.key, depth)
                         val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 256, cropMap[file.name])
                         val isChecked = file.absolutePath in checked
                         val sn = remember(file.name, ocrUnderThumbs) {
@@ -3628,10 +3732,10 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                         }
                         val parentSn = linkedByPage[file.name]
                         Row(
-                            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                            Modifier.fillMaxWidth().heightIn(min = 44.dp).height(IntrinsicSize.Min),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TreeGuides(depth)
+                            TreeGuides(branch)
                             Row(
                                 Modifier
                                     .weight(1f)
@@ -3641,16 +3745,16 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                     .tapOrLongPress(
                                         onTap = { if (selectionMode) toggleCheck(file) else openCapture(file) },
                                         onLongPress = { selectionMode = true; checked = checked + file.absolutePath }, clickLabel = "Ouvrir la capture")
-                                    .padding(vertical = 2.dp),
+                                    .padding(vertical = 1.dp, horizontal = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (selectionMode) {
                                     Checkbox(checked = isChecked, onCheckedChange = { toggleCheck(file) }, modifier = Modifier.size(36.dp).semantics { contentDescription = "Sélectionner la capture ${file.name}" })
                                 }
                                 if (bmp != null) {
-                                    Image(bitmap = bmp, contentDescription = file.name, modifier = Modifier.size(48.dp))
+                                    Image(bitmap = bmp, contentDescription = file.name, modifier = Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)))
                                 }
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(6.dp))
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(file.name, style = MaterialTheme.typography.labelMedium, maxLines = 1,
@@ -3673,8 +3777,10 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         color = if (snTxt != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 }
-                                Spacer(Modifier.width(6.dp))
-                                if (selectionMode) DragHandleIcon({ b -> dragStarted(file, b) })
+                                if (selectionMode) {
+                                    Spacer(Modifier.width(2.dp))
+                                    DragHandleIcon({ b -> dragStarted(file, b) })
+                                }
                             }
                         }
                         HorizontalDivider()
@@ -3714,16 +3820,18 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 onEdit = { editGroupId = entry.group.id },
                                 dragging = dragGroupId == entry.group.id,
                                 depth = entry.depth,
+                                branch = branchOf(entry.key, entry.depth),
                                 totalPages = groupTotals[entry.group.id] ?: entry.group.pages.size)
                             }
                             return@items
                         }
                         val file = (entry as CaptureEntry).file
                         val depth = entry.depth; val indented = depth > 0
+                        val branch = branchOf(entry.key, depth)
                         val bmp = rememberThumb(context, file, rotationMap[file.name] ?: 0, 512, cropMap[file.name])
                         val isChecked = file.absolutePath in checked
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
-                            TreeGuides(depth)
+                            TreeGuides(branch)
                             Card(
                             modifier = Modifier
                                 .weight(1f)
@@ -3752,7 +3860,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                         )
                                     }
                                     if (selectionMode) DragHandleIcon({ b -> dragStarted(file, b) },
-                                        Modifier.align(Alignment.BottomEnd).padding(6.dp))
+                                        Modifier.align(Alignment.BottomEnd).padding(2.dp))
                                     if (cropMap[file.name] != null) {
                                         CropBadge(Modifier.align(Alignment.BottomStart).padding(6.dp))
                                     }
