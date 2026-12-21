@@ -38,6 +38,12 @@ object Settings {
     private const val KEY_PDF_QUALITY = "pdf_quality_maxdim"
     private const val KEY_PDF_QUALITY_MIG1280 = "pdf_quality_mig_1280"
     private const val KEY_SHARE_FORMAT = "share_format"
+    /**
+     * Ancien réglage « style d'export HTML » (clé conservée, plus aucun lecteur) : le style est
+     * désormais automatique (NDF si la sélection contient des fiches / un groupe NDF, sinon
+     * capture) — décision Ric 21/12/2026.
+     */
+    @Suppress("unused")
     private const val KEY_SHARE_HTML_STYLE = "share_html_style"
     private const val KEY_NIVEAU = "niveau_enabled"
     private const val KEY_LEVEL_BADGE = "level_badge_enabled"
@@ -313,16 +319,6 @@ object Settings {
         ShareFormat.fromKey(
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SHARE_FORMAT, null),
         ).key
-
-    /**
-     * Style d'export HTML : « capture » (mise en page façon PDF), « ndf » (récap notes de frais),
-     * ou "" = auto (choisi selon que la sélection contient des fiches NDF).
-     */
-    fun shareHtmlStyle(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SHARE_HTML_STYLE, "") ?: ""
-
-    fun setShareHtmlStyle(context: Context, value: String) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SHARE_HTML_STYLE, value).apply()
 
     fun setShareFormat(context: Context, value: String) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SHARE_FORMAT, value).apply()

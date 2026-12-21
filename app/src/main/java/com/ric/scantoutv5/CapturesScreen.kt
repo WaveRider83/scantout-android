@@ -345,14 +345,11 @@ private enum class PdfLayout(val key: String, val cols: Int, val rows: Int) {
 }
 
 /**
- * Style HTML effectif : préférence explicite respectée (date de l'incohérence « ndf sans fiche » -> capture),
- * sinon auto : « ndf » seulement si la sélection contient au moins une fiche NDF.
+ * Style HTML effectif : **automatique**, sans préférence utilisateur (décision Ric 21/12/2026 —
+ * « si ndf le partage html se fait au bon format automatiquement ») : rendu « ndf » dès que la
+ * sélection contient une fiche NDF ou une capture d'un groupe NDF, sinon « capture ».
  */
-private fun resolveShareHtmlStyle(pref: String, ndfPresent: Boolean): String = when (pref) {
-    "ndf" -> if (ndfPresent) "ndf" else "capture"
-    "capture" -> "capture"
-    else -> if (ndfPresent) "ndf" else "capture"
-}
+internal fun resolveShareHtmlStyle(ndfPresent: Boolean): String = if (ndfPresent) "ndf" else "capture"
 
 private fun buildSharePdf(context: android.content.Context, files: List<File>, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280, images: ImageSet = ImageSet.ORIGINALES): File? = runCatching {
     val doc = android.graphics.pdf.PdfDocument()
@@ -684,7 +681,7 @@ internal fun buildShareHtml(
         rawSections.any { sec ->
             sec.files.isNotEmpty() && sec.groupId?.let { GroupsStore.estNdf(allGroups, it) } == true
         }
-    val html = if (resolveShareHtmlStyle(Settings.shareHtmlStyle(context), ndfPresent) == "ndf") {
+    val html = if (resolveShareHtmlStyle(ndfPresent) == "ndf") {
         com.ric.scantoutv5.receipt.RecapHtml.render(
             titre = baseName.trim().ifBlank { "Récapitulatif" },
             sections = htmlSections,
@@ -904,16 +901,17 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
 @Composable
 private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDismiss: () -> Unit, onRenamed: (File) -> Unit, refreshSuggestions: (() -> List<Suggestion>)? = null) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     // Nom NDF proposé (AAAA-MM-JJ_LIEU) : UNIQUEMENT pour une capture détectée NDF, et seulement
     // pré-rempli — jamais imposé. La date de la capture sert de repli quand l'OCR n'en porte pas.
     val texteOcr = remember(file.absolutePath) { ocrTextOf(context, file) }
+    fun datePhoto(): java.time.LocalDate? = runCatching {
+        java.time.Instant.ofEpochMilli(CapturesStore.photoTime(file))
+            .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+    }.getOrNull()
     val proposition = remember(file.absolutePath, texteOcr) {
         if (texteOcr != null && com.ric.scantoutv5.receipt.texteEstNdf(texteOcr)) {
-            val datePhoto = runCatching {
-                java.time.Instant.ofEpochMilli(CapturesStore.photoTime(file))
-                    .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
-            }.getOrNull()
-            com.ric.scantoutv5.receipt.NdfName.proposer(texteOcr, datePhoto)
+            com.ric.scantoutv5.receipt.NdfName.nomAuto(texteOcr, datePhoto())
         } else null
     }
     var name by remember(file.absolutePath) {
@@ -923,6 +921,8 @@ private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDis
         )
     }
     var dynSuggestions by remember(file.absolutePath) { mutableStateOf(suggestions) }
+    var nomAutoEnCours by remember(file.absolutePath) { mutableStateOf(false) }
+    var nomAutoMessage by remember(file.absolutePath) { mutableStateOf<String?>(null) }
     LaunchedEffect(file.absolutePath) {
         if (ocrTextOf(context, file).isNullOrBlank()) {
             if (ocrCaptureFile(context, file) && refreshSuggestions != null) {
@@ -937,10 +937,53 @@ private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDis
             Column {
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Nom") },
                     trailingIcon = { CopyIconButton(modifier = Modifier.size(48.dp), name) })
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (nomAutoEnCours) return@OutlinedButton
+                            nomAutoEnCours = true
+                            nomAutoMessage = null
+                            scope.launch {
+                                val propose = withContext(Dispatchers.IO) {
+                                    var texte = ocrTextOf(context, file)
+                                    if (texte.isNullOrBlank() && ocrCaptureFile(context, file)) {
+                                        texte = ocrTextOf(context, file)
+                                    }
+                                    val fiche = TicketsStore.get(context, file.name)
+                                    com.ric.scantoutv5.receipt.NdfName.nomAuto(
+                                        texte, datePhoto(), fiche?.ville, fiche,
+                                    )
+                                }
+                                if (propose != null) {
+                                    name = propose
+                                    nomAutoMessage = null
+                                } else {
+                                    nomAutoMessage = "OCR illisible ou date absente"
+                                }
+                                nomAutoEnCours = false
+                            }
+                        },
+                        enabled = !nomAutoEnCours,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(if (nomAutoEnCours) "Lecture OCR…" else "Nom auto", style = MaterialTheme.typography.labelMedium)
+                    }
+                    nomAutoMessage?.let { msg ->
+                        Text(
+                            msg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
                 if (proposition != null) {
                     Text(
                         if (name == proposition) "Nom NDF proposé (modifiable)"
-                        else "Format NDF : AAAA-MM-JJ_LIEU — proposition « $proposition »",
+                        else "Proposition « $proposition » — bouton Nom auto dans le champ",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp)
@@ -1071,18 +1114,6 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     var pdfQuality by remember { mutableStateOf(Settings.pdfQualityMaxDim(context)) }
     // Jeu d'images de l'envoi : vaut pour TOUS les formats (compressées par défaut, mémorisé).
     var images by remember { mutableStateOf(Settings.shareImageSet(context)) }
-    // Le style « Note de frais » n'est proposé que si la sélection contient au moins un fichier avec fiche NDF.
-    // NDF disponible pour le style HTML : fiche ou groupe NDF, captures + sections.
-    val ndfDispo = remember(fichiersCourants, sections) {
-        runCatching {
-            val fiches = TicketsStore.load(context).keys
-            val noms = (fichiersCourants.map { it.name } + sections.orEmpty().flatMap { sec -> sec.files.map { it.name } })
-                .distinct()
-            noms.any { it in fiches } || noms.any { GroupsStore.captureEstNdf(context, it) }
-        }.getOrDefault(false)
-    }
-    var htmlStyle by remember { mutableStateOf(resolveShareHtmlStyle(Settings.shareHtmlStyle(context), ndfDispo)) }
-    var htmlStyleOpen by remember { mutableStateOf(false) }
     var name by remember(files) { mutableStateOf(groupNameSugs.firstOrNull() ?: allSuggestions.firstOrNull()?.text ?: "captures_ocr") }
     val missingOcr = remember(fichiersCourants) { fichiersCourants.count { ocrTextOf(context, it).isNullOrBlank() } }
     var analyzeMissing by remember { mutableStateOf(true) }
@@ -1209,32 +1240,6 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
                                 label = { Text(label) },
                                 leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             )
-                        }
-                    }
-                }
-                if (format == ShareFormat.HTML) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("Style HTML", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    ExposedDropdownMenuBox(expanded = htmlStyleOpen, onExpandedChange = { htmlStyleOpen = it }) {
-                        OutlinedTextField(
-                            value = if (htmlStyle == "ndf") "Note de frais" else "Capture (résumé de groupes)",
-                            onValueChange = {},
-                            readOnly = true,
-                            singleLine = true,
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = htmlStyleOpen) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(),
-                        )
-                        ExposedDropdownMenu(expanded = htmlStyleOpen, onDismissRequest = { htmlStyleOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Capture (résumé de groupes)") },
-                                onClick = { htmlStyle = "capture"; Settings.setShareHtmlStyle(context, "capture"); htmlStyleOpen = false },
-                            )
-                            if (ndfDispo) {
-                                DropdownMenuItem(
-                                    text = { Text("Note de frais") },
-                                    onClick = { htmlStyle = "ndf"; Settings.setShareHtmlStyle(context, "ndf"); htmlStyleOpen = false },
-                                )
-                            }
                         }
                     }
                 }

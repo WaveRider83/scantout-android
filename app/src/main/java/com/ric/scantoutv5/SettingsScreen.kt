@@ -362,14 +362,9 @@ fun SettingsScreen(
                     ImageSet.entries.firstOrNull { e -> e.key == it }?.let { e -> Settings.setShareImageSet(context, e) }
                 },
             )
-            var htmlStyle by remember { mutableStateOf(Settings.shareHtmlStyle(context)) }
-            SettingChoice(
-                title = "Style de la page HTML",
-                subtitle = "Rendu des groupes exportés",
-                options = listOf("capture" to "Capture", "ndf" to "Nouvelle fiche"),
-                selected = htmlStyle,
-                onSelect = { htmlStyle = it; Settings.setShareHtmlStyle(context, it) },
-            )
+            // Style de page HTML retiré (décision Ric 21/12/2026) : le format NDF s'applique
+            // automatiquement dès que la sélection contient des fiches / un groupe NDF
+            // (resolveShareHtmlStyle, côté buildShareHtml). Plus de choix utilisateur à mémoriser.
             var pdfLayout by remember { mutableStateOf(Settings.pdfLayout(context)) }
             SettingChoice(
                 title = "Mise en page PDF",

@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.ric.scantoutv5.receipt.Categorie
 import com.ric.scantoutv5.receipt.DetectionNdf
 import com.ric.scantoutv5.receipt.NdfGroupe
 import com.ric.scantoutv5.receipt.NdfName
@@ -279,9 +280,12 @@ object NdfAuto {
         if (fiche == null) {
             val f = File(CapturesStore.scansDir(context), captureName)
             if (!f.isFile) return@withContext captureName
-            return@withContext analyserCapture0(context, f, backfill = true)?.nom ?: captureName
+            val r = analyserCapture0(context, f, backfill = true) ?: return@withContext captureName
+            // Nom déjà au format NDF mais daté d'une mauvaise lecture : réalignement explicite.
+            return@withContext if (NdfName.estNomNdf(r.nom)) realignerNomNdf(context, r.nom, r.fiche) else r.nom
         }
-        if (NdfName.estNomNdf(captureName)) return@withContext captureName
+        // Nom déjà au format NDF : seulement réaligné s'il porte une date/lieu mal lus (idempotent).
+        if (NdfName.estNomNdf(captureName)) return@withContext realignerNomNdf(context, captureName, fiche)
         if (!AutoRename.estNomAuto(captureName)) return@withContext captureName
         val texte = OcrSelectionStore.textOf(context, captureName) ?: run {
             val f = File(CapturesStore.scansDir(context), captureName)
@@ -302,11 +306,16 @@ object NdfAuto {
      * - nom manuel jamais renommé, capture refusée jamais reprise.
      * Idempotent. Action explicite (bouton, partage HTML, dialogue d'actualisation) : jamais
      * gatée par `docDetectMode` — OFF ne coupe que l'analyse automatique post-capture.
+     *
+     * @param realigner vrai **uniquement sur action explicite** (bouton Analyser, partage HTML) :
+     *   un nom déjà au format NDF mais daté d'une mauvaise lecture OCR est réaligné et sa fiche
+     *   mise à jour depuis l'OCR ([realignerNomNdf]). L'ouverture de l'écran ne réaligne pas.
      * Retourne le nombre de captures analysées et les renommages effectués.
      */
     suspend fun actualiserGroupe(
         context: Context,
         groupId: String,
+        realigner: Boolean = false,
         onProgress: ((Int, Int, String) -> Unit)? = null,
     ): ResultatActualisationNdf = withContext(ndfDispatcher) {
         val appCtx = context.applicationContext
@@ -320,7 +329,13 @@ object NdfAuto {
         val refuses = NdfDetectStore.load(appCtx)
             .filterValues { it.statut == StatutNdf.REFUS }
             .keys
-        val aFaire = aActualiser(presentes, fiches, refuses)
+        val aFaireBase = aActualiser(presentes, fiches, refuses)
+        val aRealigner = if (realigner) {
+            val textes = OcrSelectionStore.allTexts(appCtx)
+            val dates = presentes.associateWith { datePhotoFichier(File(dir, it)) }
+            aRealigner(presentes, fiches, textes, dates) - aFaireBase.toSet()
+        } else emptyList()
+        val aFaire = aFaireBase + aRealigner
         if (aFaire.isEmpty()) {
             android.util.Log.d("ScantoutNdf", "actualisation NDF groupe $groupId: 0 capture(s), 0 renommée(s)")
             return@withContext ResultatActualisationNdf(0, emptyMap())
@@ -381,7 +396,7 @@ object NdfAuto {
             ShareProgress.start("Actualisation NDF…", 0)
             var res: ResultatActualisationNdf? = null
             try {
-                res = actualiserGroupe(appCtx, groupId) { d, total, nom ->
+                res = actualiserGroupe(appCtx, groupId, realigner = true) { d, total, nom ->
                     ShareProgress.update(
                         d,
                         if (nom.isNotBlank()) "Analyse NDF : $nom" else "Actualisation NDF",
@@ -469,6 +484,22 @@ object NdfAuto {
     }
 
     /**
+     * Captures d'un groupe NDF dont le nom est **déjà au format NDF** mais porte une date ou un
+     * lieu mal lus par l'OCR : réalignement proposé sur action explicite seulement. Pure, aucun
+     * accès disque (les textes et dates photo sont fournis par l'appelant).
+     */
+    internal fun aRealigner(
+        pages: Collection<String>,
+        fiches: Map<String, TicketFiche>,
+        textes: Map<String, String?>,
+        datesPhoto: Map<String, java.time.LocalDate?>,
+    ): List<String> = pages.distinct().filter { nom ->
+        val fiche = fiches[nom] ?: return@filter false
+        NdfName.estNomNdf(nom) &&
+            NdfName.propositionCorrigee(nom, textes[nom], datesPhoto[nom], fiche.ville) != null
+    }
+
+    /**
      * Créations de captures **hors caméra** (import, dérivé « Nouvelle capture ») : dans un
      * groupe NDF, déclenche le même chemin que la caméra (fiche auto + renommage). Hors groupe
      * NDF, sans effet. C'est le **seul** chemin soumis au gate `docDetectMode` : OFF = silence
@@ -536,6 +567,41 @@ object NdfAuto {
             }
         }
         return ResultatNdf(fiche, nom)
+    }
+
+    /**
+     * Réalignement d'un couple nom NDF `AAAA-MM-JJ_LIEU` + fiche dont la date (ou le lieu) vient
+     * d'une mauvaise lecture OCR : la proposition corrigée ([NdfName.propositionCorrigee]) gagne,
+     * le fichier est renommé via [CaptureRename.rename] (propagation des stores), puis la fiche
+     * est réécrite depuis l'OCR (date, heure, lieu, ville, type, ttc). Idempotent : un nom déjà
+     * juste n'est jamais touché ; un nom hors format manuel n'arrive jamais ici.
+     */
+    private fun realignerNomNdf(context: Context, captureName: String, fiche: TicketFiche): String {
+        val texte = OcrSelectionStore.textOf(context, captureName)?.takeIf { it.isNotBlank() }
+            ?: return captureName
+        val dir = CapturesStore.scansDir(context)
+        val file = File(dir, captureName)
+        if (!file.isFile) return captureName
+        val base = NdfName.propositionCorrigee(captureName, texte, datePhotoFichier(file), fiche.ville)
+            ?: return captureName
+        val groups = GroupsStore.list(context)
+        val pris = (dir.list()?.toSet().orEmpty() + groups.flatMap { it.pages })
+            .map { NdfGroupe.baseDe(it) }.toSet()
+        val nom = NdfGroupe.nomLibre(base, pris)
+        val target = CaptureRename.rename(context, file, nom) ?: return captureName
+        val r = ReceiptParser.parse(texte)
+        val corrigee = fiche.copy(
+            date = r.date ?: fiche.date,
+            heure = r.heure ?: fiche.heure,
+            lieu = r.lieu ?: fiche.lieu,
+            ville = r.ville ?: fiche.ville,
+            type = r.type.takeIf { it.isNotBlank() && r.categorie != Categorie.A_CLASSER } ?: fiche.type,
+            ttc = r.montantTtc ?: fiche.ttc,
+        )
+        TicketsStore.put(context, target.name, corrigee)
+        bump()
+        android.util.Log.d("ScantoutNdf", "réalignement NDF $captureName -> ${target.name}")
+        return target.name
     }
 
     /**
@@ -611,8 +677,10 @@ object NdfAuto {
         WoStore.refUnique(WoStore.load(context), date)
 
     /** Date de la photo d'une capture (repli quand le ticket n'a pas de date lisible). */
-    fun datePhoto(context: Context, captureName: String): java.time.LocalDate? = runCatching {
-        val f = File(CapturesStore.scansDir(context), captureName)
+    fun datePhoto(context: Context, captureName: String): java.time.LocalDate? =
+        datePhotoFichier(File(CapturesStore.scansDir(context), captureName))
+
+    private fun datePhotoFichier(f: File): java.time.LocalDate? = runCatching {
         java.time.Instant.ofEpochMilli(CapturesStore.photoTime(f))
             .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
     }.getOrNull()

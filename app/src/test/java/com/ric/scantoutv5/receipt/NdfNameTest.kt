@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import java.time.LocalTime
 
 /**
  * Verrouille le nommage NDF `AAAA-MM-JJ_LIEU` ([NdfName]) : dates multi-formats, lieu de la
@@ -149,5 +150,113 @@ class NdfNameTest {
         assertEquals(listOf("IMG_42.jpg", "scan_1.jpg"), NdfName.horsFormat(noms))
         // l'entrée n'est pas modifiée
         assertEquals(4, noms.size)
+    }
+
+    // -------------------------------------------- dates OCR mal lues (retour S25, 21/12/2026)
+
+    private val JOUR = LocalDate.of(2026, 12, 21)
+
+    @Test
+    fun `date d'expiration de la carte ignoree - ESSO La Ciotat`() {
+        val texte = """
+            STATION ESSO des FRERES LUMIERES
+            13600 LA CIOTAT
+            Date d'expiration: 31/03/28
+            08-12-2026 14:16:12
+        """.trimIndent()
+        assertEquals(LocalDate.of(2026, 12, 8), NdfName.parseDate(texte, JOUR))
+        assertEquals(LocalTime.of(14, 16), ReceiptParser.dateHeureTicket(texte, JOUR)?.heure)
+    }
+
+    @Test
+    fun `O majuscule relu zero et heure en forme de date ignoree - Monaco`() {
+        val texte = "MONACO PARKINGS\nLE O6-11-26 A 14-04-14\nTOTAL 12,00"
+        assertEquals(LocalDate.of(2026, 11, 6), NdfName.parseDate(texte, JOUR))
+        // « A 14-04-14 » est une heure (14:04:14), jamais une date ; « 2014-04-14 » est hors fenêtre.
+        assertNull(NdfName.parseDate("A 14-04-14", JOUR))
+        assertNull(NdfName.parseDate("14-04-14", JOUR))
+    }
+
+    @Test
+    fun `Z majuscule relu deux - parking du 3 decembre`() {
+        val texte = "PARKING\nEntrée: 03.12.20Z6 08:28:13"
+        assertEquals(LocalDate.of(2026, 12, 3), NdfName.parseDate(texte, JOUR))
+    }
+
+    @Test
+    fun `ligne suivante d'une mention d'expiration ignoree aussi`() {
+        val texte = "TICKET\nDATE D'EXPIRATION\n31/03/28\n12/12/2026 09:10"
+        assertEquals(LocalDate.of(2026, 12, 12), NdfName.parseDate(texte, JOUR))
+    }
+
+    @Test
+    fun `dates futures et hors fenetre rejetees, ligne de contexte prioritaire`() {
+        assertNull(NdfName.parseDate("31/12/2027", JOUR)) // au-delà d'aujourd'hui + 1 jour
+        assertNull(NdfName.parseDate("2014-04-14", JOUR)) // hors fenêtre d'année
+        val texte = "31/05/2026\nDATE: 04/11/2026"
+        assertEquals(LocalDate.of(2026, 11, 4), NdfName.parseDate(texte, JOUR))
+    }
+
+    @Test
+    fun `la normalisation OCR ne touche pas les mots`() {
+        assertNull(NdfName.parseDate("LE BOITE 12\nTOTAL 5,00", JOUR))
+        // Un vrai jeton de date reste lu.
+        assertEquals(LocalDate.of(2026, 11, 6), NdfName.parseDate("LE O6-11-26", JOUR))
+    }
+
+    // ----------------------------------------------- nom auto (bouton de renommage)
+
+    @Test
+    fun `nom auto parking CHU`() {
+        val texte = "Nimes CHU P7\nENTREE LE 18/12/26 A 08:43\nTICKET ID :57942"
+        assertEquals("2026-12-18_CHU", NdfName.nomAuto(texte, LocalDate.of(2026, 12, 21), aujourdhui = JOUR))
+    }
+
+    @Test
+    fun `nom auto McDonald's evite le bruit OCR et prend la ville`() {
+        val avecVille = "SAT 158\nMcDonald's\n69000 LYON\nTOTAL 9,90\n04/12/2026 12:30"
+        assertEquals("2026-12-04_LYON", NdfName.nomAuto(avecVille, aujourdhui = JOUR))
+        val sansVille = "SAT 158\nMcDonald's\nTOTAL 9,90\n04/12/2026 12:30"
+        assertEquals("2026-12-04_MCDONALD", NdfName.nomAuto(sansVille, aujourdhui = JOUR))
+    }
+
+    @Test
+    fun `nom auto ESSO La Ciotat, date OCR sinon date photo`() {
+        val texte = "ESSO LA CIOTAT\n13600 LA CIOTAT\n08-12-2026 14:16:12\nTOTAL 8,58"
+        assertEquals("2026-12-08_LA-CIOTAT", NdfName.nomAuto(texte, aujourdhui = JOUR))
+        val sansDate = "ESSO LA CIOTAT\n13600 LA CIOTAT\nTOTAL 8,58"
+        assertEquals(
+            "2026-12-21_LA-CIOTAT",
+            NdfName.nomAuto(sansDate, LocalDate.of(2026, 12, 21), aujourdhui = JOUR),
+        )
+    }
+
+    @Test
+    fun `nom auto sans OCR ou sans date renvoie null`() {
+        assertNull(NdfName.nomAuto(null, null, aujourdhui = JOUR))
+        assertNull(NdfName.nomAuto("", LocalDate.of(2026, 12, 21), aujourdhui = JOUR))
+        assertNull(NdfName.nomAuto(null, LocalDate.of(2026, 12, 21), aujourdhui = JOUR))
+    }
+
+    @Test
+    fun `nom auto retombe sur le type de la fiche quand rien n'est lisible`() {
+        val fiche = TicketFiche(type = "Parking")
+        assertEquals(
+            "2026-12-04_PARKING",
+            NdfName.nomAuto("TOTAL 4,40\n04/12/2026 09:33", fiche = fiche, aujourdhui = JOUR),
+        )
+    }
+
+    @Test
+    fun `realignement d'un nom NDF mal date, idempotent et jamais sur un nom manuel`() {
+        val esso = "STATION ESSO\n13600 LA CIOTAT\nDate d'expiration: 31/03/28\n08-12-2026 14:16:12"
+        assertEquals(
+            "2026-12-08_LA-CIOTAT",
+            NdfName.propositionCorrigee("2028-03-31_LA-CIOTAT.jpg", esso, JOUR, "La Ciotat", JOUR),
+        )
+        assertNull(NdfName.propositionCorrigee("2026-12-08_LA-CIOTAT", esso, JOUR, "La Ciotat", JOUR))
+        assertNull(NdfName.propositionCorrigee("2026-12-08_LA-CIOTAT_2", esso, JOUR, "La Ciotat", JOUR))
+        assertNull(NdfName.propositionCorrigee("Facture EDF", esso, JOUR, "La Ciotat", JOUR))
+        assertNull(NdfName.propositionCorrigee("2028-03-31_LA-CIOTAT", null, null, "La Ciotat", JOUR))
     }
 }

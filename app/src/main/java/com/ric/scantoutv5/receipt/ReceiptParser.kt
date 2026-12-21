@@ -29,8 +29,28 @@ object ReceiptParser {
 
     /** Montant : 1 à 4 chiffres, séparateur décimal, délimité (pas un morceau de nombre plus long). */
     private val RE_MONTANT = Regex("(?<![\\d.,])(\\d{1,4}[.,]\\d{2})(?![\\d.,])")
-    private val RE_DATE = Regex("\\b(\\d{1,2})[/.\\-](\\d{1,2})[/.\\-](\\d{2,4})\\b")
+    /**
+     * Jeton de date, avec les **confusions OCR** courantes des chiffres : `O/o` (0), `I/l` (1),
+     * `Z/z` (2), `S/s` (5), `B` (8). Le jeton doit être isolé (ni lettre ni chiffre collé) et
+     * contenir au moins un vrai chiffre : un mot comme « BOITE » n'est jamais touché.
+     */
+    private val RE_DATE = Regex("(?<![A-Za-z0-9])([0-9OoIlZzSsB]{1,4})[./\\-]([0-9OoIlZzSsB]{1,2})[./\\-]([0-9OoIlZzSsB]{1,4})(?![A-Za-z0-9])")
     private val RE_HEURE = Regex("\\b([01]?\\d|2[0-3])[:hH]([0-5]\\d)\\b")
+
+    /** Lignes « date d'expiration / validité » : jamais la date du ticket (ni la ligne suivante). */
+    private val MOTS_EXPIRATION = listOf("EXPIR", "VALID", "VALABLE", "JUSQU'AU", "JUSQU A", "FIN DE VALIDITE")
+
+    /** Contexte qui désigne la date du ticket quand plusieurs candidats cohabitent. */
+    private val MOTS_CONTEXTE_DATE = listOf("DATE", "ENTREE", "PAIEMENT", "CDE", "DUPLICATA", "OPERATION", "ANALYSE BUDGETAIRE")
+    private val RE_CONTEXTE_LE = Regex("\\bLE\\b")
+    private val RE_CONTEXTE_HEURE = Regex("\\bA\\s*1\\d\\s*H")
+
+    /** « A 14-04-14 », « A: 14-04-14 », « à 14-04-14 » : une HEURE écrite en forme de date. */
+    private val RE_AVANT_HEURE = Regex("(?:^|[^A-Z0-9])(?:A|À|A\\s*:)\\s*$")
+
+    /** Fenêtre de plausibilité : rejette un « 2014-04-14 » isolé ou une date inventée. */
+    private const val ANNEES_AVANT = 5
+    private const val ANNEES_APRES = 1
 
     /** Le `%` est obligatoire : c'est lui qui distingue « TVA 20 % » de « TVA type 3 ». */
     private val RE_TVA = Regex("\\bTVA\\b[^\\d]{0,12}(\\d{1,2}(?:[.,]\\d+)?)\\s*%[^\\d]{0,15}(\\d{1,4}[.,]\\d{2})?")
@@ -92,7 +112,7 @@ object ReceiptParser {
 
         val lieuCand = trouverLieu(lignes)
         val montants = classerMontants(lignes)
-        val dateHeure = trouverDate(lignes)
+        val dateHeure = dateHeureTicket(lignes.joinToString("\n"))
         val tvas = trouverTva(text)
         val categorie = lieuCand?.lieu?.categorie ?: Categorie.A_CLASSER
         val sousType = if (categorie == Categorie.REPAS) slotRepas(dateHeure?.heure) else null
@@ -211,32 +231,115 @@ object ReceiptParser {
 
     // ---------------------------------------------------------------- date
 
-    private data class DateHeure(val date: LocalDate, val heure: LocalTime?)
+    internal data class DateHeure(val date: LocalDate, val heure: LocalTime?)
 
     /**
-     * Première date **valide** rencontrée, dans l'ordre du ticket. `LocalDate.of` rejette
-     * 31/02 ou 45/13 ; l'heure est prise sur la même ligne quand elle s'y trouve.
+     * Date du ticket (et heure lue sur la même ligne), **avec contexte** :
+     * 1. les jetons de date sont d'abord corrigés des confusions OCR (`O6-11-26` → `06-11-26`,
+     *    `20Z6` → `2026`) ;
+     * 2. les lignes « expiration / validité » (et la ligne suivante qui porte leur valeur) sont
+     *    ignorées ;
+     * 3. une heure en forme de date précédée de `A`/`à` (`A 14-04-14`) est ignorée ;
+     * 4. une date impossible, **future** (> demain) ou hors fenêtre `année ± [5, 1]` est rejetée ;
+     * 5. entre plusieurs candidats valides, une ligne porteuse de contexte (`DATE`, `LE `,
+     *    `ENTREE`, `PAIEMENT`, `CDE`, `DUPLICATA`, `OPERATION`, `ANALYSE BUDGETAIRE`, `A 1x h`)
+     *    gagne ; sinon l'ordre de lecture décide.
+     *
+     * `null` si aucune date plausible.
      */
-    private fun trouverDate(lignes: List<String>): DateHeure? {
-        for (ligne in lignes) {
-            for (m in RE_DATE.findAll(ligne)) {
-                val jour = m.groupValues[1].toIntOrNull() ?: continue
-                val mois = m.groupValues[2].toIntOrNull() ?: continue
-                val anneeBrute = m.groupValues[3]
-                val annee = (if (anneeBrute.length == 2) "20$anneeBrute" else anneeBrute).toIntOrNull() ?: continue
-                val date = try {
-                    LocalDate.of(annee, mois, jour)
-                } catch (e: DateTimeException) {
-                    continue
+    fun dateTicket(texte: String?, aujourdhui: LocalDate = LocalDate.now()): LocalDate? =
+        dateHeureTicket(texte, aujourdhui)?.date
+
+    internal fun dateHeureTicket(texte: String?, aujourdhui: LocalDate = LocalDate.now()): DateHeure? {
+        if (texte.isNullOrBlank()) return null
+        val lignes = texte.split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }
+        val candidats = mutableListOf<Triple<Boolean, DateHeure, Int>>() // (contexte, valeur, position)
+        var sauterSuivante = false
+        for ((i, ligne) in lignes.withIndex()) {
+            val n = normaliser(ligne)
+            val ligneDates = normaliserChiffresDates(ligne)
+            if (sauterSuivante) {
+                sauterSuivante = false
+                if (RE_DATE.containsMatchIn(ligneDates)) continue
+            }
+            if (MOTS_EXPIRATION.any { it in n }) {
+                // La valeur est sur la ligne suivante seulement si elle n'est pas déjà sur celle-ci.
+                if (!RE_DATE.containsMatchIn(ligneDates)) sauterSuivante = true
+                continue
+            }
+            val contexte = MOTS_CONTEXTE_DATE.any { it in n } ||
+                RE_CONTEXTE_LE.containsMatchIn(n) ||
+                RE_CONTEXTE_HEURE.containsMatchIn(n)
+            val ligneUp = ligneDates.uppercase(Locale.FRENCH)
+            for (m in RE_DATE.findAll(ligneDates)) {
+                if (estHeureEnFormeDate(ligneUp, m)) continue
+                val d = dateDuMatch(m, aujourdhui) ?: continue
+                val heure = RE_HEURE.find(ligneDates)?.let { h ->
+                    runCatching { LocalTime.of(h.groupValues[1].toInt(), h.groupValues[2].toInt()) }.getOrNull()
                 }
-                val h = RE_HEURE.find(ligne)
-                val heure = h?.let {
-                    runCatching { LocalTime.of(it.groupValues[1].toInt(), it.groupValues[2].toInt()) }.getOrNull()
-                }
-                return DateHeure(date, heure)
+                candidats += Triple(contexte, DateHeure(d, heure), i * 10_000 + m.range.first)
             }
         }
-        return null
+        if (candidats.isEmpty()) return null
+        val retenu = candidats.firstOrNull { it.first }
+            ?: candidats.minByOrNull { it.third }
+            ?: return null
+        return retenu.second
+    }
+
+    /** Corrige les seules confusions de chiffres dans les jetons de date ; les mots restent intacts. */
+    private fun normaliserChiffresDates(ligne: String): String =
+        RE_DATE.replace(ligne) { m ->
+            val token = m.value
+            if (token.none { it.isDigit() }) token
+            else token.map { c ->
+                when (c) {
+                    'O', 'o' -> '0'
+                    'I', 'l' -> '1'
+                    'Z', 'z' -> '2'
+                    'S', 's' -> '5'
+                    'B' -> '8'
+                    else -> c
+                }
+            }.joinToString("")
+        }
+
+    /** Vrai si le match est une heure `HH-MM-SS` précédée de `A`/`A:`/`à` (pas une date). */
+    private fun estHeureEnFormeDate(ligneUppercase: String, m: MatchResult): Boolean {
+        val g = m.groupValues
+        if (g[1].length > 2 || g[2].length > 2 || g[3].length > 2) return false
+        val hh = g[1].toIntOrNull() ?: return false
+        val mm = g[2].toIntOrNull() ?: return false
+        val ss = g[3].toIntOrNull() ?: return false
+        if (hh > 23 || mm > 59 || ss > 59) return false
+        val avant = ligneUppercase.substring(0, m.range.first)
+        return RE_AVANT_HEURE.containsMatchIn(avant)
+    }
+
+    /** Date d'un match valide et plausible (fenêtre d'année, pas plus tard que demain). */
+    private fun dateDuMatch(m: MatchResult, aujourdhui: LocalDate): LocalDate? {
+        val g1 = m.groupValues[1]
+        val g2 = m.groupValues[2]
+        val g3 = m.groupValues[3]
+        val valeurs: Triple<Int?, Int?, Int?> = if (g1.length == 4) {
+            Triple(g3.toIntOrNull(), g2.toIntOrNull(), g1.toIntOrNull())
+        } else {
+            val a = g3.toIntOrNull()?.let { if (g3.length == 2) 2000 + it else it }
+            Triple(g1.toIntOrNull(), g2.toIntOrNull(), a)
+        }
+        val jour = valeurs.first
+        val mois = valeurs.second
+        val annee = valeurs.third
+        if (jour == null || mois == null || annee == null) return null
+        if (annee !in (aujourdhui.year - ANNEES_AVANT)..(aujourdhui.year + ANNEES_APRES)) return null
+        if (annee > 2100 || annee < 2000) return null
+        val date = try {
+            LocalDate.of(annee, mois, jour)
+        } catch (e: DateTimeException) {
+            return null
+        }
+        if (date.isAfter(aujourdhui.plusDays(1))) return null
+        return date
     }
 
     /** Midi 11 h–15 h, soir ≥ 18 h ou < 2 h, sinon aucun créneau. */

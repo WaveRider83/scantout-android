@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -21,6 +23,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -145,6 +148,7 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
+            // En-tête compact sur une ligne : retour, titre + groupe, N fiches · TTC, Analyser, éditeur.
             Row(
                 Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -152,26 +156,46 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                 IconButton(onClick = onClose) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
                 }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Fiche NDF du groupe",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        data?.nomGroupe?.takeIf { it.isNotBlank() } ?: "Groupe",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    data?.nomGroupe?.takeIf { it.isNotBlank() }?.let { "NDF · $it" } ?: "Fiche NDF",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 if (data != null) {
                     Text(
                         "${totaux.nb} fiche(s) · ${euros(totaux.ttc)}",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 6.dp),
                     )
+                }
+                if (data?.estNdf == true) {
+                    FilledTonalButton(
+                        onClick = {
+                            if (!analyseEnCours) {
+                                analyseEnCours = true
+                                NdfAuto.lancerActualisationGroupe(context.applicationContext, groupId) {
+                                    analyseEnCours = false
+                                    reload++
+                                }
+                            }
+                        },
+                        enabled = !analyseEnCours,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(start = 6.dp).height(34.dp),
+                    ) {
+                        if (analyseEnCours) {
+                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Analyser", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+                    }
+                }
+                if (data != null) {
                     IconButton(onClick = { editeurGroupe = true }) {
                         Icon(Icons.Default.Edit, contentDescription = "Modifier les fiches du groupe")
                     }
@@ -194,28 +218,6 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                 )
                 return@Column
             }
-            if (data.estNdf) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    Button(
-                        onClick = {
-                            if (!analyseEnCours) {
-                                analyseEnCours = true
-                                NdfAuto.lancerActualisationGroupe(context.applicationContext, groupId) {
-                                    analyseEnCours = false
-                                    reload++
-                                }
-                            }
-                        },
-                        enabled = !analyseEnCours,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            if (analyseEnCours) "Analyse des captures en cours…"
-                            else "Analyser les captures (date + lieu) → noms",
-                        )
-                    }
-                }
-            }
             if (data.entrees.isEmpty() && data.propositions.isEmpty()) {
                 Text(
                     "Aucune capture NDF dans ce groupe.",
@@ -228,31 +230,26 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
 
             LazyColumn(Modifier.fillMaxSize()) {
                 item(key = "totaux-groupe") {
-                    Column(Modifier.padding(vertical = 4.dp)) {
-                        TotauxCard(titre = "Total du groupe", t = totaux, detailPaiement = true)
-                    }
+                    TotauxGroupeCompact(totaux)
                 }
 
-                if (data.propositions.isNotEmpty()) {
+                if (applicables.isNotEmpty()) {
                     item(key = "lot-titre") {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                "Renommage en lot (proposé)",
-                                style = MaterialTheme.typography.titleMedium,
+                                "Renommage en lot",
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                             )
-                            Text(
-                                "Format AAAA-MM-JJ_LIEU. Aucun nom n'est appliqué sans validation : " +
-                                    "cochez les captures puis « Appliquer ».",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Spacer(Modifier.weight(1f))
                             if (nonProposables > 0) {
                                 Text(
-                                    "$nonProposables capture(s) NDF sans proposition (date ou lieu illisible, " +
-                                        "ou nom déjà au format) — à renommer à la main.",
+                                    "$nonProposables à renommer à la main",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.tertiary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -312,28 +309,11 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                 }
 
                 if (data.entrees.isNotEmpty()) {
-                    item(key = "recap-titre") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "Récap du groupe",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                "${data.entrees.size} fiche(s)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
                     mois.forEach { rm ->
                         item(key = "grp-mois-${rm.mois ?: "sans-date"}") {
+                            val tm = remember(rm) { rm.totaux() }
                             Row(
-                                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -343,12 +323,11 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
                                 )
                                 Spacer(Modifier.weight(1f))
                                 Text(
-                                    "${rm.entrees.size} fiche(s)",
+                                    "${rm.entrees.size} fiche(s) · ${euros(tm.ttc)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            TotauxCard(titre = "Totaux du mois", t = rm.totaux(), detailPaiement = false)
                         }
                         items(rm.entrees, key = { "grp-${it.nom}" }) { e ->
                             LigneRecap(
@@ -458,14 +437,74 @@ private fun chargerGroupeNdf(context: android.content.Context, groupId: String):
         },
         nomsPris = nomsPris,
     )
+    // Rotations / recadrages : une seule passe par store, limitée aux captures réellement
+    // affichées (les propositions n'en dépendent pas).
+    val aAfficher = entrees.map { it.nom }.toSet()
+    val rotations = if (aAfficher.isEmpty()) emptyMap()
+        else OcrSelectionStore.loadAllRotations(context).filterKeys { it in aAfficher }
+    val crops = if (aAfficher.isEmpty()) emptyMap()
+        else OcrSelectionStore.loadAllEffectiveCrops(context).filterKeys { it in aAfficher }
     return GroupeNdfCharge(
         nomGroupe = group.name,
         entrees = entrees,
-        rotations = OcrSelectionStore.loadAllRotations(context),
-        crops = OcrSelectionStore.loadAllEffectiveCrops(context),
+        rotations = rotations,
+        crops = crops,
         propositions = propositions,
         estNdf = groupeNdf,
     )
 }
 
 private fun euros(v: Double): String = String.format(Locale.FRANCE, "%.2f €", v)
+
+private fun pourcentTaux(v: Double): String =
+    (if (v == v.toLong().toDouble()) v.toLong().toString() else String.format(Locale.FRANCE, "%.1f", v)) + " %"
+
+/** Carte de totaux compacte du groupe : TTC en tête, TVA (et détail par taux), carte / hors carte. */
+@Composable
+private fun TotauxGroupeCompact(t: TicketTotaux) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "TTC",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    euros(t.ttc),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.weight(1f))
+                if (t.sansMontant > 0) {
+                    Text(
+                        "${t.sansMontant} sans montant",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+            }
+            val detailTva = buildString {
+                append("TVA ").append(euros(t.tva))
+                t.tvaParTaux.forEach { (taux, montant) ->
+                    append(" · ").append(pourcentTaux(taux)).append(' ').append(euros(montant))
+                }
+            }
+            Text(
+                detailTva,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "Carte ${euros(t.carte)} · Hors carte ${euros(t.horsCarte)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}

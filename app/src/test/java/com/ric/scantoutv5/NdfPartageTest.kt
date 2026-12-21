@@ -75,4 +75,26 @@ class NdfPartageTest {
         val fiches = mapOf("2026-11-19_CHU.jpg" to fiche.copy(ville = "CHU"))
         assertTrue(NdfAuto.aActualiser(listOf("2026-11-19_CHU.jpg"), fiches, emptySet()).isEmpty())
     }
+
+    @Test
+    fun ticketEssonMalDate_realignementSurActionExplicite() {
+        val texte = listOf(
+            "STATION ESSO",
+            "13600 LA CIOTAT",
+            "Date d'expiration: 31/03/28",
+            "08-12-2026 14:16:12",
+        ).joinToString("\n")
+        val fiche = ticketFromRecord(ReceiptParser.parse(texte)).copy(date = LocalDate.of(2028, 3, 31))
+        val fiches = mapOf("2028-03-31_LA-CIOTAT.jpg" to fiche)
+        val textes = mapOf("2028-03-31_LA-CIOTAT.jpg" to texte)
+        val dates = mapOf<String, LocalDate?>("2028-03-31_LA-CIOTAT.jpg" to LocalDate.of(2026, 12, 21))
+        // Nom déjà au format mais daté d'une mauvaise lecture : retenu par le réalignement explicite.
+        assertEquals(
+            listOf("2028-03-31_LA-CIOTAT.jpg"),
+            NdfAuto.aRealigner(fiches.keys, fiches, textes, dates),
+        )
+        // Une fois au bon nom, plus rien à réaligner (idempotent).
+        val corrigees = mapOf("2026-12-08_LA-CIOTAT.jpg" to fiche.copy(date = LocalDate.of(2026, 12, 8)))
+        assertTrue(NdfAuto.aRealigner(corrigees.keys, corrigees, textes, dates).isEmpty())
+    }
 }
