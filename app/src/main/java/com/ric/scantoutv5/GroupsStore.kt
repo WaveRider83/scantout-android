@@ -212,6 +212,10 @@ object GroupsStore {
     fun setNdf(context: Context, id: String, ndf: Boolean) {
         val (groups, active) = loadRaw(context)
         persist(context, groups.map { if (it.id == id) it.copy(ndf = ndf) else it })
+        // Groupe déclaré NDF ⇒ rattrapage des captures déjà présentes (sous-arbre compris) :
+        // fiche NDF + nom AAAA-MM-JJ_VILLE d'office. Best-effort : ne bloque ni l'UI ni l'écriture.
+        if (ndf) runCatching { NdfAuto.surGroupeNdf(context, id) }
+            .onFailure { android.util.Log.w("ScantoutNdf", "backfill NDF non lancé pour $id", it) }
     }
 
     /**

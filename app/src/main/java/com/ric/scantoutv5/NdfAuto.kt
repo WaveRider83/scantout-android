@@ -215,7 +215,7 @@ object NdfAuto {
      * Pause/reprise : on attend que la priorité utilisateur retombe avant l'OCR, puis **une seconde
      * fois** avant d'écrire la fiche — une capture prise ou ouverte entre-temps reste prioritaire.
      */
-    suspend fun analyserCapture(context: Context, file: File): TicketFiche? = withContext(ndfDispatcher) {
+    suspend fun analyserCapture(context: Context, file: File, backfill: Boolean = false): TicketFiche? = withContext(ndfDispatcher) {
         ForegroundGate.awaitResume("ndf")
         val groupeNdf = GroupsStore.captureEstNdf(context, file.name)
         val texte = OcrSelectionStore.textOf(context, file.name)
@@ -225,7 +225,61 @@ object NdfAuto {
                 OcrSelectionStore.textOf(context, file.name)
             }
             ?: if (groupeNdf) "" else return@withContext null
-        detecterTexte(context, file.name, texte, forceNdf = groupeNdf)
+        detecterTexte(context, file.name, texte, forceNdf = groupeNdf, backfill = backfill)
+    }
+
+    /**
+     * **Rattrapage NDF d'un groupe** : quand un groupe est déclaré NDF (ou qu'on ouvre sa fiche
+     * NDF — groupes déjà déclarés avant ce build), ses captures déjà présentes n'avaient
+     * jamais suivi le chemin forcé et restaient sans fiche ni nom NDF à vie.
+     *
+     * Pour chaque capture du **sous-arbre** (groupe + descendants), présente sur disque, sans
+     * fiche et non refusée ([NdfGroupe.aRattraper]) : relance [analyserCapture] sur le thread
+     * unique de détection (`backfill = true`) ⇒ OCR forcé, fiche `EN_COURS` même si le
+     * classifieur ne reconnaît pas un ticket, date du ticket (repli date photo), renommage
+     * `AAAA-MM-JJ_VILLE` **des seuls noms automatiques** (un nom choisi à la main reste en
+     * proposition dans « Renommage en lot »).
+     *
+     * Idempotent : une capture avec fiche ou refusée n'est jamais reprise (aucune boucle).
+     * Le gate unique `docDetectMode != OFF` reste souverain : OFF = silence total.
+     */
+    fun surGroupeNdf(context: Context, groupId: String) {
+        val appCtx = context.applicationContext
+        if (Settings.docDetectMode(appCtx) == Settings.DOC_DETECT_OFF) return
+        detectionScope.launch {
+            try {
+                val groupe = GroupsStore.byId(appCtx, groupId) ?: return@launch
+                val pages = (groupe.pages + GroupsStore.subtree(appCtx, groupId).flatMap { it.second.pages })
+                    .distinct()
+                val dir = CapturesStore.scansDir(appCtx)
+                val presentes = pages.filter { File(dir, it).isFile }
+                val fiches = TicketsStore.load(appCtx)
+                val refuses = NdfDetectStore.load(appCtx)
+                    .filterValues { it.statut == StatutNdf.REFUS }
+                    .keys
+                val aFaire = NdfGroupe.aRattraper(presentes, fiches, refuses)
+                android.util.Log.d("ScantoutNdf", "backfill NDF groupe $groupId: ${aFaire.size} capture(s)")
+                if (aFaire.isEmpty()) return@launch
+                ForegroundGate.awaitResume("ndf")
+                val t0 = System.currentTimeMillis()
+                BackgroundWork.begin("ndf")
+                try {
+                    for (nom in aFaire) {
+                        val f = File(dir, nom)
+                        if (!f.isFile) continue
+                        try {
+                            analyserCapture(appCtx, f, backfill = true)
+                        } catch (e: Exception) {
+                            android.util.Log.w("ScantoutNdf", "backfill NDF échoué pour $nom", e)
+                        }
+                    }
+                } finally {
+                    BackgroundWork.end("ndf", System.currentTimeMillis() - t0)
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("ScantoutNdf", "backfill NDF échoué pour le groupe $groupId", e)
+            }
+        }
     }
 
     /**
@@ -266,6 +320,7 @@ object NdfAuto {
         captureName: String,
         texte: String,
         forceNdf: Boolean = false,
+        backfill: Boolean = false,
     ): TicketFiche? {
         // Fiche déjà créée (ou refusée) : on ne réécrit jamais par-dessus le travail de l'utilisateur.
         if (TicketsStore.has(context, captureName)) return null
@@ -274,16 +329,19 @@ object NdfAuto {
         if (!detection.estTicket && !forceNdf) return null
         ForegroundGate.awaitResume("ndf")
         // Une seule classification + un seul parse pour créer la fiche : l'OCR n'est pas relancé.
+        // Date du ticket lue par ReceiptParser.parse même quand le classifieur dit non (groupe
+        // NDF) ; repli date de la photo si le ticket n'en porte pas.
         // Réf. externe : n° de WO du rapport d'intervention déposé pour la date de la fiche.
         val base = ticketFromRecord(ReceiptParser.parse(texte))
         val date = base.date ?: datePhoto(context, captureName)
         val fiche = base.copy(
             statut = StatutFiche.EN_COURS,
             refExterne = base.refExterne ?: refAuto(context, date),
+            date = date,
         )
         ecrireFiche(context, captureName, fiche)
         if (forceNdf) {
-            renommerAuto(context, captureName, texte, fiche)?.let { nouveau ->
+            renommerAuto(context, captureName, texte, fiche, nomsAutoSeuls = backfill)?.let { nouveau ->
                 android.util.Log.d("ScantoutNdf", "renommage auto NDF $captureName -> $nouveau")
             }
         }
@@ -297,8 +355,16 @@ object NdfAuto {
      * `tickets.json`, `ocr_selection.json`). Nom déjà au format ou date+lieu introuvables ⇒
      * aucun renommage.
      */
-    private fun renommerAuto(context: Context, captureName: String, texte: String, fiche: TicketFiche): String? {
+    private fun renommerAuto(
+        context: Context,
+        captureName: String,
+        texte: String,
+        fiche: TicketFiche,
+        nomsAutoSeuls: Boolean = false,
+    ): String? {
         if (NdfName.estNomNdf(captureName)) return null
+        // Rattrapage : jamais de renommage automatique d'un nom choisi à la main.
+        if (nomsAutoSeuls && !AutoRename.estNomAuto(captureName)) return null
         val dir = CapturesStore.scansDir(context)
         val file = File(dir, captureName)
         if (!file.isFile) return null

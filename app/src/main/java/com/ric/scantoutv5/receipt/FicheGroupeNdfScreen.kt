@@ -46,6 +46,7 @@ import com.ric.scantoutv5.AppToast
 import com.ric.scantoutv5.CaptureRename
 import com.ric.scantoutv5.CapturesStore
 import com.ric.scantoutv5.GroupsStore
+import com.ric.scantoutv5.NdfAuto
 import com.ric.scantoutv5.NdfDetectStore
 import com.ric.scantoutv5.OcrSelectionStore
 import com.ric.scantoutv5.StatutNdf
@@ -82,8 +83,11 @@ import java.util.Locale
  * Le crayon de l'en-tête ouvre l'éditeur des fiches du groupe ([TicketFicheScreen] en mode
  * `groupId`) : c'est là que s'éditent/changent de statut **toutes** les fiches d'un coup.
  *
- * Aucune analyse OCR n'est lancée ici, aucune fiche n'est créée ni supprimée : cet écran lit et
- * ne propose que le renommage, sur validation.
+ * **Rattrapage** : quand le groupe est NDF, l'écran déclenche [NdfAuto.surGroupeNdf] à
+ * l'ouverture — les captures déjà présentes (dont celles d'un groupe déclaré NDF avant le
+ * rattrapage) reçoivent leur fiche NDF et leur nom, sans double traitement (une capture avec
+ * fiche ou refusée n'est jamais reprise). Cet écran lui-même lit et ne propose que le
+ * renommage en lot, sur validation.
  */
 @Composable
 fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
@@ -97,7 +101,17 @@ fun FicheGroupeNdfScreen(groupId: String, onClose: () -> Unit) {
     var editeurGroupe by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf(false) }
 
-    LaunchedEffect(groupId, reload) {
+    // Rattrapage NDF (fiche + nom des captures déjà présentes) quand le groupe est déclaré NDF.
+    // [NdfAuto.revision] change dès qu'une fiche ou un nom automatisé arrive (backfill en fond) :
+    // l'écran se recharge alors sans action utilisateur.
+    val revisionNdf = NdfAuto.revision
+    LaunchedEffect(groupId, revisionNdf) {
+        val appCtx = context.applicationContext
+        val ndf = withContext(Dispatchers.IO) { GroupsStore.estNdf(appCtx, groupId) }
+        if (ndf) NdfAuto.surGroupeNdf(appCtx, groupId)
+    }
+
+    LaunchedEffect(groupId, reload, revisionNdf) {
         chargement = true
         val resultat = withContext(Dispatchers.IO) { chargerGroupeNdf(context, groupId) }
         chargee = resultat

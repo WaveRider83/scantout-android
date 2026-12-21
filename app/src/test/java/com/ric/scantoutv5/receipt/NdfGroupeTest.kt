@@ -50,6 +50,32 @@ class NdfGroupeTest {
         assertEquals(listOf("a.jpg", "b.jpg"), perimetre)
     }
 
+    // ---------------------------------------------------------------- rattrapage
+
+    @Test
+    fun aRattraper_sansFicheEtNonRefusee_ordreConserve() {
+        val pages = listOf("a.jpg", "b.jpg", "c.jpg", "d.jpg")
+        val fiches = mapOf("a.jpg" to fiche, "d.jpg" to fiche)
+        val refuses = setOf("c.jpg")
+        assertEquals(listOf("b.jpg"), NdfGroupe.aRattraper(pages, fiches, refuses))
+    }
+
+    @Test
+    fun aRattraper_refusExcluEtFicheExistanteExclue() {
+        val pages = listOf("refus.jpg", "fiche.jpg", "scan_1.jpg", "scan_2.jpg")
+        val fiches = mapOf("fiche.jpg" to fiche)
+        val refuses = setOf("refus.jpg")
+        assertEquals(listOf("scan_1.jpg", "scan_2.jpg"), NdfGroupe.aRattraper(pages, fiches, refuses))
+        // rien à faire ⇒ liste vide (idempotent : rien ne boucle)
+        assertTrue(NdfGroupe.aRattraper(emptyList(), fiches, refuses).isEmpty())
+    }
+
+    @Test
+    fun aRattraper_doublonsDuSousArbre_elimines() {
+        val pages = listOf("x.jpg", "x.jpg", "y.jpg")
+        assertEquals(listOf("x.jpg", "y.jpg"), NdfGroupe.aRattraper(pages, emptyMap(), emptySet()))
+    }
+
     // ------------------------------------------------------------------ propositions
 
     @Test

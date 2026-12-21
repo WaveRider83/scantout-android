@@ -60,4 +60,24 @@ class AutoRenameTest {
     fun `un SN vide n'est jamais present`() {
         assertFalse(AutoRename.slugCarriesSn("atelier-nord", ""))
     }
+
+    // ------------------------------------------------------------ nom automatique
+
+    @Test
+    fun `noms automatiques reconnus`() {
+        assertTrue(AutoRename.estNomAuto("scan_1766000000.jpg"))
+        assertTrue(AutoRename.estNomAuto("IMG_0421.jpg"))
+        assertTrue(AutoRename.estNomAuto("ndf-decembre_261221-1834.jpg"))
+        assertTrue(AutoRename.estNomAuto("ndf-decembre_261221-1834_2.jpg"))
+        assertTrue(AutoRename.estNomAuto("atelier-nord_${sn}_261219-1530.jpg"))
+    }
+
+    @Test
+    fun `noms choisis a la main ne sont pas automatiques`() {
+        assertFalse(AutoRename.estNomAuto("2026-11-02_NIMES-FRANCE.jpg"))
+        assertFalse(AutoRename.estNomAuto("2026-12-18_CHU.jpg"))
+        assertFalse(AutoRename.estNomAuto("Facture EDF.jpg"))
+        assertFalse(AutoRename.estNomAuto("ticket-restaurant.jpg"))
+        assertFalse(AutoRename.estNomAuto("scan.jpg"))
+    }
 }

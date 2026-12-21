@@ -52,13 +52,25 @@ object AutoRename {
     fun slugCarriesSn(slug: String, sn: String): Boolean =
         sn.isNotBlank() && slug.split('-').any { it.equals(sn, ignoreCase = true) }
 
+    /**
+     * Vrai si [nom] est un nom **automatique** (généré par l'application) : `scan_*`, `img_*`,
+     * `photo_*`… ou `<groupe>_[SN_]yyMMdd-HHmm[_n]`. Un nom choisi à la main (ex.
+     * `2026-11-02_NIMES-FRANCE.jpg`, `Facture EDF.jpg`) ne doit jamais être écrasé par un
+     * renommage automatique — le rattrapage NDF s'en sert pour ne renommer que ces noms-là et
+     * laisser les autres en proposition dans « Renommage en lot ».
+     */
+    fun estNomAuto(nom: String): Boolean {
+        val cur = nom.substringBeforeLast('.', nom).trim()
+        return defaultName.matches(cur) || autoName.matches(cur)
+    }
+
     /** Renomme si pertinent. Retourne le nouveau fichier, ou null si inchangé/ignoré. */
     fun maybeRename(context: Context, file: File): File? {
         if (file.parentFile == null) return null
         val group = GroupsStore.groupsOf(context, file.name).firstOrNull() ?: return null
         val slugG = slug(group.name).ifBlank { return null }
         val cur = file.nameWithoutExtension
-        if (!defaultName.matches(cur) && !autoName.matches(cur)) return null
+        if (!estNomAuto(cur)) return null
         // Le SN appartient au GROUPE : une liaison validée fait foi pour toutes ses captures,
         // même celles où l'OCR n'a rien lu. À défaut, on retombe sur la lecture de la page.
         val sn = SnLinkStore.snOf(context, group.id)

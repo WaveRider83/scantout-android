@@ -59,6 +59,21 @@ object NdfGroupe {
     }
 
     /**
+     * Captures du groupe **à rattraper** quand il est déclaré NDF : celles qui n'ont encore
+     * aucune fiche ([fiches] ne les contient pas) et qui n'ont pas été refusées explicitement
+     * ([refuses]). Ordre reçu conservé, doublons éliminés (une page peut apparaître dans
+     * plusieurs groupes du sous-arbre).
+     *
+     * Une capture avec fiche ou refusée n'est **jamais** reprise : le rattrapage est idempotent,
+     * il ne peut pas boucler ni écraser un refus ou un travail utilisateur.
+     */
+    fun aRattraper(
+        pages: Collection<String>,
+        fiches: Map<String, TicketFiche>,
+        refuses: Set<String>,
+    ): List<String> = pages.filter { !fiches.containsKey(it) && !refuses.contains(it) }.distinct()
+
+    /**
      * Une proposition par capture, dans l'ordre reçu.
      *
      * @param nomsPris bases de noms déjà occupées (fichiers du dossier `scans/`, captures du
