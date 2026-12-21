@@ -22,11 +22,13 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -42,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -381,6 +384,49 @@ fun SettingsScreen(
                 selected = pdfQuality,
                 onSelect = { pdfQuality = it; Settings.setPdfQualityMaxDim(context, it.toInt()) },
             )
+
+            SectionTitle("Notes de frais")
+            var motifWo by remember { mutableStateOf(Settings.woRefPattern(context)) }
+            var motifMsg by remember { mutableStateOf<String?>(null) }
+            var motifErreur by remember { mutableStateOf(false) }
+            Card(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = motifWo,
+                        onValueChange = { motifWo = it; motifMsg = null; motifErreur = false },
+                        label = { Text("Motif de référence PDF") },
+                        placeholder = { Text(WoReport.MOTIF_DEFAUT, fontFamily = FontFamily.Monospace) },
+                        supportingText = { Text("vide = motif par défaut (WOFR-00012345 / WOFR_00012345)") },
+                        isError = motifErreur,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            if (Settings.setWoRefPattern(context, motifWo)) {
+                                motifWo = Settings.woRefPattern(context)
+                                motifErreur = false
+                                motifMsg = if (motifWo.isEmpty()) "Motif par défaut rétabli" else "Motif enregistré"
+                            } else {
+                                motifErreur = true
+                                motifMsg = "Motif invalide : regex impossible à compiler, ancien motif conservé"
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Enregistrer") }
+                    motifMsg?.let { m ->
+                        Text(
+                            m,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (motifErreur) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
 
             // Pas de section « Publication » : « Export local », plus bas, est deja la seule
             // maison de ces deux reglages (dossier, images exportees, synchronisation a

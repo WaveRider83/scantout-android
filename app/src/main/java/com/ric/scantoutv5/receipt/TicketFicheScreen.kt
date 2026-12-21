@@ -21,6 +21,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Save
+import android.widget.Toast
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -38,6 +40,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,8 +59,10 @@ import com.ric.scantoutv5.OcrSelectionStore
 import com.ric.scantoutv5.StatutNdf
 import com.ric.scantoutv5.TicketImageZoom
 import com.ric.scantoutv5.TicketsStore
+import com.ric.scantoutv5.WoRapport
 import com.ric.scantoutv5.WoStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalTime
@@ -201,6 +206,17 @@ fun TicketFicheScreen(
         dirty = false
     }
 
+    /** Choix explicite d'un WO proposé : référence remplie ET fiche sauvegardée tout de suite. */
+    fun appliquerRef(name: String, wo: String) {
+        val fiche = fiches[name] ?: return
+        val next = fiches + (name to fiche.copy(refExterne = wo))
+        fiches = next
+        TicketsStore.putAll(context, next)
+        champsDirty.forEach { n -> CaptureNotes.save(context, n, champsParCapture[n].orEmpty()) }
+        champsDirty = emptySet()
+        dirty = false
+    }
+
     /**
      * Fermeture = contrôle humain : les fiches affichées passent « en cours » → « dispo » (aucune
      * écriture pour une capture qui n'a pas de fiche). Aucune création de fiche ici.
@@ -332,6 +348,7 @@ fun TicketFicheScreen(
                                     champsParCapture = champsParCapture + (name to nouveaux)
                                     champsDirty = champsDirty + name
                                 },
+                                onChoisirRef = { wo -> appliquerRef(name, wo) },
                             ) { maj ->
                                 fiches = fiches + (name to maj)
                                 dirty = true
@@ -381,8 +398,13 @@ private fun FicheEditor(
     fiche: TicketFiche,
     champs: List<TicketChamp>,
     onChampsChange: (List<TicketChamp>) -> Unit,
+    onChoisirRef: (String) -> Unit = {},
     onChange: (TicketFiche) -> Unit,
 ) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var candidatsWo by remember { mutableStateOf<List<WoRapport>?>(null) }
+    var infoWo by remember { mutableStateOf<String?>(null) }
     // États texte locaux pour les champs numériques/dates : permettent une saisie libre sans
     // perdre les caractères intermédiaires d'une valeur encore incomplète. Initialisés une seule
     // fois par composition (l'éditeur est encadré par key(captureName)), pas re-keyés sur la
@@ -509,6 +531,76 @@ private fun FicheEditor(
             label = { Text("Référence externe") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             trailingIcon = copieSiVide(fiche.refExterne.orEmpty(), "Référence"),
         )
+        val dateRef = fiche.date
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                enabled = dateRef != null,
+                onClick = {
+                    infoWo = null
+                    scope.launch {
+                        val cands = withContext(Dispatchers.IO) {
+                            runCatching { WoStore.candidats(WoStore.load(ctx), dateRef) }.getOrDefault(emptyList())
+                        }
+                        when {
+                            cands.isEmpty() -> infoWo = "Aucun WOFR à cette date"
+                            cands.size == 1 -> {
+                                onChoisirRef(cands[0].wo)
+                                Toast.makeText(ctx, "Référence liée : ${cands[0].wo}", Toast.LENGTH_SHORT).show()
+                            }
+                            else -> candidatsWo = cands
+                        }
+                    }
+                },
+            ) { Text("Chercher dans les PDF") }
+            infoWo?.let { m ->
+                Text(
+                    m,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        candidatsWo?.let { cands ->
+            val rappel = listOfNotNull(
+                listOfNotNull(fiche.date?.toString(), fiche.heure?.toString()).joinToString(" ").takeIf { it.isNotBlank() },
+                fiche.lieu,
+                fiche.ttc?.let { euros(it) },
+            ).joinToString(" · ")
+            AlertDialog(
+                onDismissRequest = { candidatsWo = null },
+                title = { Text("${cands.size} rapport(s) WO au ${fiche.date ?: "?"}") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (rappel.isNotBlank()) {
+                            Text(rappel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                        cands.forEach { r ->
+                            val ligne = listOfNotNull(
+                                r.wo,
+                                r.date ?: "date ?",
+                                r.rapport?.let { "rapport $it" } ?: "rapport ?",
+                                r.pdf,
+                            ).joinToString(" · ")
+                            Text(
+                                ligne,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        candidatsWo = null
+                                        onChoisirRef(r.wo)
+                                        Toast.makeText(ctx, "Référence liée : ${r.wo}", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .padding(vertical = 8.dp),
+                            )
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { candidatsWo = null }) { Text("Annuler") } },
+            )
+        }
         OutlinedTextField(
             value = fiche.noteAnomalie.orEmpty(),
             onValueChange = { onChange(fiche.copy(noteAnomalie = it.takeIf { v -> v.isNotBlank() })) },

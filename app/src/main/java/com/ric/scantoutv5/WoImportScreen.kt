@@ -25,6 +25,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,6 +74,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
         analyse = true
         message = null
         erreurs = emptyList()
+        val motif = Settings.woRefPatternEffectif(context)
         val echecs = ArrayList<String>()
         var ajoutes = 0
         for ((i, u) in uris.withIndex()) {
@@ -81,7 +83,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
                 runCatching {
                     val nom = nomAffiche(context, u) ?: "PDF"
                     val texte = PdfOcr.texte(context, u, nom)
-                    val ext = texte?.let { WoReport.extraire(it, nom) }
+                    val ext = texte?.let { WoReport.extraire(it, nom, motif) }
                     val wo = ext?.wo
                     if (wo == null) {
                         echecs.add("$nom : n° WO introuvable")
@@ -102,15 +104,57 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
             }
             if (res != null) ajoutes++
         }
-        val liees = withContext(Dispatchers.IO) {
-            runCatching { WoStore.lierFiches(context) }.getOrDefault(0)
+        val (liees, aChoisir) = withContext(Dispatchers.IO) {
+            val l = runCatching { WoStore.lierFiches(context) }.getOrDefault(0)
+            val k = compterAClotter(context)
+            l to k
         }
         rapports = withContext(Dispatchers.IO) { WoStore.load(context) }
         erreurs = echecs
-        message = buildString {
-            append("$ajoutes rapport(s) ajouté(s)")
-            if (liees > 0) append(" · $liees fiche(s) NDF liée(s)")
+        message = messageRecap(ajoutes, liees, aChoisir)
+        progression = ""
+        analyse = false
+    }
+
+    suspend fun relire() {
+        analyse = true
+        message = null
+        erreurs = emptyList()
+        val motif = Settings.woRefPatternEffectif(context)
+        val pdfs = withContext(Dispatchers.IO) {
+            WoStore.dossier(context).listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".pdf", ignoreCase = true) }
+                ?.sortedBy { it.name }
+                .orEmpty()
         }
+        val actuels = withContext(Dispatchers.IO) { WoStore.load(context).toMutableList() }
+        val echecs = ArrayList<String>()
+        var relus = 0
+        for ((i, f) in pdfs.withIndex()) {
+            progression = "${i + 1}/${pdfs.size} · relecture…"
+            val ext = withContext(Dispatchers.IO) {
+                runCatching {
+                    val texte = PdfOcr.texte(context, Uri.fromFile(f), f.name)
+                    texte?.let { WoReport.extraire(it, f.name, motif) }
+                }.getOrNull()
+            }
+            val wo = ext?.wo
+            if (wo == null) {
+                echecs.add("${f.name} : n° WO introuvable avec le motif actuel")
+                continue
+            }
+            actuels.removeAll { it.pdf == f.name || it.wo.equals(wo, ignoreCase = true) }
+            actuels.add(WoRapport(wo = wo, date = ext.date?.toString(), pdf = f.name, rapport = ext.rapport))
+            relus++
+        }
+        val (liees, aChoisir) = withContext(Dispatchers.IO) {
+            runCatching { WoStore.remplacer(context, actuels) }
+            val l = runCatching { WoStore.lierFiches(context) }.getOrDefault(0)
+            l to compterAClotter(context)
+        }
+        rapports = withContext(Dispatchers.IO) { WoStore.load(context) }
+        erreurs = echecs
+        message = messageRecap(relus, liees, aChoisir, verbe = "relu(s)")
         progression = ""
         analyse = false
     }
@@ -157,6 +201,16 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
                     enabled = !analyse,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(if (analyse) "Analyse en cours…" else "Ajouter des PDF") }
+                OutlinedButton(
+                    onClick = { scope.launch { relire() } },
+                    enabled = !analyse,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Relire les PDF avec le motif") }
+                Text(
+                    "Motif courant : ${Settings.woRefPatternEffectif(context)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (analyse) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -219,6 +273,18 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
             dismissButton = { TextButton(onClick = { aSupprimer = null }) { Text("Annuler") } },
         )
     }
+}
+
+private fun messageRecap(n: Int, liees: Int, aChoisir: Int, verbe: String = "ajouté(s)"): String = buildString {
+    append("$n rapport(s) $verbe · $liees fiche(s) NDF liée(s)")
+    if (aChoisir > 0) append(" · $aChoisir fiche(s) avec plusieurs WO ce jour-là à choisir")
+}
+
+/** Fiches sans réf. dont la date a au moins deux rapports WO (à choisir dans la fiche NDF). */
+private fun compterAClotter(context: Context): Int {
+    val fiches = TicketsStore.load(context)
+    val rapports = WoStore.load(context)
+    return WoStore.fichesAClotter(fiches, rapports) { nom, f -> f.date ?: NdfAuto.datePhoto(context, nom) }
 }
 
 private fun nomAffiche(context: Context, uri: Uri): String? = runCatching {

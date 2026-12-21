@@ -78,4 +78,57 @@ class WoReportTest {
     fun `normalisation - espaces retires, tiret court, majuscules`() {
         assertEquals("WOFR-00012345", WoReport.normaliserWo("wofr–00012 345"))
     }
+
+    @Test
+    fun `motif par defaut - forme underscore du PDF (WOFR_00012345)`() {
+        val e = WoReport.extraire("N° du Work Order :WOFR_00012345", null)
+        assertEquals("WOFR_00012345", e.wo)
+    }
+
+    @Test
+    fun `motif par defaut - tiret dans le nom de fichier`() {
+        val e = WoReport.extraire("Rapport illisible", "WOFR-00012345_123456_CLI000415_MACH00001_2026-12-18.pdf")
+        assertEquals("WOFR-00012345", e.wo)
+    }
+
+    @Test
+    fun `motif par defaut - espace entre prefixe et chiffres normalise en tiret`() {
+        val e = WoReport.extraire("N° du Work Order : WOFR 00012345", null)
+        assertEquals("WOFR-00012345", e.wo)
+        assertEquals("WOFR-00012345", WoReport.normaliserWo("WOFR 00012345"))
+    }
+
+    @Test
+    fun `motif par defaut - underscore conserve a la normalisation`() {
+        assertEquals("WOFR_00012345", WoReport.normaliserWo("wofr_00012345"))
+    }
+
+    @Test
+    fun `motif par defaut - ne matche pas un suffixe alphanumerique colle ni un mot qui contient WO`() {
+        assertNull(WoReport.extraire("reference WOFR00012345x", null).wo)
+        assertNull(WoReport.extraire("reference WOFR-00012345x", null).wo)
+        assertNull(WoReport.extraire("AWOFR-00012345", null).wo)
+        assertNull(WoReport.extraire("DEWOFR_00012345", null).wo)
+    }
+
+    @Test
+    fun `motif personnalise applique au texte et au nom de fichier`() {
+        val e = WoReport.extraire("Rapport REF-1234 du 18/12/2026", "autre.pdf", """REF-\d{4}""")
+        assertEquals("REF-1234", e.wo)
+        val f = WoReport.extraire("Rapport sans reference", "REF-5678_2026-12-18.pdf", """REF-\d{4}""")
+        assertEquals("REF-5678", f.wo)
+        assertTrue(WoReport.estWoValide("REF-1234", """REF-\d{4}"""))
+        assertFalse(WoReport.estWoValide("WOFR-00012345", """REF-\d{4}"""))
+    }
+
+    @Test
+    fun `motif invalide - aucun numero extrait, aucun crash`() {
+        val e = WoReport.extraire("N° du Work Order :WOFR_00012345", "WOFR-00012345_2026-12-18.pdf", "(")
+        assertNull(e.wo)
+        assertEquals(LocalDate.of(2026, 12, 18), e.date)
+        assertFalse(WoReport.estWoValide("WOFR-00012345", "("))
+        assertFalse(WoReport.motifValide("("))
+        assertTrue(WoReport.motifValide(""))
+        assertTrue(WoReport.motifValide("   "))
+    }
 }

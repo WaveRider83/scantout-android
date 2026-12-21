@@ -56,6 +56,8 @@ object Settings {
     private const val KEY_ECO_CAMERA = "eco_camera_enabled"
     private const val KEY_ECO_CAMERA_TIMEOUT = "eco_camera_timeout_s"
     private const val KEY_AUTO_CROP = "auto_crop_enabled"
+    /** Motif regex (Kotlin) de recherche du n° de Work Order dans les PDF WOFR. Vide = défaut. */
+    private const val KEY_WO_REF_PATTERN = "wo_ref_pattern"
 
     /** Jeu d'images du partage (une app tierce) et de la synchro locale (dossier SAF). */
     private const val KEY_SHARE_IMAGE_SET = "share_image_set"
@@ -479,6 +481,38 @@ object Settings {
 
     fun setExportImageSet(context: Context, value: ImageSet) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_EXPORT_IMAGE_SET, value.key).apply()
+
+    // ---- Motif de référence PDF WOFR -------------------------------------------------------
+
+    /** Motif enregistré (vide = motif par défaut), tel qu'affiché dans le champ Réglages. */
+    fun woRefPattern(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_WO_REF_PATTERN, null)?.trim().orEmpty()
+
+    /**
+     * Enregistre le motif de référence. Vide = retour au motif par défaut (clé retirée).
+     * Motif qui ne compile pas : rien n'est écrit (l'ancien motif est conservé), renvoie false.
+     */
+    fun setWoRefPattern(context: Context, motif: String): Boolean {
+        val net = motif.trim()
+        if (!motifValide(net)) return false
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+            if (net.isEmpty()) remove(KEY_WO_REF_PATTERN) else putString(KEY_WO_REF_PATTERN, net)
+        }.apply()
+        return true
+    }
+
+    /** Motif effectif (jamais vide) : stocké s'il est valide, sinon [WoReport.MOTIF_DEFAUT]. */
+    fun woRefPatternEffectif(context: Context): String = motifEffectif(woRefPattern(context))
+
+    /** Partie pure (testable JVM) : validation d'un motif saisi. */
+    fun motifValide(motif: String?): Boolean = WoReport.motifValide(motif)
+
+    /** Partie pure (testable JVM) : motif appliqué (vide ou invalide → défaut). */
+    fun motifEffectif(motif: String?): String {
+        val net = motif?.trim().orEmpty()
+        return if (net.isEmpty() || !WoReport.motifValide(net)) WoReport.MOTIF_DEFAUT else net
+    }
 }
 
 /**

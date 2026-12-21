@@ -49,6 +49,17 @@ object WoStore {
         return tri
     }
 
+    /** Remplace toute la bibliothèque (relecture des PDF avec un nouveau motif). Tri date puis WO. */
+    @Synchronized
+    fun remplacer(context: Context, rapports: List<WoRapport>): List<WoRapport> {
+        val tri = rapports
+            .map { it.copy(wo = it.wo.uppercase()) }
+            .distinctBy { it.wo }
+            .sortedWith(compareBy({ it.date ?: "" }, { it.wo }))
+        writeFile(file(context), tri)
+        return tri
+    }
+
     /** Retire un rapport et son PDF. Renvoie la liste à jour. */
     @Synchronized
     fun supprimer(context: Context, wo: String): List<WoRapport> {
@@ -91,6 +102,24 @@ object WoStore {
     /** N° WO à retenir pour [date] : seulement s'il n'y a qu'un seul rapport ce jour-là. */
     fun refUnique(rapports: List<WoRapport>, date: LocalDate?): String? =
         duJour(rapports, date).singleOrNull()?.wo
+
+    /**
+     * Tous les rapports du jour [date] (triés par n° WO), à proposer quand un ticket a plusieurs
+     * WO candidats le même jour. Même filtre que [duJour].
+     */
+    fun candidats(rapports: List<WoRapport>, date: LocalDate?): List<WoRapport> = duJour(rapports, date)
+
+    /**
+     * Nombre de fiches sans référence externe dont la date a au moins deux rapports WO — celles
+     * qui demandent un choix explicite (jamais d'auto-liaison ambiguë).
+     */
+    fun fichesAClotter(
+        fiches: Map<String, TicketFiche>,
+        rapports: List<WoRapport>,
+        dateDe: (String, TicketFiche) -> LocalDate?,
+    ): Int = fiches.count { (nom, f) ->
+        f.refExterne.isNullOrBlank() && candidats(rapports, dateDe(nom, f)).size >= 2
+    }
 
     // ---- persistance (File pur, testable JVM) -------------------------------------------
 

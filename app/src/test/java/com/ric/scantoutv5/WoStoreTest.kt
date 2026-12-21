@@ -65,4 +65,27 @@ class WoStoreTest {
         val deuxMemeJour = listOf(r1, r1.copy(wo = "WOFR-00012347", rapport = "123458"))
         assertNull(WoStore.refUnique(deuxMemeJour, LocalDate.of(2026, 12, 18)))
     }
+
+    @Test
+    fun candidats_du_jour_tries_par_numero_wo() {
+        val r3 = r1.copy(wo = "WOFR-00012347", rapport = "123458", pdf = "WOFR-00012347_2026-12-18.pdf")
+        val deux = listOf(r3, r1, r2)
+        val candidats = WoStore.candidats(deux, LocalDate.of(2026, 12, 18))
+        assertEquals(listOf("WOFR-00012345", "WOFR-00012347"), candidats.map { it.wo })
+        assertNull(WoStore.refUnique(deux, LocalDate.of(2026, 12, 18)))
+        assertTrue(WoStore.candidats(deux, LocalDate.of(2026, 12, 20)).isEmpty())
+        assertTrue(WoStore.candidats(deux, null).isEmpty())
+    }
+
+    @Test
+    fun fiches_a_clotter_compte_les_fiches_sans_ref_avec_plusieurs_wo() {
+        val r3 = r1.copy(wo = "WOFR-00012347", rapport = "123458", pdf = "WOFR-00012347_2026-12-18.pdf")
+        val rapports = listOf(r1, r3, r2)
+        val fiches = mapOf(
+            "a.jpg" to com.ric.scantoutv5.receipt.TicketFiche(date = LocalDate.of(2026, 12, 18)),
+            "b.jpg" to com.ric.scantoutv5.receipt.TicketFiche(date = LocalDate.of(2026, 12, 18), refExterne = "WOFR-00012345"),
+            "c.jpg" to com.ric.scantoutv5.receipt.TicketFiche(date = LocalDate.of(2026, 12, 19)),
+        )
+        assertEquals(1, WoStore.fichesAClotter(fiches, rapports) { _, f -> f.date })
+    }
 }
