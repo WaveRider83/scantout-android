@@ -370,18 +370,39 @@ fun GroupEditScreen(
             var woRetire by remember { mutableStateOf(false) }
             var woPicker by remember { mutableStateOf(false) }
             var woApercu by remember { mutableStateOf<WoRapport?>(null) }
+            // Pourquoi aucun rapport : sans ligne visible, un index vide ou un SN non lié passait
+            // pour une panne (d'autant plus gênant sans adb pour lire wo_reports.json).
+            var woRaison by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(group.id, ficheSn, snRev, woRev, reload) {
-                val (r, retire) = withContext(Dispatchers.IO) {
+                val etat = withContext(Dispatchers.IO) {
+                    val rapports = runCatching { WoStore.load(context) }.getOrDefault(emptyList())
                     val trouve = runCatching { WoStore.rapportDuGroupe(context, group.id, ficheSn) }.getOrNull()
+                    val lien = runCatching { WoLinkStore.linkOf(context, group.id) }.getOrNull()
                     // Retrait explicite : l'entrée « wo vide » est conservée pour ne pas re-résoudre
                     // par SN, et l'UI garde une porte de sortie (bouton « Choisir »).
-                    val vide = trouve == null && runCatching {
-                        WoLinkStore.linkOf(context, group.id)?.wo?.isBlank() == true
-                    }.getOrDefault(false)
-                    trouve to vide
+                    val vide = trouve == null && lien?.wo?.isBlank() == true
+                    val raison: String? = when {
+                        trouve != null || vide -> null
+                        rapports.isEmpty() -> "aucun rapport indexé — écran WO pour scanner un dossier"
+                        lien != null && !lien.auto && lien.wo.isNotBlank() ->
+                            if (rapports.none { it.wo.equals(lien.wo, ignoreCase = true) }) {
+                                "rapport ${lien.wo} absent de l'index — rescanne le dossier"
+                            } else null
+                        else -> {
+                            val sn = ficheSn?.takeIf { it.isNotBlank() }
+                                ?: runCatching { WoStore.snGroupe(context, group.id) }.getOrNull()
+                            when {
+                                sn == null -> "SN du groupe non lié"
+                                WoStore.rapportsPourSn(rapports, sn).isEmpty() -> "aucun rapport pour le SN $sn"
+                                else -> "aucun rapport trouvé"
+                            }
+                        }
+                    }
+                    Triple(trouve, vide, raison)
                 }
-                woLie = r
-                woRetire = retire
+                woLie = etat.first
+                woRetire = etat.second
+                woRaison = etat.third
             }
             // Les AUTRES numéros lus dans le groupe ne sont pas des erreurs : ce sont les
             // sous-objets (une machine, son lecteur, son onduleur…), chacun avec ses pages.
@@ -535,6 +556,17 @@ fun GroupEditScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text(
                             "Rapport : aucun (retiré)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { woPicker = true }) { Text("Choisir") }
+                    }
+                }
+                if (woLie == null && !woRetire && woRaison != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Rapport WOFR : aucun" + (woRaison?.let { " — $it" } ?: ""),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
