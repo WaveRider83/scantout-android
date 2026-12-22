@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -81,6 +82,20 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
     suspend fun formesSn(): Set<String> =
         withContext(Dispatchers.IO) { runCatching { SnDetect.index(context).shapes }.getOrDefault(emptySet()) }
 
+    // ---- Économie d'énergie : aucun OCR lourd hors du premier plan ------------------------
+    // Le scan d'un dossier enchaîne les rendus de PDF (PdfRenderer, jusqu'à 3 pages) et un OCR
+    // ML Kit par page : plusieurs minutes de CPU. Écran éteint / app en arrière-plan, la coroutine
+    // n'était pas arrêtée et le téléphone chauffait en poche. La boucle attend ici le retour au
+    // premier plan (RESUMED) avant chaque PDF ; quitter l'écran annule le scope comme avant.
+    val cycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    suspend fun attendrePremierPlan() {
+        if (cycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+        val avant = progression
+        progression = "en pause — app au second plan : reprise au retour"
+        while (!cycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) delay(250)
+        progression = avant
+    }
+
     // ---- Import historique par sélecteur de fichiers (copie dans filesDir/wo) ------------
     suspend fun importer(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -92,6 +107,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
         val echecs = ArrayList<String>()
         var ajoutes = 0
         for ((i, u) in uris.withIndex()) {
+            attendrePremierPlan()
             progression = "${i + 1}/${uris.size} · analyse…"
             val res = withContext(Dispatchers.IO) {
                 runCatching {
@@ -175,6 +191,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
         var ajoutes = 0
         var inchanges = 0
         for ((i, p) in pdfs.withIndex()) {
+            attendrePremierPlan()
             val nom = p.doc.name ?: "rapport.pdf"
             progression = "${i + 1}/${pdfs.size} · $nom"
             val deja = actuels.values.firstOrNull { it.depuisDossier && it.pdf == p.relPath }
@@ -246,6 +263,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
                 .orEmpty()
         }
         for ((i, f) in pdfsApp.withIndex()) {
+            attendrePremierPlan()
             progression = "${i + 1}/${pdfsApp.size} · relecture…"
             val ext = withContext(Dispatchers.IO) {
                 runCatching {
@@ -279,6 +297,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
                 runCatching { WoStore.listerPdfs(context, treeUri) }.getOrDefault(emptyList())
             }
             for ((i, p) in pdfs.withIndex()) {
+                attendrePremierPlan()
                 val nom = p.doc.name ?: "rapport.pdf"
                 progression = "${i + 1}/${pdfs.size} · relecture dossier…"
                 val ext = withContext(Dispatchers.IO) {

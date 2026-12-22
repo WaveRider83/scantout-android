@@ -72,7 +72,13 @@ fun App() {
         }
         BackHandler(enabled = screen != Screen.Camera) { screen = Screen.Camera }
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-            when (screen) {
+            // Import WO plein écran : la caméra n'est PAS composée derrière (preview + analyse
+            // arrêtées) quand un PDF partagé arrive — avant, elle tournait sous l'écran d'import.
+            if (woImportUri != null) {
+                androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = scheme.background) {
+                    WoImportScreen(initialUri = woImportUri, onClose = { woImportUri = null })
+                }
+            } else when (screen) {
                 Screen.Camera -> CameraScreen(
                     onOpenCaptures = { name -> capturesFocus = name; screen = Screen.Captures },
                     onOpenBase = { subReturn = Screen.Camera; screen = Screen.Base },
@@ -91,11 +97,6 @@ fun App() {
                 Screen.Templates -> com.ric.scantoutv5.wo.TemplatesScreen(onClose = { screen = subReturn }, onGenerate = null)
                 Screen.Ndf -> com.ric.scantoutv5.receipt.RecapNdfScreen(onClose = { screen = Screen.Camera })
                 Screen.Profile -> TechProfileScreen(onClose = { screen = Screen.Camera })
-            }
-            if (woImportUri != null) {
-                androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = scheme.background) {
-                    WoImportScreen(initialUri = woImportUri, onClose = { woImportUri = null })
-                }
             }
             AppToastHost()
             ShareProgressHost()
