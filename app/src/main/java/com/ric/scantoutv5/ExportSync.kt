@@ -37,21 +37,34 @@ data class SyncTrace(val timestampMs: Long, val fingerprint: String)
 object ExportSync {
 
     /**
-     * Empreinte du contenu exportable d'un groupe : son nom, ses notes, puis chaque capture triée
-     * par nom avec sa taille et sa date de modification.
+     * Empreinte du contenu exportable d'un groupe : son nom, ses notes, chaque capture triée
+     * par nom avec sa taille et sa date de modification, et — s'il existe — le rapport WOFR
+     * rattaché ([wo], n° WO).
      *
      * Pourquoi ces champs : ce sont exactement ceux qui changent ce qui est écrit dans le dossier
      * de destination. Un fichier remplacé (même nom) change de mtime, donc l'empreinte change ;
-     * renommer le groupe change son dossier, donc l'empreinte change aussi. Aucune date n'est
-     * inventée : l'empreinte ne dit pas « quand », elle dit « quoi ».
+     * renommer le groupe change son dossier, donc l'empreinte change aussi. Le rapport WOFR est
+     * un PDF déposé dans ce dossier : le rattacher, en changer ou le retirer change ce qui sera
+     * écrit même quand ni capture ni note ne bougent. Aucune date n'est inventée : l'empreinte
+     * ne dit pas « quand », elle dit « quoi ».
+     *
+     * La ligne WOFR n'est ajoutée que lorsqu'un rapport existe : un groupe sans rapport garde
+     * exactement l'empreinte d'avant (pas de « Modifié » en masse au déploiement).
      */
-    fun fingerprint(groupName: String, notes: String, captures: List<CaptureMeta>): String {
+    fun fingerprint(
+        groupName: String,
+        notes: String,
+        captures: List<CaptureMeta>,
+        wo: String? = null,
+    ): String {
         val sb = StringBuilder()
         sb.append(groupName.trim()).append('\n')
         sb.append(notes.trim()).append('\n')
         for (c in captures.sortedBy { it.name }) {
             sb.append(c.name).append('|').append(c.size).append('|').append(c.modifiedMs).append('\n')
         }
+        val rapport = wo?.trim()?.uppercase().orEmpty()
+        if (rapport.isNotEmpty()) sb.append("wo|").append(rapport).append('\n')
         return sha256(sb.toString())
     }
 
@@ -88,7 +101,11 @@ object ExportSync {
             val present = f.isFile
             CaptureMeta(name, if (present) f.length() else -1L, if (present) f.lastModified() else -1L)
         }
-        return fingerprint(group.name, group.notes, metas)
+        // Même résolution que l'export (WoStore.rapportDuGroupe : lien persisté, sinon SN + date) :
+        // l'icône et la trace enregistrée après export désignent le même rapport. Un rapport
+        // changé ou retiré change donc l'empreinte au lieu de laisser l'icône « à jour ».
+        val wo = runCatching { WoStore.rapportDuGroupe(context, group.id)?.wo }.getOrNull()
+        return fingerprint(group.name, group.notes, metas, wo)
     }
 
     /** SHA-256 hexadécimal minuscule d'une chaîne UTF-8. */

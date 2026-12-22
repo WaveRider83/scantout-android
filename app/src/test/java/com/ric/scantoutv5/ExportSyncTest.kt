@@ -51,6 +51,27 @@ class ExportSyncTest {
         )
     }
 
+    @Test
+    fun le_rapport_wofr_rattache_change_l_empreinte() {
+        val sans = ExportSync.fingerprint("G", "", listOf(a))
+        val avec = ExportSync.fingerprint("G", "", listOf(a), "WOFR-00012345")
+        assertNotEquals(sans, avec)
+        // Changer de rapport WOFR change aussi ce qui sera écrit dans le dossier.
+        assertNotEquals(avec, ExportSync.fingerprint("G", "", listOf(a), "WOFR-00012346"))
+        // Casse et espaces ignorés (même n° WO = même PDF).
+        assertEquals(avec, ExportSync.fingerprint("G", "", listOf(a), " wofr-00012345 "))
+    }
+
+    @Test
+    fun sans_rapport_wofr_l_empreinte_reste_celle_d_avant() {
+        // Rétrocompatible : null, vide ou blanc n'ajoutent aucune ligne → pas de « Modifié » en
+        // masse au déploiement pour les groupes sans rapport.
+        val base = ExportSync.fingerprint("G", "notes", listOf(a, b))
+        assertEquals(base, ExportSync.fingerprint("G", "notes", listOf(a, b), null))
+        assertEquals(base, ExportSync.fingerprint("G", "notes", listOf(a, b), ""))
+        assertEquals(base, ExportSync.fingerprint("G", "notes", listOf(a, b), "   "))
+    }
+
     // ---- état ----
 
     @Test
