@@ -135,6 +135,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
                                 sn = ext.sn,
                                 taille = File(dir, nomPdf).length(),
                                 mtime = File(dir, nomPdf).lastModified(),
+                                heure = ext.heure,
                             ),
                         )
                     }
@@ -144,7 +145,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
         }
         val (liees, aChoisir) = withContext(Dispatchers.IO) {
             val l = runCatching { WoStore.lierFiches(context) }.getOrDefault(0)
-            val k = compterAClotter(context)
+            val k = WoFolderScan.compterAClotter(context)
             l to k
         }
         rapports = withContext(Dispatchers.IO) { WoStore.load(context) }
@@ -155,90 +156,47 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
     }
 
     // ---- Scan du dossier local choisi (aucune copie dans l'app) --------------------------
-    suspend fun scanner(force: Boolean = false) {
+    // Le scan lui-même vit dans [WoFolderScan] : la fiche NDF l'appelle aussi pour
+    // s'actualiser seule à l'ouverture.
+    suspend fun scanner(force: Boolean = false, auto: Boolean = false) {
         val uriStr = dossier
         if (uriStr.isNullOrBlank()) {
-            message = "Choisis d'abord un dossier local."
+            if (!auto) message = "Choisis d'abord un dossier local."
             return
         }
         val treeUri = runCatching { Uri.parse(uriStr) }.getOrNull()
         if (treeUri == null) {
-            message = "Dossier source illisible — choisis-le à nouveau."
+            if (!auto) message = "Dossier source illisible — choisis-le à nouveau."
             return
         }
         analyse = true
         message = null
         erreurs = emptyList()
-        val motif = Settings.woRefPatternEffectif(context)
-        val formes = formesSn()
-        val pdfs = withContext(Dispatchers.IO) {
-            runCatching { WoStore.listerPdfs(context, treeUri) }.getOrDefault(emptyList())
+        progression = ""
+        val res = withContext(Dispatchers.IO) {
+            runCatching {
+                WoFolderScan.scanner(
+                    context = context,
+                    treeUri = treeUri,
+                    uriStr = uriStr,
+                    force = force,
+                    pause = { withContext(Dispatchers.Main) { attendrePremierPlan() } },
+                    onProgress = { p -> progression = p },
+                )
+            }.getOrNull()
         }
-        val actuels = withContext(Dispatchers.IO) {
-            WoStore.load(context).associateBy { it.wo.uppercase() }.toMutableMap()
-        }
-        // Index d'une version d'extraction antérieure (SN désormais lu sans accents, valeur hors
-        // ligne du libellé) : tous les PDF sont relus, sinon les fiches restent avec sn=null.
-        val aRelire = withContext(Dispatchers.IO) { WoStore.versionIndex(context) < WoStore.VERSION }
-        if (pdfs.isEmpty()) {
-            rapports = withContext(Dispatchers.IO) { WoStore.load(context) }
-            message = if (aDroitLecture(context, uriStr)) "Aucun PDF dans ce dossier." else "Accès au dossier perdu — choisis-le à nouveau."
+        rapports = withContext(Dispatchers.IO) { WoStore.load(context) }
+        if (res == null) {
+            if (!auto) message = "Scan du dossier impossible."
             progression = ""
             analyse = false
             return
         }
-        val echecs = ArrayList<String>()
-        var ajoutes = 0
-        var inchanges = 0
-        for ((i, p) in pdfs.withIndex()) {
-            attendrePremierPlan()
-            val nom = p.doc.name ?: "rapport.pdf"
-            progression = "${i + 1}/${pdfs.size} · $nom"
-            val deja = actuels.values.firstOrNull { it.depuisDossier && it.pdf == p.relPath }
-            if (!force && !aRelire && deja != null && deja.taille == p.size && deja.mtime == p.mtime) {
-                inchanges++
-                continue
-            }
-            val res = withContext(Dispatchers.IO) {
-                runCatching {
-                    val texte = PdfOcr.texte(context, p.doc.uri, nom)
-                    val ext = texte?.let { WoReport.extraire(it, nom, motif, formes) }
-                    val wo = ext?.wo
-                    if (wo == null) {
-                        echecs.add("${p.relPath} : n° WO introuvable")
-                        null
-                    } else {
-                        actuels.values.removeAll { it.wo.equals(wo, ignoreCase = true) || (it.depuisDossier && it.pdf == p.relPath) }
-                        val r = WoRapport(
-                            wo = wo.uppercase(),
-                            date = ext.date?.toString(),
-                            pdf = p.relPath,
-                            rapport = ext.rapport,
-                            sn = ext.sn,
-                            src = WoStore.SRC_DOSSIER,
-                            taille = p.size,
-                            mtime = p.mtime,
-                        )
-                        actuels[r.wo] = r
-                        r
-                    }
-                }.getOrNull()
-            }
-            if (res != null) ajoutes++
-        }
-        val (liees, aChoisir) = withContext(Dispatchers.IO) {
-            runCatching { WoStore.remplacer(context, actuels.values.toList()) }
-            val l = runCatching { WoStore.lierFiches(context) }.getOrDefault(0)
-            l to compterAClotter(context)
-        }
-        rapports = withContext(Dispatchers.IO) { WoStore.load(context) }
-        erreurs = echecs
-        message = buildString {
-            append("${ajoutes} rapport(s) ajouté(s)")
-            if (inchanges > 0) append(" · $inchanges inchangé(s)")
-            append(" · $liees fiche(s) NDF liée(s)")
-            if (aChoisir > 0) append(" · $aChoisir fiche(s) avec plusieurs WO ce jour-là à choisir")
-        }
+        erreurs = res.erreurs
+        // Actualisation silencieuse : en auto à l'ouverture, on ne montre un bilan que s'il y a
+        // du nouveau (sinon le message « 0 rapport ajouté » serait du bruit à chaque visite).
+        val rienDeNeuf = auto && res.ok && res.ajoutes == 0 && res.liees == 0 && res.erreurs.isEmpty()
+        message = if (rienDeNeuf) null else res.message
         progression = ""
         analyse = false
     }
@@ -285,6 +243,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
                 sn = ext.sn,
                 taille = f.length(),
                 mtime = f.lastModified(),
+                heure = ext.heure,
             )
             actuels[r.wo] = r
             relus++
@@ -321,6 +280,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
                     src = WoStore.SRC_DOSSIER,
                     taille = p.size,
                     mtime = p.mtime,
+                    heure = ext.heure,
                 )
                 actuels[r.wo] = r
                 relus++
@@ -330,7 +290,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
         val (liees, aChoisir) = withContext(Dispatchers.IO) {
             runCatching { WoStore.remplacer(context, actuels.values.toList()) }
             val l = runCatching { WoStore.lierFiches(context) }.getOrDefault(0)
-            l to compterAClotter(context)
+            l to WoFolderScan.compterAClotter(context)
         }
         rapports = withContext(Dispatchers.IO) { WoStore.load(context) }
         erreurs = echecs
@@ -351,8 +311,9 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
             }.isSuccess
             Settings.setWoFolderUri(context, picked.toString())
             dossier = picked.toString()
-            message = if (pris && aDroitLecture(context, picked.toString())) "Dossier source choisi"
+            message = if (pris && WoFolderScan.aDroitLecture(context, picked.toString())) "Dossier source choisi"
             else "Dossier choisi, mais le droit de lecture n'a pas été conservé — à revalider au scan."
+            if (pris) scope.launch { scanner(auto = true) }
         }
     }
     LaunchedEffect(dossier) {
@@ -367,6 +328,9 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
     }
     LaunchedEffect(Unit) {
         rapports = withContext(Dispatchers.IO) { WoStore.load(context) }
+        // Actualisation auto à l'ouverture : le dossier choisi est rescanné sans bouton (les
+        // PDF inchangés sont sautés par taille+mtime, aucun OCR inutile).
+        if (dossier != null && WoFolderScan.aDroitLecture(context, dossier)) scanner(auto = true)
     }
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
@@ -517,23 +481,8 @@ private fun messageRecap(n: Int, liees: Int, aChoisir: Int, verbe: String = "ajo
     if (aChoisir > 0) append(" · $aChoisir fiche(s) avec plusieurs WO ce jour-là à choisir")
 }
 
-/** Fiches sans réf. dont la date a au moins deux rapports WO (à choisir dans la fiche NDF). */
-private fun compterAClotter(context: Context): Int {
-    val fiches = TicketsStore.load(context)
-    val rapports = WoStore.load(context)
-    return WoStore.fichesAClotter(fiches, rapports) { nom, f -> f.date ?: NdfAuto.datePhoto(context, nom) }
-}
-
 private fun nomAffiche(context: Context, uri: Uri): String? = runCatching {
     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
         if (c.moveToFirst()) c.getString(0) else null
     }
 }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/')
-
-/** Le droit de lecture persistant sur ce dossier SAF est-il réellement détenu ? */
-private fun aDroitLecture(context: Context, uri: String?): Boolean {
-    if (uri.isNullOrBlank()) return false
-    return runCatching {
-        context.contentResolver.persistedUriPermissions.any { it.uri.toString() == uri && it.isReadPermission }
-    }.getOrDefault(false)
-}

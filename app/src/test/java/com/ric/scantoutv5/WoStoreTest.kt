@@ -49,6 +49,42 @@ class WoStoreTest {
     }
 
     @Test
+    fun heure_relue_dans_le_json_et_rapports_sans_heure_inchanges() {
+        val f = tmp.newFile("wo_reports.json")
+        val avecHeure = WoRapport("WOFR-00012345", "2026-12-18", "a.pdf", "123456", null, null, null, null, "11:40")
+        WoStore.writeFile(f, listOf(avecHeure))
+        assertEquals(listOf(avecHeure), WoStore.readFile(f))
+    }
+
+    @Test
+    fun choix_du_rapport_pour_fiche_par_heure_puis_par_proximite_de_date() {
+        val jour = LocalDate.of(2026, 12, 18)
+        val matin = WoRapport("WOFR-00012345", "2026-12-18", "a.pdf", "1", null, null, null, null, "08:30")
+        val midi = WoRapport("WOFR-00012346", "2026-12-18", "b.pdf", "2", null, null, null, null, "11:40")
+        val list = listOf(matin, midi)
+        // Même jour : l'heure de début la plus proche de l'heure du ticket.
+        assertEquals("WOFR-00012346", WoStore.choisirPourFiche(list, jour, java.time.LocalTime.of(12, 10))?.wo)
+        assertEquals("WOFR-00012345", WoStore.choisirPourFiche(list, jour, java.time.LocalTime.of(8, 0))?.wo)
+        // Sans heure de ticket : premier par n° WO.
+        assertEquals("WOFR-00012345", WoStore.choisirPourFiche(list, jour, null)?.wo)
+        // Aucun rapport ce jour-là : le plus proche en date (à distance égale le plus récent).
+        val voisins = listOf(
+            WoRapport("WOFR-00012350", "2026-12-25"),
+            WoRapport("WOFR-00012351", "2026-12-17"),
+        )
+        assertEquals("WOFR-00012351", WoStore.choisirPourFiche(voisins, jour, java.time.LocalTime.of(12, 0))?.wo)
+        val egal = listOf(
+            WoRapport("WOFR-00012352", "2026-12-17"),
+            WoRapport("WOFR-00012353", "2026-12-19"),
+        )
+        assertEquals("WOFR-00012353", WoStore.choisirPourFiche(egal, jour, null)?.wo)
+        // Au-delà de la fenêtre : aucun lien automatique.
+        assertNull(WoStore.choisirPourFiche(listOf(WoRapport("WOFR-00012360", "2027-01-10")), jour, null))
+        // Date inconnue : rien.
+        assertNull(WoStore.choisirPourFiche(list, null, java.time.LocalTime.NOON))
+    }
+
+    @Test
     fun du_jour_ne_retient_que_la_date_demandee() {
         val tous = listOf(r1, r2)
         assertEquals(listOf(r1), WoStore.duJour(tous, LocalDate.of(2026, 12, 18)))

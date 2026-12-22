@@ -23,6 +23,8 @@ data class WoExtrait(
     val rapport: String? = null,
     /** N° de série matériel du rapport (identifie la machine, pas le matricule). */
     val sn: String? = null,
+    /** Heure de début d'intervention (`HH:mm`), lue sur la ligne « Début … » du PDF. */
+    val heure: String? = null,
 )
 
 object WoReport {
@@ -46,6 +48,15 @@ object WoReport {
     private val reRapport = Regex("""(?:N\s*[°ºo]|Num[ée]ro)\s*du\s+rapport\s*:?\s*(\d{3,})""", RegexOption.IGNORE_CASE)
     private val reDateFr = Regex("""\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})\b""")
     private val reDateIso = Regex("""(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)""")
+    // Date + heure (intervention) : « 18/12/2026 11:40 » (libellé « Début » ou tableau
+    // Description/Début/Fin). Séparateur horaire `:` ou `h`.
+    private val reDateHeure = Regex(
+        """\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})[\s,]+(\d{1,2})\s*[:hH]\s*(\d{2})\b""",
+    )
+    private val reDebutHeure = Regex(
+        """D[ée]but\s*:?\s*(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})[\s,]+(\d{1,2})\s*[:hH]\s*(\d{2})""",
+        RegexOption.IGNORE_CASE,
+    )
     private val rePrefixeColle = Regex("""^([A-Z]{2,6})(\d.*)$""")
 
     // Libellé « Numéro de série » comparé SANS accents (l'OCR rend parfois « sếrie » — e
@@ -138,7 +149,30 @@ object WoReport {
         }
         val rapport = reRapport.find(t)?.groupValues?.get(1)
         val sn = snDuTexte(t, formesSn)
-        return WoExtrait(wo, date, rapport, sn)
+        val heure = heureDuTexte(t, date)
+        return WoExtrait(wo, date, rapport, sn, heure)
+    }
+
+    /**
+     * Heure de début d'intervention (`HH:mm`, 24 h) : libellé « Début » d'abord, sinon première
+     * date+heure du texte (préférence pour celle qui porte la date du rapport), sinon null.
+     * Heures/minutes hors bornes ignorées (jamais de valeur inventée).
+     */
+    internal fun heureDuTexte(texte: String, date: LocalDate? = null): String? {
+        fun hm(m: MatchResult): String? {
+            val h = m.groupValues[4].toIntOrNull() ?: return null
+            val mn = m.groupValues[5].toIntOrNull() ?: return null
+            if (h !in 0..23 || mn !in 0..59) return null
+            return "%02d:%02d".format(h, mn)
+        }
+        fun dateDe(m: MatchResult): LocalDate? = runCatching {
+            LocalDate.of(m.groupValues[3].toInt(), m.groupValues[2].toInt(), m.groupValues[1].toInt())
+        }.getOrNull()
+        reDebutHeure.find(texte)?.let { m -> hm(m)?.let { return it } }
+        val toutes = reDateHeure.findAll(texte).toList()
+        val memeDate = if (date != null) toutes.firstOrNull { dateDe(it) == date } else null
+        ((memeDate ?: toutes.firstOrNull())?.let { hm(it) })?.let { return it }
+        return null
     }
 
     /** Texte sans diacritiques (NFD + marques retirées) : « sếrie » → « serie ». */

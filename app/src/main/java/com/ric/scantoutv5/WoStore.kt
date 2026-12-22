@@ -9,6 +9,7 @@ import org.json.JSONObject
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
@@ -28,6 +29,7 @@ data class WoRapport(
     val src: String? = null, // SRC_DOSSIER = dossier local choisi ; null = copie app
     val taille: Long? = null, // taille du PDF au dernier scan (saut des fichiers inchangés)
     val mtime: Long? = null, // mtime du PDF au dernier scan
+    val heure: String? = null, // heure de début d'intervention HH:mm
 ) {
     /** Vrai si le PDF vit dans le dossier local choisi par Ric (jamais copié dans l'app). */
     val depuisDossier: Boolean get() = src == WoStore.SRC_DOSSIER
@@ -64,7 +66,7 @@ object WoStore {
     const val FILE_NAME = "wo_reports.json"
     /** Version du format/extraction de l'index. À incrémenter quand l'extraction change :
      *  un index d'une version antérieure est relu en entier au scan suivant. */
-    const val VERSION = 3
+    const val VERSION = 4
     private const val ROOT = "rapports"
 
     /** Source = dossier local choisi par Ric (chemin relatif dans [WoRapport.pdf]). */
@@ -143,7 +145,7 @@ object WoStore {
         val maj = LinkedHashMap<String, TicketFiche>()
         fiches.forEach { (nom, f) ->
             if (!f.refExterne.isNullOrBlank()) return@forEach
-            val ref = refUnique(rapports, f.date) ?: return@forEach
+            val ref = choisirPourFiche(rapports, f.date, f.heure)?.wo ?: return@forEach
             maj[nom] = f.copy(refExterne = ref)
         }
         if (maj.isNotEmpty()) TicketsStore.putAll(context, maj)
@@ -334,6 +336,54 @@ object WoStore {
     fun refUnique(rapports: List<WoRapport>, date: LocalDate?): String? =
         duJour(rapports, date).singleOrNull()?.wo
 
+    /** Écart maximal (jours) au-delà duquel un rapport n'est plus « le plus proche » d'un ticket. */
+    const val ECART_MAX_JOURS = 7
+
+    /**
+     * Rapport WOFR proposé automatiquement pour une fiche NDF ([date] + [heure] du ticket) :
+     *  1. même date : les rapports du jour, celui dont l'heure de début est la plus proche de
+     *     l'heure du ticket (sans heure de ticket ou sans heure de rapport : premier par n° WO) ;
+     *  2. aucune intervention ce jour-là : le rapport le plus proche en date, dans la fenêtre
+     *     [ECART_MAX_JOURS] (à distance égale, le plus récent, puis par n° WO) ;
+     *  3. sinon `null` (jamais de lien au-delà de la fenêtre).
+     */
+    fun choisirPourFiche(
+        rapports: List<WoRapport>,
+        date: LocalDate?,
+        heure: LocalTime? = null,
+    ): WoRapport? {
+        if (date == null) return null
+        val duJour = duJour(rapports, date)
+        if (duJour.isNotEmpty()) {
+            if (heure == null) return duJour.first()
+            val cible = heure.hour * 60 + heure.minute
+            return duJour.minWithOrNull(
+                compareBy<WoRapport> { r ->
+                    r.heure?.let { parseHeureMinutes(it) }?.let { kotlin.math.abs(it - cible) } ?: Int.MAX_VALUE
+                }.thenBy { it.wo }
+            )
+        }
+        return rapports.mapNotNull { r ->
+            val d = r.date?.let { s -> runCatching { LocalDate.parse(s) }.getOrNull() } ?: return@mapNotNull null
+            val ecart = kotlin.math.abs(ChronoUnit.DAYS.between(d, date).toInt())
+            if (ecart > ECART_MAX_JOURS) null else r to ecart
+        }.minWithOrNull(
+            compareBy<Pair<WoRapport, Int>> { it.second }
+                .thenByDescending { it.first.date ?: "" }
+                .thenBy { it.first.wo }
+        )?.first
+    }
+
+    /** Minutes depuis minuit d'une heure `HH:mm` (null si illisible). */
+    fun parseHeureMinutes(h: String?): Int? {
+        val m = h?.trim()?.split(':') ?: return null
+        if (m.size != 2) return null
+        val hh = m[0].toIntOrNull() ?: return null
+        val mm = m[1].toIntOrNull() ?: return null
+        if (hh !in 0..23 || mm !in 0..59) return null
+        return hh * 60 + mm
+    }
+
     /**
      * Tous les rapports du jour [date] (triés par n° WO), à proposer quand un ticket a plusieurs
      * WO candidats le même jour. Même filtre que [duJour].
@@ -414,6 +464,7 @@ object WoStore {
                     WoRapport(
                         wo = wo,
                         date = o.optString("date", "").ifBlank { null },
+                        heure = o.optString("heure", "").ifBlank { null },
                         pdf = o.optString("pdf", "").ifBlank { null },
                         rapport = o.optString("rapport", "").ifBlank { null },
                         sn = o.optString("sn", "").ifBlank { null },
@@ -439,6 +490,7 @@ object WoStore {
                 JSONObject().apply {
                     put("wo", r.wo)
                     r.date?.let { put("date", it) }
+                    r.heure?.let { put("heure", it) }
                     r.pdf?.let { put("pdf", it) }
                     r.rapport?.let { put("rapport", it) }
                     r.sn?.let { put("sn", it) }

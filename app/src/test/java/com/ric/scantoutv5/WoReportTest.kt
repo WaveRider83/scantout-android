@@ -30,6 +30,17 @@ class WoReportTest {
     }
 
     @Test
+    fun `heure de debut lue sur la ligne Debut ou premiere date-heure du rapport`() {
+        val e = WoReport.extraire(texteRapport, "WOFR-00012345_123456_2026-12-18.pdf")
+        assertEquals("11:40", e.heure)
+        assertEquals("11:40", WoReport.extraire("N° du Work Order :WOFR-00012345\nDébut 18/12/2026 11:40\nFin 18/12/2026 13:20", null).heure)
+        // Sans heure dans le texte : aucune valeur inventée.
+        assertNull(WoReport.extraire("N° du Work Order :WOFR-00012345\nDébut 17/12/2026", null).heure)
+        // Heure hors bornes ignorée.
+        assertNull(WoReport.extraire("N° du Work Order :WOFR-00012345\n18/12/2026 27:90", null).heure)
+    }
+
+    @Test
     fun `texte sans nom de fichier reconnaissable donne quand meme WO et date`() {
         val e = WoReport.extraire(texteRapport, null)
         assertEquals("WOFR-00012345", e.wo)

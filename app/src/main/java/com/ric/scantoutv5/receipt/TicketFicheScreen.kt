@@ -30,7 +30,6 @@ import androidx.compose.material.icons.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Save
 import android.widget.Toast
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -73,6 +72,7 @@ import com.ric.scantoutv5.OcrSelectionStore
 import com.ric.scantoutv5.StatutNdf
 import com.ric.scantoutv5.TicketImageZoom
 import com.ric.scantoutv5.TicketsStore
+import com.ric.scantoutv5.WoFolderScan
 import com.ric.scantoutv5.WoRapport
 import com.ric.scantoutv5.WoStore
 import kotlinx.coroutines.Dispatchers
@@ -185,12 +185,20 @@ fun TicketFicheScreen(
             val cropsEff = OcrSelectionStore.loadAllEffectiveCrops(context)
             // Réf. externe : liaison seule par la date d'intervention — un rapport WOFR déposé
             // pour cette date (unique) remplit le champ s'il est vide (jamais d'écrasement).
+            // Avant de résoudre, le dossier source WOFR choisi est rafraîchi tout seul (scan
+            // index seul, PDF inchangés sautés) : un rapport arrivé dans le dossier est pris
+            // en compte sans passer par Réglages › Rapports WO.
+            runCatching { WoFolderScan.rafraichirAuto(context) }
             val rapportsWo = WoStore.load(context)
             var autoRef = false
             out.keys.toList().forEach { nm ->
                 val f = out[nm] ?: return@forEach
                 if (!f.refExterne.isNullOrBlank()) return@forEach
-                val ref = WoStore.refUnique(rapportsWo, f.date ?: NdfAuto.datePhoto(context, nm))
+                val ref = WoStore.choisirPourFiche(
+                    rapportsWo,
+                    f.date ?: NdfAuto.datePhoto(context, nm),
+                    f.heure,
+                )?.wo
                 if (ref != null) {
                     out[nm] = f.copy(refExterne = ref)
                     autoRef = true
@@ -522,8 +530,8 @@ private fun FicheEditor(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var candidatsWo by remember { mutableStateOf<List<WoRapport>?>(null) }
     var infoWo by remember { mutableStateOf<String?>(null) }
+    var rechercheWo by remember { mutableStateOf(false) }
     var tvaOuvert by remember { mutableStateOf(false) }
     // États texte locaux pour les champs numériques/dates : permettent une saisie libre sans
     // perdre les caractères intermédiaires d'une valeur encore incomplète. Initialisés une seule
@@ -711,27 +719,44 @@ private fun FicheEditor(
             val dateRef = fiche.date
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(
-                    enabled = dateRef != null,
+                    enabled = dateRef != null && !rechercheWo,
                     onClick = {
                         infoWo = null
+                        rechercheWo = true
+                        val heureRef = fiche.heure
                         scope.launch {
-                            val cands = withContext(Dispatchers.IO) {
-                                runCatching { WoStore.candidats(WoStore.load(ctx), dateRef) }.getOrDefault(emptyList())
+                            // Recherche auto : le dossier WOFR est d'abord rafraîchi (index seul),
+                            // puis date + heure du ticket choisissent le rapport le plus proche
+                            // (même jour : heure de début la plus proche ; sinon jour le plus
+                            // proche dans la fenêtre courte). 1 proposition, pas de liste.
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching { WoFolderScan.rafraichirAuto(ctx) }
+                                val rap = runCatching { WoStore.load(ctx) }.getOrDefault(emptyList())
+                                rap to runCatching { WoStore.choisirPourFiche(rap, dateRef, heureRef) }.getOrNull()
                             }
+                            rechercheWo = false
+                            val trouve = res.second
                             when {
-                                cands.isEmpty() -> infoWo = "Aucun WOFR à cette date"
-                                cands.size == 1 -> {
-                                    onChoisirRef(cands[0].wo)
-                                    Toast.makeText(ctx, "Référence liée : ${cands[0].wo}", Toast.LENGTH_SHORT).show()
+                                trouve != null -> {
+                                    onChoisirRef(trouve.wo)
+                                    Toast.makeText(
+                                        ctx,
+                                        "Référence liée : ${trouve.wo}" +
+                                            (trouve.date?.let { " (${it}${trouve.heure?.let { h -> " $h" } ?: ""})" } ?: ""),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 }
-                                else -> candidatsWo = cands
+                                res.first.isEmpty() -> infoWo =
+                                    "Aucun rapport WOFR indexé — Réglages › Notes de frais › Rapports WO."
+                                else -> infoWo =
+                                    "Aucun WOFR trouvé (ni ce jour ni à moins de ${WoStore.ECART_MAX_JOURS} jours)."
                             }
                         }
                     },
                 ) {
                     Icon(Icons.Outlined.ManageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Lier un WO")
+                    Text(if (rechercheWo) "Recherche…" else "Rechercher")
                 }
                 infoWo?.let { m ->
                     Text(
@@ -741,47 +766,6 @@ private fun FicheEditor(
                     )
                 }
             }
-        }
-        candidatsWo?.let { cands ->
-            val rappel = listOfNotNull(
-                listOfNotNull(fiche.date?.toString(), fiche.heure?.toString()).joinToString(" ").takeIf { it.isNotBlank() },
-                fiche.lieu,
-                fiche.ttc?.let { Formats.euros(it) },
-            ).joinToString(" · ")
-            AlertDialog(
-                onDismissRequest = { candidatsWo = null },
-                title = { Text("${cands.size} rapport(s) WO au ${fiche.date ?: "?"}") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (rappel.isNotBlank()) {
-                            Text(rappel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        }
-                        cands.forEach { r ->
-                            val ligne = listOfNotNull(
-                                r.wo,
-                                r.date ?: "date ?",
-                                r.rapport?.let { "rapport $it" } ?: "rapport ?",
-                                r.pdf,
-                            ).joinToString(" · ")
-                            Text(
-                                ligne,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        candidatsWo = null
-                                        onChoisirRef(r.wo)
-                                        Toast.makeText(ctx, "Référence liée : ${r.wo}", Toast.LENGTH_SHORT).show()
-                                    }
-                                    .padding(vertical = 8.dp),
-                            )
-                        }
-                    }
-                },
-                confirmButton = { TextButton(onClick = { candidatsWo = null }) { Text("Annuler") } },
-            )
         }
 
         // ── 4. Notes ───────────────────────────────────────────────────────────────────

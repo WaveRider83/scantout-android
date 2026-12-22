@@ -67,7 +67,7 @@ class NdfAjoutGroupeTest {
             estNdf = true,
             ficheExistante = false,
             refuse = false,
-            refAuto = { d -> if (d != null) "WO-2026-12" else null },
+            refAuto = { d, _ -> if (d != null) "WO-2026-12" else null },
         )
         assertNotNull(plan)
         val fiche = plan!!.fiche
@@ -88,7 +88,7 @@ class NdfAjoutGroupeTest {
             estNdf = true,
             ficheExistante = false,
             refuse = false,
-            refAuto = { null },
+            refAuto = { _, _ -> null },
         )
         assertNotNull(plan)
         assertEquals(LocalDate.of(2026, 12, 21), plan!!.fiche.date)
@@ -105,7 +105,7 @@ class NdfAjoutGroupeTest {
             estNdf = true,
             ficheExistante = false,
             refuse = false,
-            refAuto = { null },
+            refAuto = { _, _ -> null },
         )
         assertNotNull(plan)
         assertEquals(StatutFiche.EN_COURS, plan!!.fiche.statut)
@@ -118,13 +118,13 @@ class NdfAjoutGroupeTest {
         assertNull(
             NdfAuto.planNdf(
                 captureName = "scan_3.jpg", texte = parking, datePhoto = LocalDate.of(2026, 12, 21),
-                estNdf = true, ficheExistante = false, refuse = true, refAuto = { null },
+                estNdf = true, ficheExistante = false, refuse = true, refAuto = { _, _ -> null },
             ),
         )
         assertNull(
             NdfAuto.planNdf(
                 captureName = "scan_3.jpg", texte = parking, datePhoto = LocalDate.of(2026, 12, 21),
-                estNdf = true, ficheExistante = true, refuse = false, refAuto = { null },
+                estNdf = true, ficheExistante = true, refuse = false, refAuto = { _, _ -> null },
             ),
         )
     }
@@ -135,13 +135,13 @@ class NdfAjoutGroupeTest {
         assertNull(
             NdfAuto.planNdf(
                 captureName = "scan_4.jpg", texte = parking, datePhoto = LocalDate.of(2026, 12, 21),
-                estNdf = false, ficheExistante = false, refuse = false, refAuto = { null },
+                estNdf = false, ficheExistante = false, refuse = false, refAuto = { _, _ -> null },
             ),
         )
         // Classifieur positif hors groupe NDF : fiche comme aujourd'hui, pas de renommage NDF.
         val plan = NdfAuto.planNdf(
             captureName = "scan_5.jpg", texte = facture, datePhoto = LocalDate.of(2026, 12, 21),
-            estNdf = false, ficheExistante = false, refuse = false, refAuto = { null },
+            estNdf = false, ficheExistante = false, refuse = false, refAuto = { _, _ -> null },
         )
         assertNotNull(plan)
         assertEquals(StatutFiche.EN_COURS, plan!!.fiche.statut)

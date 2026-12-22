@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
+import java.time.LocalTime
 
 /**
  * Badge affiché pour une capture : rien, fiche « en cours » (créée automatiquement, pas encore
@@ -584,7 +585,7 @@ object NdfAuto {
         estNdf: Boolean,
         ficheExistante: Boolean,
         refuse: Boolean,
-        refAuto: (LocalDate?) -> String?,
+        refAuto: (LocalDate?, LocalTime?) -> String?,
         nomsPris: Set<String> = emptySet(),
         nomsAutoSeuls: Boolean = false,
     ): PlanNdf? {
@@ -599,7 +600,7 @@ object NdfAuto {
         val date = base.date ?: datePhoto
         val fiche = base.copy(
             statut = StatutFiche.EN_COURS,
-            refExterne = base.refExterne ?: refAuto(date),
+            refExterne = base.refExterne ?: refAuto(date, base.heure),
             date = date,
         )
         val nomBase = if (estNdf) {
@@ -653,7 +654,7 @@ object NdfAuto {
             estNdf = forceNdf,
             ficheExistante = TicketsStore.has(context, captureName),
             refuse = NdfDetectStore.etat(context, captureName)?.statut == StatutNdf.REFUS,
-            refAuto = { date -> refAuto(context, date) },
+            refAuto = { date, heure -> refAuto(context, date, heure) },
             nomsPris = if (forceNdf) nomsPris(context, dir) else emptySet(),
             nomsAutoSeuls = backfill,
         ) ?: return null
@@ -782,9 +783,9 @@ object NdfAuto {
     /** Fiche d'une capture (quel que soit son statut), si elle existe. */
     fun fiche(context: Context, captureName: String): TicketFiche? = TicketsStore.get(context, captureName)
 
-    /** N° de WO du rapport d'intervention déposé pour cette date (unique), sinon null. */
-    fun refAuto(context: Context, date: java.time.LocalDate?): String? =
-        WoStore.refUnique(WoStore.load(context), date)
+    /** N° WO du rapport d'intervention le plus proche de la date (et de l'heure) du ticket. */
+    fun refAuto(context: Context, date: java.time.LocalDate?, heure: java.time.LocalTime? = null): String? =
+        WoStore.choisirPourFiche(WoStore.load(context), date, heure)?.wo
 
     /** Date de la photo d'une capture (repli quand le ticket n'a pas de date lisible). */
     fun datePhoto(context: Context, captureName: String): java.time.LocalDate? =
@@ -808,7 +809,7 @@ object NdfAuto {
         val date = base.date ?: datePhoto(context, captureName)
         val fiche = base.copy(
             statut = StatutFiche.DISPO,
-            refExterne = base.refExterne ?: refAuto(context, date),
+            refExterne = base.refExterne ?: refAuto(context, date, base.heure),
             date = date,
         )
         TicketsStore.put(context, captureName, fiche)
