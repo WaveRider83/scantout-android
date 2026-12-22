@@ -62,7 +62,9 @@ data class WoPdfSource(
  */
 object WoStore {
     const val FILE_NAME = "wo_reports.json"
-    private const val VERSION = 2
+    /** Version du format/extraction de l'index. À incrémenter quand l'extraction change :
+     *  un index d'une version antérieure est relu en entier au scan suivant. */
+    const val VERSION = 3
     private const val ROOT = "rapports"
 
     /** Source = dossier local choisi par Ric (chemin relatif dans [WoRapport.pdf]). */
@@ -76,6 +78,10 @@ object WoStore {
 
     @Synchronized
     fun load(context: Context): List<WoRapport> = readFile(file(context))
+
+    /** Version de l'index sur disque (0 si absent/illisible) : < [VERSION] ⇒ relecture forcée. */
+    fun versionIndex(context: Context): Int =
+        runCatching { JSONObject(file(context).readText()).optInt("version", 0) }.getOrDefault(0)
 
     /** Ajoute ou remplace (même n° WO) et renvoie la liste à jour, triée date puis n° WO. */
     @Synchronized

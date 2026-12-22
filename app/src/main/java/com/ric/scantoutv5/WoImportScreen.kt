@@ -161,6 +161,9 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
         val actuels = withContext(Dispatchers.IO) {
             WoStore.load(context).associateBy { it.wo.uppercase() }.toMutableMap()
         }
+        // Index d'une version d'extraction antérieure (SN désormais lu sans accents, valeur hors
+        // ligne du libellé) : tous les PDF sont relus, sinon les fiches restent avec sn=null.
+        val aRelire = withContext(Dispatchers.IO) { WoStore.versionIndex(context) < WoStore.VERSION }
         if (pdfs.isEmpty()) {
             rapports = withContext(Dispatchers.IO) { WoStore.load(context) }
             message = if (aDroitLecture(context, uriStr)) "Aucun PDF dans ce dossier." else "Accès au dossier perdu — choisis-le à nouveau."
@@ -175,7 +178,7 @@ fun WoImportScreen(initialUri: Uri? = null, onClose: () -> Unit) {
             val nom = p.doc.name ?: "rapport.pdf"
             progression = "${i + 1}/${pdfs.size} · $nom"
             val deja = actuels.values.firstOrNull { it.depuisDossier && it.pdf == p.relPath }
-            if (!force && deja != null && deja.taille == p.size && deja.mtime == p.mtime) {
+            if (!force && !aRelire && deja != null && deja.taille == p.size && deja.mtime == p.mtime) {
                 inchanges++
                 continue
             }

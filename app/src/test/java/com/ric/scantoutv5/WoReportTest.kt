@@ -142,6 +142,23 @@ class WoReportTest {
     }
 
     @Test
+    fun `OCR deux colonnes - libelle accentue segmente, valeur sur une autre ligne`() {
+        // Relevé OCR réel d'un rapport à deux colonnes : « sếrie » (e circonflexe + accent),
+        // puis la colonne de gauche s'intercale entre le libellé et sa valeur.
+        val t = "Matricule:\nALFR-MACH0001\ntel\nNuméro de sếrie :\nEmail du Client :\nX11AB2CD34E\nen.com\nhme@exemple\n" +
+            "N° du Work Order :WOFR-00012345"
+        val e = WoReport.extraire(t, null)
+        assertEquals("X11AB2CD34E", e.sn)
+        assertEquals("WOFR-00012345", e.wo)
+    }
+
+    @Test
+    fun `ligne de serie - un mot sans chiffre ni la reference WO n'est pris pour un SN`() {
+        val t = "Numero de serie :\nEmail du Client :\nService\nWOFR-00012345\nX11AB2CD34E"
+        assertEquals("X11AB2CD34E", WoReport.extraire(t, null).sn)
+    }
+
+    @Test
     fun `OCR sans accent - Numero de serie, casse et espaces`() {
         val t = "Numero de serie :   z22qw3er45t\nN° du Work Order :WOFR-00012345"
         val e = WoReport.extraire(t, null)

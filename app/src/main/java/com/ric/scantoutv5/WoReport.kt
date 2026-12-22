@@ -48,11 +48,14 @@ object WoReport {
     private val reDateIso = Regex("""(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)""")
     private val rePrefixeColle = Regex("""^([A-Z]{2,6})(\d.*)$""")
 
-    // Ligne « Numéro de série : <SN> » (OCR toléré : accents perdus, casse, espaces).
-    private val reSnLabel = Regex(
-        """(?:Num[ée]ro|N\s*[°ºo])\s+de\s+s[ée]rie\s*:?\s*([A-Za-z0-9][A-Za-z0-9\-]{4,})""",
-        RegexOption.IGNORE_CASE,
-    )
+    // Libellé « Numéro de série » comparé SANS accents (l'OCR rend parfois « sếrie » — e
+    // circonflexe + accent — « Numero », casse et espaces variables) ; la recherche se fait
+    // sur le texte sans accents, la valeur (chiffres/lettres) n'étant pas affectée.
+    private val reSnLabel = Regex("""(?:Numero|N\s*[°ºo])\s+de\s+serie\s*:?""", RegexOption.IGNORE_CASE)
+    // Référence WO (WOFR-00012345…) : jamais un n° de série.
+    private val reWoRef = Regex("""WO\s?[A-Z]{2}\s*[-_–—]?\s*\d{6,}""", RegexOption.IGNORE_CASE)
+    // Diacritiques combinants retirés par [sansAccent].
+    private val reDiacritiques = Regex("""\p{M}+""")
     // Le matricule (ex. « CLI-000415 ») n'est JAMAIS un n° de série : retiré du repli par forme.
     private val reMatricule = Regex("""Matricule\s*:?\s*([^\s,;]+)""", RegexOption.IGNORE_CASE)
 
@@ -138,14 +141,48 @@ object WoReport {
         return WoExtrait(wo, date, rapport, sn)
     }
 
-    /** SN : ligne « Numéro de série » d'abord, sinon première forme connue du texte (hors matricule). */
+    /** Texte sans diacritiques (NFD + marques retirées) : « sếrie » → « serie ». */
+    private fun sansAccent(s: String): String =
+        java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(reDiacritiques, "")
+
+    /**
+     * SN : libellé « Numéro de série » d'abord — valeur sur la même ligne, sinon sur une des
+     * lignes suivantes (l'OCR d'une page à deux colonnes intercale la colonne voisine entre
+     * le libellé et sa valeur, ex. « Email du Client : ») — puis repli par forme connue de la
+     * base. Un jeton n'est retenu que s'il a la tête d'un SN : ≥ 8 caractères alphanumériques
+     * (ou tiret), au moins une lettre ET un chiffre, jamais une référence WO.
+     */
     internal fun snDuTexte(texte: String, formesSn: Set<String> = emptySet()): String? {
-        reSnLabel.find(texte)?.groupValues?.get(1)?.trim()?.takeIf { it.length >= 5 }
-            ?.let { return it.uppercase() }
+        val t = sansAccent(texte.replace('\u00A0', ' ').replace('\u202F', ' '))
+        val m = reSnLabel.find(t)
+        if (m != null) {
+            val suite = t.substring(m.range.last + 1)
+            val finLigne = suite.indexOf('\n').let { if (it < 0) suite.length else it }
+            jetonSn(suite.substring(0, finLigne))?.let { return it }
+            // Lignes suivantes : on saute les lignes vides et les lignes-libellés (« … : »).
+            for (l in suite.substring(finLigne).split('\n').take(6)) {
+                val s = l.trim()
+                if (s.isEmpty() || s.endsWith(":")) continue
+                jetonSn(s)?.let { return it }
+            }
+        }
         if (formesSn.isEmpty()) return null
         // Le matricule n'est pas un n° de série : sa valeur est retirée avant la recherche par forme.
-        val sansMatricule = reMatricule.replace(texte, " ")
+        val sansMatricule = reMatricule.replace(t, " ")
         return SnFormat.candidates(sansMatricule, formesSn).firstOrNull()?.uppercase()
+    }
+
+    /** Premier jeton de [ligne] qui a la tête d'un n° de série, sinon null. */
+    private fun jetonSn(ligne: String): String? {
+        for (mot in ligne.split(Regex("""\s+"""))) {
+            val w = mot.trim(',', ';', '.', '(', ')', ':', '\u2026')
+            if (w.length < 8) continue
+            if (!w.all { it.isLetterOrDigit() || it == '-' }) continue
+            if (w.none { it.isDigit() } || w.none { it.isLetter() }) continue
+            if (reWoRef.containsMatchIn(w)) continue
+            return w.uppercase()
+        }
+        return null
     }
 
     /** Vrai si la chaîne ressemble à un n° de WO selon [motif] (saisie manuelle ou test). */

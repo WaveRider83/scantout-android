@@ -373,6 +373,51 @@ fun GroupEditScreen(
             // Pourquoi aucun rapport : sans ligne visible, un index vide ou un SN non lié passait
             // pour une panne (d'autant plus gênant sans adb pour lire wo_reports.json).
             var woRaison by remember { mutableStateOf<String?>(null) }
+            val woScope = rememberCoroutineScope()
+            var woRecherche by remember { mutableStateOf(false) }
+            var woMessage by remember { mutableStateOf<String?>(null) }
+            // Recherche automatique WOFR : SN d'abord (même résolution que la ligne Rapport), puis
+            // à défaut la date du groupe (comme la réf externe NDF) — un seul rapport ce jour-là
+            // est rattaché, plusieurs ouvrent la liste, aucun le dit.
+            fun rechercherWofrAuto() {
+                if (woRecherche) return
+                woRecherche = true
+                woMessage = null
+                woScope.launch {
+                    val res: Triple<String, WoRapport?, Boolean> = withContext(Dispatchers.IO) {
+                        val rapports = runCatching { WoStore.load(context) }.getOrDefault(emptyList())
+                        if (rapports.isEmpty()) {
+                            Triple("Aucun rapport WOFR indexé — écran WO pour scanner un dossier.", null, false)
+                        } else {
+                            val parSn = runCatching { WoStore.rapportDuGroupe(context, group.id, ficheSn) }.getOrNull()
+                            if (parSn != null) {
+                                Triple("Rapport ${parSn.wo} trouvé par SN.", parSn, false)
+                            } else {
+                                val date = runCatching { WoStore.dateGroupe(context, group.id) }.getOrNull()
+                                val duJour = runCatching { WoStore.duJour(rapports, date) }.getOrDefault(emptyList())
+                                when {
+                                    duJour.size == 1 -> {
+                                        runCatching { WoLinkStore.link(context, group.id, duJour[0].wo, auto = false) }
+                                        Triple("Rapport ${duJour[0].wo} trouvé par la date ($date).", duJour[0], false)
+                                    }
+                                    duJour.size > 1 ->
+                                        Triple("${duJour.size} rapports WOFR datés du $date — choisis-en un.", null, true)
+                                    date == null -> Triple("Date du groupe introuvable.", null, false)
+                                    else -> Triple("Aucun rapport WOFR daté du $date.", null, false)
+                                }
+                            }
+                        }
+                    }
+                    woRecherche = false
+                    val (msg, trouve, versPicker) = res
+                    if (trouve != null) {
+                        woRev++
+                    } else {
+                        woMessage = msg
+                        if (versPicker) woPicker = true
+                    }
+                }
+            }
             LaunchedEffect(group.id, ficheSn, snRev, woRev, reload) {
                 val etat = withContext(Dispatchers.IO) {
                     val rapports = runCatching { WoStore.load(context) }.getOrDefault(emptyList())
@@ -564,14 +609,25 @@ fun GroupEditScreen(
                     }
                 }
                 if (woLie == null && !woRetire && woRaison != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth()) {
                         Text(
                             "Rapport WOFR : aucun" + (woRaison?.let { " — $it" } ?: ""),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = { woPicker = true }) { Text("Choisir") }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { rechercherWofrAuto() }, enabled = !woRecherche) {
+                                Text(if (woRecherche) "Recherche…" else "Rechercher")
+                            }
+                            TextButton(onClick = { woPicker = true }) { Text("Choisir") }
+                        }
+                        woMessage?.let { m ->
+                            Text(
+                                m,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 // ── Rechercher par (champ lié) + suggestions — même bloc que la fiche capture ──
