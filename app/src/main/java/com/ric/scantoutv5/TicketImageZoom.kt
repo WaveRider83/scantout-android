@@ -9,11 +9,11 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,10 +41,6 @@ import java.io.File
 /**
  * Image de ticket affichée dans la fiche NDF, zoomable au pincement (et déplaçable une fois
  * zoomée) directement dans la fiche.
- *
- * Transformation graphique pure : la taille de layout de l'image ne change JAMAIS pendant le
- * geste, donc le détecteur `pointerInput` n'est pas relancé en pleine pince (c'est ce qui tuait
- * le zoom de la fiche capture sous son plafond de layout). Une seule clé stable = le nom.
  */
 @Composable
 fun TicketImageZoom(
@@ -64,24 +60,48 @@ fun TicketImageZoom(
             }.getOrNull()
         }
     }
-    var zoom by remember(captureName) { mutableStateOf(1f) }
-    var pan by remember(captureName) { mutableStateOf(Offset.Zero) }
-    BoxWithConstraints(
+    val image = bmp
+    Box(
         modifier = modifier.fillMaxWidth().height(height)
             .clip(Rayons.Card)
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
+        if (image != null && image.width > 0 && image.height > 0) {
+            ZoomableBitmapImage(image, "Ticket", Modifier.fillMaxSize())
+        }
+    }
+}
+
+/**
+ * Bitmap zoomable au pincement (et déplaçable une fois zoomé) qui remplit la boîte donnée par
+ * [modifier] : la fiche NDF (ticket) et l'aperçu PDF d'un rapport WOFR partagent ce geste.
+ *
+ * Transformation graphique pure : la taille de layout de l'image ne change JAMAIS pendant le
+ * geste, donc le détecteur `pointerInput` n'est pas relancé en pleine pince (c'est ce qui tuait
+ * le zoom de la fiche capture sous son plafond de layout). Une seule clé stable = le bitmap.
+ */
+@Composable
+fun ZoomableBitmapImage(
+    bitmap: Bitmap,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    var zoom by remember(bitmap) { mutableStateOf(1f) }
+    var pan by remember(bitmap) { mutableStateOf(Offset.Zero) }
+    BoxWithConstraints(
+        modifier = modifier.clipToBounds(),
+        contentAlignment = Alignment.Center,
+    ) {
         val boxW = constraints.maxWidth.toFloat()
         val boxH = constraints.maxHeight.toFloat()
-        val image = bmp
-        if (image != null && image.width > 0 && image.height > 0) {
-            val aspect = image.width.toFloat() / image.height.toFloat()
+        if (bitmap.width > 0 && bitmap.height > 0) {
+            val aspect = bitmap.width.toFloat() / bitmap.height.toFloat()
             val fitW = if (boxW / boxH > aspect) boxH * aspect else boxW
             val fitH = if (boxW / boxH > aspect) boxH else boxW / aspect
             Image(
-                bitmap = image.asImageBitmap(),
-                contentDescription = "Ticket",
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = contentDescription,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
                     .clipToBounds()
@@ -91,7 +111,7 @@ fun TicketImageZoom(
                         translationX = pan.x
                         translationY = pan.y
                     }
-                    .pointerInput(captureName, boxW, boxH) {
+                    .pointerInput(bitmap, boxW, boxH) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             do {

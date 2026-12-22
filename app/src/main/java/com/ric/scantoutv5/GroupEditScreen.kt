@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PostAdd
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Share
@@ -368,6 +369,7 @@ fun GroupEditScreen(
             var woLie by remember { mutableStateOf<WoRapport?>(null) }
             var woRetire by remember { mutableStateOf(false) }
             var woPicker by remember { mutableStateOf(false) }
+            var woApercu by remember { mutableStateOf<WoRapport?>(null) }
             LaunchedEffect(group.id, ficheSn, snRev, woRev, reload) {
                 val (r, retire) = withContext(Dispatchers.IO) {
                     val trouve = runCatching { WoStore.rapportDuGroupe(context, group.id, ficheSn) }.getOrNull()
@@ -499,16 +501,29 @@ fun GroupEditScreen(
                 // ── Rapport WOFR rattaché (une ligne : n° WO · date · n° de rapport) ──────────
                 woLie?.let { r ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            "Rapport : " + listOfNotNull(
-                                r.wo,
-                                r.date,
-                                r.rapport?.let { "n° $it" },
-                            ).joinToString(" · "),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
-                        )
+                        // Numéro WOFR trouvé + date + n° de rapport en une ligne ; un clic ouvre
+                        // l'aperçu du PDF (source relue à l'ouverture, jamais un chemin deviné).
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f).clickable { woApercu = r }.padding(vertical = 6.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.PictureAsPdf,
+                                contentDescription = "Voir le PDF ${r.wo}",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Rapport : " + listOfNotNull(
+                                    r.wo,
+                                    r.date,
+                                    r.rapport?.let { "n° $it" },
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                         TextButton(onClick = { woPicker = true }) { Text("Changer") }
                         TextButton(onClick = {
                             runCatching { WoLinkStore.retirer(context, group.id) }
@@ -754,6 +769,9 @@ fun GroupEditScreen(
                             TextButton(onClick = { woPicker = false }) { Text("Fermer") }
                         },
                     )
+                }
+                woApercu?.let { r ->
+                    WoPdfDialog(rapport = r, onDismiss = { woApercu = null })
                 }
                 when (val lk = lookup) {
                     is SnLookup.Result.Found -> Row(verticalAlignment = Alignment.CenterVertically) {
