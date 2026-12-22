@@ -51,6 +51,8 @@ object Settings {
     private const val KEY_AUTO_CROP = "auto_crop_enabled"
     /** Motif regex (Kotlin) de recherche du n° de Work Order dans les PDF WOFR. Vide = défaut. */
     private const val KEY_WO_REF_PATTERN = "wo_ref_pattern"
+    /** Dossier local source des rapports WOFR (SAF, lecture seule). Vide = aucun dossier choisi. */
+    private const val KEY_WO_FOLDER_URI = "wo_folder_uri"
     /** Champ lié choisi pour la recherche de la fiche capture (par groupe ou par capture). */
     private const val KEY_FICHE_LOOKUP = "fiche_lookup_"
 
@@ -494,6 +496,21 @@ object Settings {
     fun motifEffectif(motif: String?): String {
         val net = motif?.trim().orEmpty()
         return if (net.isEmpty() || !WoReport.motifValide(net)) WoReport.MOTIF_DEFAUT else net
+    }
+
+    // ---- Dossier local source des rapports WOFR (lecture seule) ---------------------------
+
+    /** URI SAF du dossier local source choisi par Ric, ou null si aucun (jamais deviné). */
+    fun woFolderUri(context: Context): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_WO_FOLDER_URI, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** Enregistre (ou oublie si null/vide) le dossier source des rapports WOFR. */
+    fun setWoFolderUri(context: Context, uri: String?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+            val v = uri?.trim().orEmpty()
+            if (v.isEmpty()) remove(KEY_WO_FOLDER_URI) else putString(KEY_WO_FOLDER_URI, v)
+        }.apply()
     }
 
     /**

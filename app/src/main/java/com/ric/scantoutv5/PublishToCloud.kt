@@ -35,6 +35,8 @@ object PublishToCloud {
         val items: List<PublishItem>,
         /** Captures demandées dont aucun fichier n'a pu être copié (absentes, illisibles). */
         val missing: Int = 0,
+        /** Vrai si le groupe a un rapport WOFR rattaché dont le PDF source est injoignable. */
+        val woManquant: Boolean = false,
     )
 
     /** Références pures de l'arbre des groupes — même modèle que `PublishShare.breadcrumb`. */
@@ -98,6 +100,12 @@ object PublishToCloud {
             val out = File(dir, PublishShare.flatName(name))
             runCatching { out.writeBytes(fiche.bytes) }
             staged += PublishShare.plan(listOf(out), groupId, groupName, folder)
+        }
+
+        // Rapport WOFR rattaché au groupe (SN + date) : le PDF source est relu et entre dans le lot.
+        WoStore.rapportDuGroupe(context, groupId)?.let { wo ->
+            val out = WoStore.stagerPourPartage(context, wo, dir)
+            if (out != null) staged += PublishShare.plan(listOf(out), groupId, groupName, folder)
         }
 
         Plan(folder, groupName, staged)
@@ -189,7 +197,19 @@ object PublishToCloud {
             }
         }
 
-        Plan(folder, groupName, staged, missing)
+        // Rapport WOFR rattaché au groupe (SN + date, liaison persistée) : le PDF source est relu
+        // et copié au staging, puis entre dans le lot. Source injoignable : signalé, lot non bloqué.
+        var woManquant = false
+        WoStore.rapportDuGroupe(context, groupId)?.let { wo ->
+            val out = WoStore.stagerPourPartage(context, wo, dir)
+            if (out != null) {
+                staged += PublishShare.plan(listOf(out), groupId, groupName, folder)
+            } else {
+                woManquant = true
+            }
+        }
+
+        Plan(folder, groupName, staged, missing, woManquant)
     }.getOrElse { Plan(null, null, emptyList()) }
 
     /**

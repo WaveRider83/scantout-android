@@ -135,6 +135,8 @@ object ExportOneDrive {
         val entries: Int,
         val groups: Int,
         val renamed: Int,
+        /** Rapports WOFR rattachés dont le PDF source était injoignable (dossier perdu / supprimé). */
+        val woManquants: Int = 0,
     )
 
     /**
@@ -242,8 +244,9 @@ object ExportOneDrive {
         val texts = OcrSelectionStore.allTexts(context)
         val originals = CapturesStore.scansDir(context)
         val optDir = CapturesStore.optDir(context)
-        // Avancement : une étape par image à joindre, deux par groupe (synthèse HTML, fiche PDF).
-        val totalEtapes = plans.sumOf { it.pages.size } + plans.size * 2
+        // Avancement : une étape par image à joindre, trois par groupe (synthèse HTML, fiche PDF,
+        // rapport WOFR rattaché).
+        val totalEtapes = plans.sumOf { it.pages.size } + plans.size * 3
         var etape = 0
         fun tick(libelle: String) {
             etape += 1
@@ -253,7 +256,8 @@ object ExportOneDrive {
             deleteRecursively()
             mkdirs()
         }
-        val items = ArrayList<PublishItem>(plans.sumOf { it.pages.size } * 2 + plans.size * 2)
+        val items = ArrayList<PublishItem>(plans.sumOf { it.pages.size } * 2 + plans.size * 3)
+        var woManquants = 0
         for (plan in plans) {
             val crumbs = plan.crumbs.filter { it.isNotBlank() }
             val validated = validatedPages(plan.pages, texts)
@@ -311,10 +315,24 @@ object ExportOneDrive {
                     }
                 }
             }
+            // Rapport WOFR rattaché au groupe (SN + date, liaison persistée) : le PDF source est
+            // relu et copié dans le dossier de travail pour entrer dans l'archive. Source
+            // injoignable = PDF manquant signalé au bilan, l'archive n'est pas bloquée.
+            tick("rapport WOFR · ${plan.name}")
+            val wo = runCatching { WoStore.rapportDuGroupe(context, plan.id) }.getOrNull()
+            if (wo != null) {
+                val nomWo = WoStore.nomPdf(wo)
+                val staged = File(work, "${plan.id}_$nomWo")
+                if (WoStore.copierPdf(context, wo, staged) && staged.length() > 0) {
+                    items += PublishItem(staged, nomWo, "application/pdf", plan.id, plan.name, crumbs)
+                } else {
+                    woManquants++
+                }
+            }
         }
         if (items.isEmpty()) {
             work.deleteRecursively()
-            return@withContext ZipLot(null, 0, 0, plans.size, 0)
+            return@withContext ZipLot(null, 0, 0, plans.size, 0, woManquants)
         }
         val table = PublishShare.zipEntries(items)
         val name = PublishShare.flatName((baseName.ifBlank { plans.first().name }) + ".zip")
@@ -327,9 +345,9 @@ object ExportOneDrive {
             segs.indices.map { i -> segs.take(i + 1).joinToString("/") }
         }.distinct()
         val bytes = PublishShare.writeZip(table.entries, out, dirs)
-            ?: return@withContext ZipLot(null, 0, 0, plans.size, table.renamed)
+            ?: return@withContext ZipLot(null, 0, 0, plans.size, table.renamed, woManquants)
         work.deleteRecursively()
-        ZipLot(out, bytes, table.entries.size, plans.size, table.renamed)
+        ZipLot(out, bytes, table.entries.size, plans.size, table.renamed, woManquants)
     }
 
     /**
@@ -501,7 +519,11 @@ object ExportOneDrive {
         val dir = ensureDir(root, plan.crumbs, index, stats)
             ?: return@coroutineScope Result.Error("Création du dossier « ${plan.name} » impossible")
         stats.dirMs.addAndGet(ExportPerf.elapsedMs(tDir))
-        if (plan.isEmpty) {
+        // Rapport WOFR rattaché au groupe (SN + date, liaison persistée) : il est déposé dans le
+        // dossier du groupe même si celui-ci n'a aucune capture ; un groupe vide sans rapport
+        // garde son dossier vide, comme avant.
+        val woRapport = runCatching { WoStore.rapportDuGroupe(context, plan.id) }.getOrNull()
+        if (plan.isEmpty && woRapport == null) {
             emit()
             return@coroutineScope Result.Ok(filesCopied = 0, groups = 1, validated = 0, dating = ExportDating.Dating(mode))
         }
@@ -569,7 +591,7 @@ object ExportOneDrive {
             }
         }
         // La synthèse du groupe, celle que produit l'app — horodatée (« Généré le … »).
-        val htmlJob = async(copyDispatcher) {
+        val htmlJob = if (plan.isEmpty) null else async(copyDispatcher) {
             if (cancel.isCancelled) return@async null
             val tHtml = System.nanoTime()
             val html = buildShareHtml(context, plan.pages.map { File(originals, it) }, plan.name)
@@ -600,6 +622,24 @@ object ExportOneDrive {
             stats.pdfMs.addAndGet(ExportPerf.elapsedMs(tPdf))
             outcome
         }
+        // Rapport WOFR rattaché : PDF source relu au moment de l'export et déposé tel quel dans le
+        // dossier du groupe. Source injoignable (droit perdu, PDF supprimé) = échec compté ;
+        // l'export continue et le bilan le signale.
+        val wo = woRapport
+        val woJob = if (wo == null) null else async(copyDispatcher) {
+            if (cancel.isCancelled) return@async null
+            val tWo = System.nanoTime()
+            val tmp = WoStore.copierVersCache(context, wo)
+            var outcome: WriteOutcome? = null
+            if (tmp != null && tmp.isFile) {
+                outcome = writeFile(context, dir, WoStore.nomPdf(wo), tmp, index = index, stats = stats).outcome
+                runCatching { tmp.delete() }
+            } else {
+                outcome = WriteOutcome.FAILED
+            }
+            stats.pdfMs.addAndGet(ExportPerf.elapsedMs(tWo))
+            outcome
+        }
 
         // Agrégation déterministe, hors des volets : aucun compteur partagé mutable.
         var written = 0
@@ -620,8 +660,9 @@ object ExportOneDrive {
             r.dating?.let { tally = tally.with(it) }
         }
         for (o in txtJobs.awaitAll()) account(o)
-        account(htmlJob.await())
+        account(htmlJob?.await())
         account(pdfJob?.await())
+        account(woJob?.await())
 
         if (cancel.isCancelled) {
             return@coroutineScope Result.Cancelled(written, unchanged, failed, groups = 0, dating = ExportDating.Dating(mode, tally))

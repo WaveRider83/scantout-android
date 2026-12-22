@@ -131,4 +131,57 @@ class WoReportTest {
         assertTrue(WoReport.motifValide(""))
         assertTrue(WoReport.motifValide("   "))
     }
+
+    @Test
+    fun `numero de serie extrait de la ligne dediee sans confondre le matricule`() {
+        val t = texteRapport + "\nNuméro de série :            X11AB2CD34E\nMatricule:                   CLI-000415\nDébut 18/12/2026 11:40"
+        val e = WoReport.extraire(t, "WOFR-00012345_123456_CLI000415_MACH00001_2026-12-18.pdf")
+        assertEquals("X11AB2CD34E", e.sn)
+        assertEquals("WOFR-00012345", e.wo)
+        assertEquals("123456", e.rapport)
+    }
+
+    @Test
+    fun `OCR sans accent - Numero de serie, casse et espaces`() {
+        val t = "Numero de serie :   z22qw3er45t\nN° du Work Order :WOFR-00012345"
+        val e = WoReport.extraire(t, null)
+        assertEquals("Z22QW3ER45T", e.sn)
+        assertEquals("WOFR-00012345", e.wo)
+    }
+
+    @Test
+    fun `la ligne de serie prime sur le matricule quand les deux portent une forme de SN`() {
+        val t = "Matricule: X11AB2CD34E\nNumero de serie : Z22QW3ER45T\nN° du Work Order :WOFR-00012345"
+        val formes = SnFormat.shapesOf(listOf("X11AB2CD34E"))
+        val e = WoReport.extraire(t, null, null, formes)
+        assertEquals("Z22QW3ER45T", e.sn)
+    }
+
+    @Test
+    fun `repli par forme connue de la base quand la ligne de serie manque`() {
+        val formes = SnFormat.shapesOf(listOf("X11AB2CD34E"))
+        val t = "Rapport d'intervention\nMachine X11AB2CD34E\nN° du Work Order :WOFR-00012345"
+        val e = WoReport.extraire(t, null, null, formes)
+        assertEquals("X11AB2CD34E", e.sn)
+    }
+
+    @Test
+    fun `le matricule n'est jamais pris pour un numero de serie`() {
+        val formes = SnFormat.shapesOf(listOf("X11AB2CD34E"))
+        val t = "N° du Work Order :WOFR-00012345\nMatricule: X11AB2CD34E\n"
+        val e = WoReport.extraire(t, null, null, formes)
+        assertNull(e.sn)
+        // Sans forme connue ni ligne de série : aucun SN inventé.
+        assertNull(WoReport.extraire("bonjour", null).sn)
+    }
+
+    @Test
+    fun `comparaison de SN - casse et espaces ignores`() {
+        assertTrue(WoReport.memeSn("x11ab2cd34e", " X11AB2CD34E "))
+        assertTrue(WoReport.memeSn("X11 AB2 CD34E", "X11AB2CD34E"))
+        assertFalse(WoReport.memeSn("X11AB2CD34E", "Z22QW3ER45T"))
+        assertFalse(WoReport.memeSn(null, "X11AB2CD34E"))
+        assertFalse(WoReport.memeSn("", ""))
+        assertEquals("X11AB2CD34E", WoReport.normaliserSn(" x11ab2cd34e "))
+    }
 }

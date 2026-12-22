@@ -1,6 +1,7 @@
 package com.ric.scantoutv5
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -87,5 +88,124 @@ class WoStoreTest {
             "c.jpg" to com.ric.scantoutv5.receipt.TicketFiche(date = LocalDate.of(2026, 12, 19)),
         )
         assertEquals(1, WoStore.fichesAClotter(fiches, rapports) { _, f -> f.date })
+    }
+
+    @Test
+    fun champs_sn_source_taille_et_mtime_persistes_et_relus() {
+        val f = tmp.newFile("wo_reports.json")
+        val r = r1.copy(sn = "X11AB2CD34E", src = WoStore.SRC_DOSSIER, pdf = "sous/WOFR-00012345.pdf", taille = 1234L, mtime = 999L)
+        WoStore.writeFile(f, listOf(r))
+        assertEquals(listOf(r), WoStore.readFile(f))
+    }
+
+    @Test
+    fun lecture_retrocompatible_des_anciens_enregistrements_sans_sn_ni_src_ni_taille() {
+        val f = tmp.newFile("wo_reports.json")
+        f.writeText(
+            """{"version":1,"rapports":[{"wo":"WOFR-00012345","date":"2026-12-18","pdf":"WOFR-00012345_2026-12-18.pdf","rapport":"123456"}]}"""
+        )
+        val lus = WoStore.readFile(f)
+        assertEquals(listOf(r1), lus)
+        assertNull(lus[0].sn)
+        assertNull(lus[0].src)
+        assertNull(lus[0].taille)
+        assertNull(lus[0].mtime)
+        assertFalse(lus[0].depuisDossier)
+    }
+
+    @Test
+    fun suppression_d_une_entree_ne_supprime_jamais_le_fichier_source() {
+        val pdf = tmp.newFile("source.pdf").apply { writeText("%PDF-1.4") }
+        val f = tmp.newFile("wo_reports.json")
+        val r = r1.copy(pdf = "sous/source.pdf", src = WoStore.SRC_DOSSIER)
+        WoStore.writeFile(f, listOf(r))
+        val reste = WoStore.retirer(f, r.wo)
+        assertTrue(reste.isEmpty())
+        assertTrue(WoStore.readFile(f).isEmpty())
+        assertTrue("le PDF source doit survivre", pdf.exists() && pdf.length() > 0L)
+    }
+
+    @Test
+    fun rattachement_par_sn_sans_casse_ni_espaces() {
+        val a = r1.copy(sn = "X11AB2CD34E", date = "2026-12-18")
+        val b = r2.copy(sn = "x11ab2cd34e", date = "2026-02-01")
+        val c = r2.copy(wo = "WOFR-00012348", sn = "Z22QW3ER45T", date = "2026-12-18")
+        val tous = listOf(a, b, c)
+        assertEquals(listOf("WOFR-00012345", "WOFR-00012346"), WoStore.rapportsPourSn(tous, " X11AB2CD34E ").map { it.wo })
+        assertTrue(WoStore.rapportsPourSn(tous, "SANS-MATCH").isEmpty())
+        assertNull(WoStore.choisirPourSn(tous, null, LocalDate.of(2026, 12, 18)))
+    }
+
+    @Test
+    fun plusieurs_rapports_meme_sn_plus_proche_de_la_date_puis_le_plus_recent() {
+        val ancien = r1.copy(wo = "WOFR-00012345", date = "2026-02-01", sn = "X11AB2CD34E")
+        val proche = r2.copy(wo = "WOFR-00012346", date = "2026-12-18", sn = "X11AB2CD34E")
+        val autres = r2.copy(wo = "WOFR-00012349", date = "2026-12-18", sn = "Z22QW3ER45T")
+        val tous = listOf(ancien, proche, autres)
+        assertEquals("WOFR-00012346", WoStore.choisirPourSn(tous, "X11AB2CD34E", LocalDate.of(2026, 12, 20))?.wo)
+        assertEquals("WOFR-00012345", WoStore.choisirPourSn(tous, "X11AB2CD34E", LocalDate.of(2026, 2, 3))?.wo)
+        // distance égale (10 jours de part et d'autre) → l'intervention la plus récente gagne
+        val gauche = r1.copy(wo = "WOFR-00012345", date = "2026-12-05", sn = "X11AB2CD34E")
+        val droite = r2.copy(wo = "WOFR-00012346", date = "2026-12-25", sn = "X11AB2CD34E")
+        assertEquals("WOFR-00012346", WoStore.choisirPourSn(listOf(gauche, droite), "X11AB2CD34E", LocalDate.of(2026, 12, 15))?.wo)
+        // sans date de groupe : l'intervention la plus récente
+        assertEquals("WOFR-00012346", WoStore.choisirPourSn(listOf(ancien, proche), "X11AB2CD34E", null)?.wo)
+    }
+
+    @Test
+    fun resolution_groupe_respecte_lien_persiste_retrait_et_auto() {
+        val d1 = r1.copy(wo = "WOFR-00012345", date = "2026-12-10", sn = "X11AB2CD34E")
+        val d2 = r2.copy(wo = "WOFR-00012346", date = "2026-12-20", sn = "X11AB2CD34E")
+        val tous = listOf(d1, d2)
+
+        // Lien manuel/auto existant : il fige le choix, même si un autre rapport est plus proche.
+        val fige = WoStore.resoudre(tous, WoLinkStore.Link("WOFR-00012345", auto = true), "X11AB2CD34E", LocalDate.of(2026, 12, 20))
+        assertEquals("WOFR-00012345", fige.rapport?.wo)
+        assertFalse(fige.auto)
+
+        // Retrait explicite (wo vide) : plus aucun rapport, jamais re-résolu.
+        val retire = WoStore.resoudre(tous, WoLinkStore.Link("", auto = false), "X11AB2CD34E", LocalDate.of(2026, 12, 20))
+        assertNull(retire.rapport)
+        assertFalse(retire.auto)
+
+        // Aucun lien : résolution auto par SN + date, à persister.
+        val auto = WoStore.resoudre(tous, null, "X11AB2CD34E", LocalDate.of(2026, 12, 20))
+        assertEquals("WOFR-00012346", auto.rapport?.wo)
+        assertTrue(auto.auto)
+
+        // Lien manuel vers un rapport disparu de l'index : on ne remplace pas en douce.
+        val orphelin = WoStore.resoudre(tous, WoLinkStore.Link("WOFR-99999999", auto = false), "X11AB2CD34E", LocalDate.of(2026, 12, 20))
+        assertNull(orphelin.rapport)
+        assertFalse(orphelin.auto)
+    }
+
+    @Test
+    fun lien_groupe_persiste_et_retrait_explicite() {
+        val f = tmp.newFile("group_wo.json")
+        var m: MutableMap<String, WoLinkStore.Link> = WoLinkStore.load(f)
+        m["g1"] = WoLinkStore.Link("WOFR-00012345", auto = true)
+        WoLinkStore.save(f, m)
+        assertEquals("WOFR-00012345", WoLinkStore.load(f)["g1"]?.wo)
+        assertEquals(true, WoLinkStore.load(f)["g1"]?.auto)
+        // Retrait = entrée conservée avec wo vide (reconnue à la relecture)
+        m = WoLinkStore.load(f)
+        m["g1"] = WoLinkStore.Link("", auto = false)
+        WoLinkStore.save(f, m)
+        val relu = WoLinkStore.load(f)
+        assertTrue(relu.containsKey("g1"))
+        assertEquals("", relu["g1"]?.wo)
+        // Fichier absent / corrompu : carte vide, jamais d'exception
+        assertTrue(WoLinkStore.load(tmp.root.resolve("absent.json")).isEmpty())
+        val casse = tmp.newFile("casse.json").apply { writeText("{pas du json") }
+        assertTrue(WoLinkStore.load(casse).isEmpty())
+    }
+
+    @Test
+    fun nom_du_pdf_worf_depuis_la_source() {
+        val dossier = r1.copy(src = WoStore.SRC_DOSSIER, pdf = "2026/sous/WOFR-00012345_2026-12-18.pdf")
+        assertEquals("WOFR-00012345_2026-12-18.pdf", WoStore.nomPdf(dossier))
+        val app = r1.copy(pdf = "WOFR-00012345_2026-12-18.pdf")
+        assertEquals("WOFR-00012345_2026-12-18.pdf", WoStore.nomPdf(app))
+        assertEquals("WOFR-00012345.pdf", WoStore.nomPdf(WoRapport("WOFR-00012345")))
     }
 }

@@ -17,7 +17,13 @@ import java.time.LocalDate
  *
  * Texte OCR bruité toléré : « N° » peut sortir en « No », les espaces autour du tiret varient.
  */
-data class WoExtrait(val wo: String? = null, val date: LocalDate? = null, val rapport: String? = null)
+data class WoExtrait(
+    val wo: String? = null,
+    val date: LocalDate? = null,
+    val rapport: String? = null,
+    /** N° de série matériel du rapport (identifie la machine, pas le matricule). */
+    val sn: String? = null,
+)
 
 object WoReport {
     /**
@@ -41,6 +47,25 @@ object WoReport {
     private val reDateFr = Regex("""\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})\b""")
     private val reDateIso = Regex("""(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)""")
     private val rePrefixeColle = Regex("""^([A-Z]{2,6})(\d.*)$""")
+
+    // Ligne « Numéro de série : <SN> » (OCR toléré : accents perdus, casse, espaces).
+    private val reSnLabel = Regex(
+        """(?:Num[ée]ro|N\s*[°ºo])\s+de\s+s[ée]rie\s*:?\s*([A-Za-z0-9][A-Za-z0-9\-]{4,})""",
+        RegexOption.IGNORE_CASE,
+    )
+    // Le matricule (ex. « CLI-000415 ») n'est JAMAIS un n° de série : retiré du repli par forme.
+    private val reMatricule = Regex("""Matricule\s*:?\s*([^\s,;]+)""", RegexOption.IGNORE_CASE)
+
+    /** Forme comparable d'un SN : majuscules, sans espaces. Vide si rien. */
+    fun normaliserSn(sn: String?): String =
+        sn.orEmpty().trim().uppercase().replace(Regex("""\s+"""), "")
+
+    /** Vrai si les deux valeurs désignent le même SN (casse et espaces ignorés). */
+    fun memeSn(a: String?, b: String?): Boolean {
+        val na = normaliserSn(a)
+        val nb = normaliserSn(b)
+        return na.isNotEmpty() && na == nb
+    }
 
     /** Motif réellement appliqué : le motif fourni (trim) s'il est non vide, sinon [MOTIF_DEFAUT]. */
     fun motifEffectif(motif: String?): String =
@@ -71,7 +96,19 @@ object WoReport {
         return m.groupValues[1] + "-" + m.groupValues[2]
     }
 
-    fun extraire(texte: String, nomFichier: String? = null, motifRegex: String? = null): WoExtrait {
+    /**
+     * Extrait n° WO, date, n° de rapport et SN du texte (et du nom de fichier en repli).
+     *
+     * [formesSn] = formes de SN connues de la base ([SnFormat.shapesOf]) : si la ligne
+     * « Numéro de série » manque, la première forme reconnue du texte sert de repli — le
+     * matricule est exclu de ce repli.
+     */
+    fun extraire(
+        texte: String,
+        nomFichier: String? = null,
+        motifRegex: String? = null,
+        formesSn: Set<String> = emptySet(),
+    ): WoExtrait {
         val t = texte.replace('\u00A0', ' ').replace('\u202F', ' ')
         val regex = regexMotif(motifRegex)
         val wo: String? = if (regex == null) {
@@ -97,7 +134,18 @@ object WoReport {
             runCatching { LocalDate.of(m.groupValues[3].toInt(), m.groupValues[2].toInt(), m.groupValues[1].toInt()) }.getOrNull()
         }
         val rapport = reRapport.find(t)?.groupValues?.get(1)
-        return WoExtrait(wo, date, rapport)
+        val sn = snDuTexte(t, formesSn)
+        return WoExtrait(wo, date, rapport, sn)
+    }
+
+    /** SN : ligne « Numéro de série » d'abord, sinon première forme connue du texte (hors matricule). */
+    internal fun snDuTexte(texte: String, formesSn: Set<String> = emptySet()): String? {
+        reSnLabel.find(texte)?.groupValues?.get(1)?.trim()?.takeIf { it.length >= 5 }
+            ?.let { return it.uppercase() }
+        if (formesSn.isEmpty()) return null
+        // Le matricule n'est pas un n° de série : sa valeur est retirée avant la recherche par forme.
+        val sansMatricule = reMatricule.replace(texte, " ")
+        return SnFormat.candidates(sansMatricule, formesSn).firstOrNull()?.uppercase()
     }
 
     /** Vrai si la chaîne ressemble à un n° de WO selon [motif] (saisie manuelle ou test). */

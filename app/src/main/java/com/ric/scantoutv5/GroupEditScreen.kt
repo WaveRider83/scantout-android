@@ -43,7 +43,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.content.ClipData
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
@@ -361,6 +363,24 @@ fun GroupEditScreen(
                     snRev++
                 }
             }
+            // ── Rapport WOFR rattaché au groupe (par SN + date du groupe, liaison persistée) ──
+            var woRev by remember { mutableIntStateOf(0) }
+            var woLie by remember { mutableStateOf<WoRapport?>(null) }
+            var woRetire by remember { mutableStateOf(false) }
+            var woPicker by remember { mutableStateOf(false) }
+            LaunchedEffect(group.id, ficheSn, snRev, woRev, reload) {
+                val (r, retire) = withContext(Dispatchers.IO) {
+                    val trouve = runCatching { WoStore.rapportDuGroupe(context, group.id, ficheSn) }.getOrNull()
+                    // Retrait explicite : l'entrée « wo vide » est conservée pour ne pas re-résoudre
+                    // par SN, et l'UI garde une porte de sortie (bouton « Choisir »).
+                    val vide = trouve == null && runCatching {
+                        WoLinkStore.linkOf(context, group.id)?.wo?.isBlank() == true
+                    }.getOrDefault(false)
+                    trouve to vide
+                }
+                woLie = r
+                woRetire = retire
+            }
             // Les AUTRES numéros lus dans le groupe ne sont pas des erreurs : ce sont les
             // sous-objets (une machine, son lecteur, son onduleur…), chacun avec ses pages.
             val snPages = remember(group.id, ocrTexts, snRev) {
@@ -474,6 +494,37 @@ fun GroupEditScreen(
                                 else -> Couleur.warning
                             },
                         )
+                    }
+                }
+                // ── Rapport WOFR rattaché (une ligne : n° WO · date · n° de rapport) ──────────
+                woLie?.let { r ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Rapport : " + listOfNotNull(
+                                r.wo,
+                                r.date,
+                                r.rapport?.let { "n° $it" },
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { woPicker = true }) { Text("Changer") }
+                        TextButton(onClick = {
+                            runCatching { WoLinkStore.retirer(context, group.id) }
+                            woRev++
+                        }) { Text("Retirer") }
+                    }
+                }
+                if (woLie == null && woRetire) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Rapport : aucun (retiré)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { woPicker = true }) { Text("Choisir") }
                     }
                 }
                 // ── Rechercher par (champ lié) + suggestions — même bloc que la fiche capture ──
@@ -644,6 +695,63 @@ fun GroupEditScreen(
                         },
                         confirmButton = {
                             TextButton(onClick = { snPicker = false }) { Text("Fermer") }
+                        },
+                    )
+                }
+                if (woPicker) {
+                    // Changement manuel du rapport WOFR du groupe : rapports du même SN d'abord
+                    // (le plus récent en tête), puis les autres — aucun n'est imposé.
+                    val snRef = woLie?.sn ?: ficheSn
+                    val tous = remember(woPicker, woRev) { runCatching { WoStore.load(context) }.getOrDefault(emptyList()) }
+                    val tries = remember(tous, snRef) {
+                        tous.sortedWith(
+                            compareBy<WoRapport> { if (WoReport.memeSn(it.sn, snRef)) 0 else 1 }
+                                .thenByDescending { it.date ?: "" }
+                                .thenBy { it.wo }
+                        )
+                    }
+                    AlertDialog(
+                        onDismissRequest = { woPicker = false },
+                        title = { Text("Rapport WOFR du groupe") },
+                        text = {
+                            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                                if (tries.isEmpty()) {
+                                    Text(
+                                        "Aucun rapport WOFR indexé — ajoute-les dans l'écran WO.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                tries.forEach { r ->
+                                    val meme = WoReport.memeSn(r.sn, snRef)
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier.fillMaxWidth().clickable {
+                                            runCatching { WoLinkStore.link(context, group.id, r.wo, auto = false) }
+                                            woRev++
+                                            woPicker = false
+                                        },
+                                    ) {
+                                        Column(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                                            Text(r.wo, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                listOfNotNull(
+                                                    r.date,
+                                                    r.rapport?.let { "rapport $it" },
+                                                    r.sn?.let { "SN $it" },
+                                                    if (meme) "même SN" else null,
+                                                ).joinToString(" · ").ifBlank { "date inconnue" },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (meme) Couleur.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { woPicker = false }) { Text("Fermer") }
                         },
                     )
                 }

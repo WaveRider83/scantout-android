@@ -711,6 +711,23 @@ internal fun buildShareHtml(
     out
 }.getOrNull()
 
+/**
+ * Staging des PDF WOFR rattachés aux groupes visés (SN + date, liaison persistée) dans
+ * `filesDir/publish`, pour les joindre au partage (PDF / HTML / Image). Un PDF attendu mais
+ * introuvable (dossier source injoignable, PDF supprimé) est signalé, sans bloquer le partage.
+ */
+private fun joindreWofr(context: android.content.Context, groupIds: List<String>): List<java.io.File> {
+    if (groupIds.isEmpty()) return emptyList()
+    val out = ArrayList<java.io.File>()
+    val rapports = runCatching { WoStore.rapportsDuGroupe(context, groupIds) }.getOrDefault(emptyList())
+    for (r in rapports) {
+        val f = runCatching { WoStore.stagerPourPartage(context, r) }.getOrNull()
+        if (f != null && f.isFile && f.length() > 0) out.add(f)
+        else AppToast.post("PDF WOFR ${r.wo} introuvable dans le dossier source — partage sans ce PDF")
+    }
+    return out
+}
+
 private suspend fun shareCaptures(context: android.content.Context, files: List<File>, format: ShareFormat, baseName: String, sections: List<ShareSection>? = null, layout: PdfLayout = PdfLayout.GRID_2X2, qualityMaxDim: Int = 1280, groupId: String? = null, images: ImageSet = Settings.shareImageSet(context), groupIds: List<String> = emptyList()) {
     if (files.isEmpty() && sections.isNullOrEmpty()) return
     // « Fichiers du groupe » : images selon le jeu choisi (compressées par défaut) + .txt OCR +
@@ -737,7 +754,8 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
             return
         }
         val renommes = if (zip.renamed > 0) " · ${zip.renamed} renommage(s) pour doublon" else ""
-        AppToast.post("ZIP : ${zip.entries} fichier(s), ${zip.groups} dossier(s) — ${PublishShare.formatSize(zip.bytes)}$renommes")
+        val woManque = if (zip.woManquants > 0) " · ${zip.woManquants} PDF WOFR manquant(s)" else ""
+        AppToast.post("ZIP : ${zip.entries} fichier(s), ${zip.groups} dossier(s) — ${PublishShare.formatSize(zip.bytes)}$renommes$woManque")
         val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", archive)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/zip"
@@ -765,7 +783,8 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
             return
         }
         val manquantes = if (plan.missing > 0) " · ${plan.missing} capture(s) sans fichier" else ""
-        AppToast.post("${plan.items.size} fichier(s) préparés — ${PublishShare.formatSize(PublishShare.totalBytes(plan.items))}$manquantes")
+        val woManque = if (plan.woManquant) " · PDF WOFR manquant (dossier source injoignable)" else ""
+        AppToast.post("${plan.items.size} fichier(s) préparés — ${PublishShare.formatSize(PublishShare.totalBytes(plan.items))}$manquantes$woManque")
         if (!PublishToCloud.send(context, plan.items)) AppToast.post("Aucune application pour cet envoi")
         return
     }
@@ -779,12 +798,22 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
             ShareProgress.stop()
         }
         if (pdfFile != null) {
-            val pdfUri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", pdfFile)
-            val intent = Intent(Intent.ACTION_SEND).apply {
+            // Le PDF WOFR rattaché au groupe accompagne le document généré (envoi multiple).
+            val woPdfs = withContext(Dispatchers.IO) { joindreWofr(context, (groupIds + listOfNotNull(groupId)).distinct()) }
+            val envoi = listOf(pdfFile) + woPdfs
+            val uris = envoi.map { FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", it) }
+            val intent = Intent(PublishShare.actionFor(uris.size)).apply {
                 type = "application/pdf"
-                putExtra(Intent.EXTRA_STREAM, pdfUri)
+                if (uris.size == 1) {
+                    putExtra(Intent.EXTRA_STREAM, uris.first())
+                } else {
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                }
                 if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
                 if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
+                clipData = android.content.ClipData.newUri(context.contentResolver, "pdf", uris.first()).apply {
+                    uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) }
+                }
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, if (files.isEmpty()) "Partager le groupe" else "Partager ${files.size} capture(s) en PDF"))
@@ -834,13 +863,22 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         if (renommesHtml) AppToast.post("NDF : noms vérifiés (${fichiersHtml.size} capture(s))")
         val htmlFile = withContext(Dispatchers.IO) { buildShareHtml(context, fichiersHtml, baseName, sectionsHtml, qualityMaxDim, images) }
         if (htmlFile != null) {
-            val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", htmlFile)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/html"
-                putExtra(Intent.EXTRA_STREAM, uri)
+            // Le PDF WOFR rattaché au groupe accompagne le récap HTML (envoi multiple, type mixte).
+            val woPdfs = withContext(Dispatchers.IO) { joindreWofr(context, (groupIds + listOfNotNull(groupId)).distinct()) }
+            val envoi = listOf(htmlFile) + woPdfs
+            val uris = envoi.map { FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", it) }
+            val intent = Intent(PublishShare.actionFor(uris.size)).apply {
+                type = if (woPdfs.isEmpty()) "text/html" else "*/*"
+                if (uris.size == 1) {
+                    putExtra(Intent.EXTRA_STREAM, uris.first())
+                } else {
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                }
                 if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
                 if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
-                clipData = android.content.ClipData.newUri(context.contentResolver, "recap", uri)
+                clipData = android.content.ClipData.newUri(context.contentResolver, "recap", uris.first()).apply {
+                    uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) }
+                }
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, "Partager le récap HTML"))
@@ -896,8 +934,12 @@ private suspend fun shareCaptures(context: android.content.Context, files: List<
         }
         out
     })
+    // Le PDF WOFR rattaché au groupe s'ajoute au lot d'URI (envoi déjà multiple).
+    val woPdfs = withContext(Dispatchers.IO) { joindreWofr(context, (groupIds + listOfNotNull(groupId)).distinct()) }
+    val woUris = woPdfs.map { FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", it) }
+    uris.addAll(woUris)
     val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-        type = "image/jpeg"
+        type = if (woUris.isEmpty()) "image/jpeg" else "*/*"
         putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
         if (plainText.isNotBlank()) putExtra(Intent.EXTRA_TEXT, plainText)
         if (baseName.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, baseName.trim())
