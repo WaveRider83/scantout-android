@@ -12,13 +12,23 @@ object OcrSelectionStore {
     private fun store(context: Context) = File(context.filesDir, "ocr_selection.json")
 
     /**
+     * Trace explicite « capture déjà analysée / sélection validée par l'utilisateur » : présente
+     * dès qu'un OCR a écrit son résultat ou que l'utilisateur a modifié la sélection (même
+     * désélection totale, texte `""`). Sans elle, une capture dont toutes les zones ont été
+     * désélectionnées serait indiscernable d'une capture jamais analysée et l'analyse
+     * automatique relancerait l'OCR en ré-sélectionnant tout.
+     */
+    internal const val SUFFIX_ANALYZED = "#ocr"
+
+    /**
      * Suffixes des clés « par capture » de `ocr_selection.json` — liste **unique**, utilisée par
      * [remove], [renameKeys] et [textsOf]. `""` = zones sélectionnées ; `#text` = texte validé ;
      * `#rot` = rotation ; `#crop` = recadrage ; `#quad` = quad de recadrage normalisé
      * ([QuadMapping], 8 proportions) ; `#quadraw` = coins relevés quand le cadre n'était PAS
-     * fiable (jamais appliqués au rendu) ; `#note` = notes dynamiques ([CaptureNotes]).
+     * fiable (jamais appliqués au rendu) ; `#note` = notes dynamiques ([CaptureNotes]) ;
+     * `#ocr` = trace d'analyse/sélection validée ([SUFFIX_ANALYZED]).
      */
-    internal val SUFFIXES = listOf("", "#text", "#rot", "#crop", "#quad", "#quadraw", CaptureNotes.SUFFIX)
+    internal val SUFFIXES = listOf("", "#text", "#rot", "#crop", "#quad", "#quadraw", CaptureNotes.SUFFIX, SUFFIX_ANALYZED)
 
     fun load(context: Context, fileName: String): List<String> {
         val f = store(context)
@@ -61,9 +71,72 @@ object OcrSelectionStore {
     fun saveText(context: Context, fileName: String, text: String?) {
         val f = store(context)
         val obj = runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
-        if (text == null) obj.remove(fileName + "#text") else obj.put(fileName + "#text", text)
+        if (text == null) {
+            // Effacer le texte validé = repartir de zéro (re-analyse explicite) : la trace
+            // d'analyse tombe aussi, sinon l'OCR automatique croirait la capture déjà traitée.
+            obj.remove(fileName + "#text")
+            obj.remove(fileName + SUFFIX_ANALYZED)
+        } else {
+            obj.put(fileName + "#text", text)
+        }
         CaptureNotes.writeAtomic(f, obj)
         SuggestIndex.setCaptureText(context, fileName, allTexts(context)[fileName])
+    }
+
+    private fun readObj(f: File): JSONObject =
+        runCatching { if (f.exists()) JSONObject(f.readText()) else JSONObject() }.getOrDefault(JSONObject())
+
+    private fun applySelection(obj: JSONObject, fileName: String, texts: List<String>, text: String?) {
+        if (texts.isEmpty()) obj.remove(fileName) else obj.put(fileName, org.json.JSONArray(texts))
+        if (text == null) obj.remove(fileName + "#text") else obj.put(fileName + "#text", text)
+    }
+
+    /**
+     * Enregistre le résultat d'un OCR **seulement si** la capture n'a encore aucune analyse ni
+     * sélection validée (trace `#ocr` ou texte existant) et pose la trace `#ocr`.
+     *
+     * Atomique (synchronisé) : un OCR lancé en arrière-plan qui se termine après une
+     * désélection de l'utilisateur ne réécrit jamais sa sélection — c'est la règle « la
+     * sélection validée par l'utilisateur prime sur l'analyse automatique ».
+     *
+     * @return true si le résultat a réellement été écrit.
+     */
+    @Synchronized
+    fun saveOcrResult(context: Context, fileName: String, texts: List<String>, text: String): Boolean {
+        val f = store(context)
+        val obj = readObj(f)
+        if (!peutEcrireOcr(obj, fileName)) return false
+        applySelection(obj, fileName, texts, text)
+        obj.put(fileName + SUFFIX_ANALYZED, true)
+        CaptureNotes.writeAtomic(f, obj)
+        SuggestIndex.setCaptureText(context, fileName, allTexts(context)[fileName])
+        return true
+    }
+
+    /**
+     * Sélection modifiée explicitement par l'utilisateur (tap sur une zone, « Tout
+     * sélectionner », « Aucune zone ») : zones + texte validé + trace `#ocr` en une seule
+     * écriture atomique. Une sélection vide reste une **validation** (trace `#ocr`), pas un
+     * « jamais analysé ».
+     */
+    @Synchronized
+    fun saveSelection(context: Context, fileName: String, texts: List<String>, text: String) {
+        val f = store(context)
+        val obj = readObj(f)
+        applySelection(obj, fileName, texts, text)
+        obj.put(fileName + SUFFIX_ANALYZED, true)
+        CaptureNotes.writeAtomic(f, obj)
+        SuggestIndex.setCaptureText(context, fileName, allTexts(context)[fileName])
+    }
+
+    /** Pose la trace `#ocr` (capture analysée / sélection validée, même avec un texte vide). */
+    @Synchronized
+    fun markAnalyzed(context: Context, fileName: String) {
+        val f = store(context)
+        val obj = readObj(f)
+        if (obj.optBoolean(fileName + SUFFIX_ANALYZED, false)) return
+        obj.put(fileName + SUFFIX_ANALYZED, true)
+        CaptureNotes.writeAtomic(f, obj)
     }
 
 
@@ -293,11 +366,41 @@ object OcrSelectionStore {
         SuggestIndex.removeCapture(context, fileName)
     }
 
+    /** Texte OCR d'une capture tiré d'un store **déjà parsé** : validé (`#text`) sinon zones. */
+    internal fun texteDe(obj: JSONObject, fileName: String): String? {
+        val texte = obj.optString(fileName + "#text", null)?.takeIf { it.isNotBlank() }
+        val zones = obj.optJSONArray(fileName)?.let { arr -> List(arr.length()) { arr.optString(it) } }
+        return texte ?: zones?.joinToString("\n")?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Vrai si la capture a déjà été analysée : trace explicite `#ocr` (**même pour une sélection
+     * vide validée**) ou texte OCR encore présent (captures héritées d'avant la trace).
+     * Pur (JSONObject déjà parsé), testable en JVM.
+     */
+    internal fun analysee(obj: JSONObject, fileName: String): Boolean =
+        obj.optBoolean(fileName + SUFFIX_ANALYZED, false) || texteDe(obj, fileName) != null
+
+    /**
+     * Règle pure : un OCR automatique peut-il écrire son résultat ? Non dès que la capture a
+     * déjà une analyse/sélection validée. Testable en JVM.
+     */
+    internal fun peutEcrireOcr(obj: JSONObject, fileName: String): Boolean = !analysee(obj, fileName)
+
+    /** Vrai si la capture a déjà une analyse ou une sélection validée (y compris vide). */
+    fun estAnalysee(context: Context, fileName: String): Boolean {
+        val f = store(context)
+        if (!f.exists()) return false
+        return runCatching { analysee(JSONObject(f.readText()), fileName) }.getOrDefault(false)
+    }
+
     /** Renomme les clés associées à un fichier (sélection, texte, rotation). */
     /** Texte OCR d'une capture : texte validé (#text) sinon zones sélectionnées. */
-    fun textOf(context: Context, fileName: String): String? =
-        loadText(context, fileName)?.takeIf { it.isNotBlank() }
-            ?: load(context, fileName).joinToString("\n").takeIf { it.isNotBlank() }
+    fun textOf(context: Context, fileName: String): String? {
+        val f = store(context)
+        if (!f.exists()) return null
+        return runCatching { texteDe(JSONObject(f.readText()), fileName) }.getOrNull()
+    }
 
     fun allTexts(context: Context): Map<String, String> {
         val f = store(context)
@@ -316,8 +419,8 @@ object OcrSelectionStore {
      */
     internal fun textsOf(obj: JSONObject): Map<String, String> {
         val names = LinkedHashSet<String>()
-        // On retire TOUS les suffixes connus : une note (#note) ne doit jamais fabriquer une
-        // entrée OCR, et une capture sans texte reste absente de la carte.
+        // On retire TOUS les suffixes connus : une note (#note) ou la trace d'analyse (#ocr) ne
+        // doit jamais fabriquer une entrée OCR, et une capture sans texte reste absente de la carte.
         for (k in obj.keys()) {
             var n = k
             for (suffix in SUFFIXES) if (suffix.isNotEmpty() && n.endsWith(suffix)) { n = n.removeSuffix(suffix); break }
@@ -325,10 +428,7 @@ object OcrSelectionStore {
         }
         val out = LinkedHashMap<String, String>(names.size)
         for (n in names) {
-            val texte = obj.optString(n + "#text", null)?.takeIf { it.isNotBlank() }
-            val zones = obj.optJSONArray(n)?.let { arr -> List(arr.length()) { arr.optString(it) } }
-            val valeur = texte ?: zones?.joinToString("\n")?.takeIf { it.isNotBlank() }
-            if (valeur != null) out[n] = valeur
+            texteDe(obj, n)?.let { out[n] = it }
         }
         return out
     }

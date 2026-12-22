@@ -204,6 +204,8 @@ private fun sharePlainText(context: android.content.Context, files: List<File>, 
 
 internal suspend fun ocrCaptureFile(context: android.content.Context, f: File): Boolean = withContext(Dispatchers.Default) {
     runCatching {
+        // Une sélection déjà validée (même vide) n'est jamais réécrite par un OCR automatique.
+        if (OcrSelectionStore.estAnalysee(context, f.name)) return@runCatching false
         // Mesure du coût réel : décodage/réduction de l'image d'un côté, reconnaissance ML Kit de
         // l'autre. Sans ce partage, la latence « la fiche met 4 s à arriver » ne peut pas être
         // attribuée, et toute optimisation serait une devinette.
@@ -216,15 +218,17 @@ internal suspend fun ocrCaptureFile(context: android.content.Context, f: File): 
         android.util.Log.i("OcrLatency", "decode=${tDecode}ms ocr=${tOcr}ms total=${System.currentTimeMillis() - t0}ms w=${bmp.width} h=${bmp.height}")
         val text = zones.joinToString("\n") { it.text }.trim()
         if (text.isBlank()) return@runCatching false
-        OcrSelectionStore.save(context, f.name, zones.map { it.text })
-        OcrSelectionStore.saveText(context, f.name, text)
-        true
+        // Écriture atomique conditionnelle : si l'utilisateur a désélectionné des zones pendant
+        // l'OCR, sa sélection validée prime et ce résultat est ignoré.
+        OcrSelectionStore.saveOcrResult(context, f.name, zones.map { it.text }, text)
     }.getOrElse { e -> android.util.Log.w("ShareOcr", "OCR échoué pour ${f.name}", e); false }
 }
 
 // OCR à la volée pour les captures sans texte, avant génération PDF/partage.
 private suspend fun analyzeMissingOcr(context: android.content.Context, files: List<File>, onProgress: (Int, Int) -> Unit) {
-    val todo = files.filter { ocrTextOf(context, it).isNullOrBlank() }
+    // « Sans OCR » = jamais analysée : une capture dont l'utilisateur a tout désélectionné porte
+    // la trace d'analyse et ne doit pas être ré-OCRisée (elle ré-sélectionnerait toutes les zones).
+    val todo = files.filter { !OcrSelectionStore.estAnalysee(context, it.name) }
     if (todo.isEmpty()) return
     withContext(Dispatchers.Default) {
         todo.forEachIndexed { i, f ->
@@ -931,7 +935,9 @@ private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDis
     var nomAutoEnCours by remember(file.absolutePath) { mutableStateOf(false) }
     var nomAutoMessage by remember(file.absolutePath) { mutableStateOf<String?>(null) }
     LaunchedEffect(file.absolutePath) {
-        if (ocrTextOf(context, file).isNullOrBlank()) {
+        // N'OCR que si la capture n'a jamais été analysée : une capture dont toutes les zones ont
+        // été désélectionnées ne doit pas être ré-OCRisée (cela re-sélectionnerait tout).
+        if (!OcrSelectionStore.estAnalysee(context, file.name)) {
             if (ocrCaptureFile(context, file) && refreshSuggestions != null) {
                 dynSuggestions = refreshSuggestions()
             }
@@ -956,7 +962,9 @@ private fun RenameCaptureDialog(file: File, suggestions: List<Suggestion>, onDis
                             scope.launch {
                                 val propose = withContext(Dispatchers.IO) {
                                     var texte = ocrTextOf(context, file)
-                                    if (texte.isNullOrBlank() && ocrCaptureFile(context, file)) {
+                                    if (texte.isNullOrBlank() && !OcrSelectionStore.estAnalysee(context, file.name) &&
+                                        ocrCaptureFile(context, file)
+                                    ) {
                                         texte = ocrTextOf(context, file)
                                     }
                                     val fiche = TicketsStore.get(context, file.name)
@@ -1122,7 +1130,11 @@ internal fun ShareFormatDialog(files: List<File>, groupIds: List<String> = empty
     // Jeu d'images de l'envoi : vaut pour TOUS les formats (compressées par défaut, mémorisé).
     var images by remember { mutableStateOf(Settings.shareImageSet(context)) }
     var name by remember(files) { mutableStateOf(groupNameSugs.firstOrNull() ?: allSuggestions.firstOrNull()?.text ?: "captures_ocr") }
-    val missingOcr = remember(fichiersCourants) { fichiersCourants.count { ocrTextOf(context, it).isNullOrBlank() } }
+    val missingOcr = remember(fichiersCourants) {
+        // Capture « sans OCR » = jamais analysée ; une capture dont l'utilisateur a tout
+        // désélectionné a été validée vide et ne doit pas être comptée (ni ré-OCRisée).
+        fichiersCourants.count { !OcrSelectionStore.estAnalysee(context, it.name) }
+    }
     var analyzeMissing by remember { mutableStateOf(true) }
     var analyzing by remember { mutableStateOf(false) }
     var analyzeProgress by remember { mutableStateOf(0 to 0) }
@@ -4396,6 +4408,13 @@ internal fun CaptureDetail(
     var selectedIds by remember { mutableStateOf(setOf<Int>()) }
     var loading by remember { mutableStateOf(false) }
     var editedText by remember { mutableStateOf("") }
+    // L'utilisateur a touché la sélection ou le texte : seule cette interaction persiste le
+    // texte validé (une simple ouverture ne doit pas créer un `#text` vide qui ferait passer la
+    // capture pour « validée »).
+    var userTouched by remember(file.absolutePath) { mutableStateOf(false) }
+    // Dernier texte déjà écrit par nous : évite une double écriture du même texte (sélection
+    // persistée explicitement puis LaunchedEffect(editedText)).
+    var lastSavedText by remember(file.absolutePath) { mutableStateOf<String?>(null) }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     var blurry by remember { mutableStateOf(false) }
     var ppRunning by remember { mutableStateOf(false) }
@@ -4528,7 +4547,18 @@ internal fun CaptureDetail(
     var zoom by remember { mutableStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
 
-    fun restoreSelection(result: List<TextZone>): Pair<Set<Int>, Boolean> {
+    fun restoreSelection(result: List<TextZone>, resetSelection: Boolean = false): Pair<Set<Int>, Boolean> {
+        if (resetSelection) {
+            // « Re-analyser l'OCR » / « Lancer l'OCR » : réinitialiser la sélection = toutes les
+            // zones visibles de la nouvelle analyse (sinon un texte tout désélectionné laissait
+            // une sélection vide et la re-analyse ne sélectionnait rien).
+            ppResults = emptyMap()
+            val ids = shownZones().map { it.id }.toSet()
+            selectedIds = ids
+            editedText = renderWithPp(shownZones().filter { it.id in ids }, emptyMap())
+            return ids to false
+        }
+        userTouched = false
         val saved = OcrSelectionStore.load(context, file.name)
         val norm = { t: String -> t.lowercase().filter { !it.isWhitespace() } }
         val remaining = saved.map { norm(it) }.toMutableList()
@@ -4549,6 +4579,7 @@ internal fun CaptureDetail(
         val validated = OcrSelectionStore.loadText(context, file.name)
         val base = shown.filter { it.id in ids }
         editedText = validated ?: renderWithPp(base, emptyMap())
+        lastSavedText = editedText
         return ids to (validated != null)
     }
 
@@ -4595,8 +4626,16 @@ internal fun CaptureDetail(
 
                 blurry = withContext(Dispatchers.Default) { BlurDetector.isBlurry(finalBmp) }
                 zones = result
-                val (savedIds, _) = restoreSelection(result)
+                val (savedIds, _) = restoreSelection(result, resetSelection)
                 restored = true
+                if (resetSelection) {
+                    // Action explicite : la nouvelle analyse valide toutes les zones visibles.
+                    userTouched = true
+                    val sel = shownZones().filter { it.id in savedIds }
+                    val txt = renderWithPp(sel, emptyMap())
+                    OcrSelectionStore.saveSelection(context, file.name, sel.map { it.text }, txt)
+                    lastSavedText = txt
+                }
                 val ids = savedIds
                 val shownResult = displayZones(result)
                 val targets = shownResult.filter { it.id in ids && !it.isBarcode && doubtful(it) }
@@ -4609,8 +4648,9 @@ internal fun CaptureDetail(
                         }
                         ppResults = ppResults + pp
                         val sel = displayZones(result).filter { it.id in ids }
-                        // Ne pas écraser un texte validé/mémorisé par la ré-analyse PP-OCR
-                        if (OcrSelectionStore.loadText(context, file.name) == null) {
+                        // Ne pas écraser un texte validé/mémorisé par la ré-analyse PP-OCR, sauf
+                        // re-analyse explicite (resetSelection).
+                        if (resetSelection || OcrSelectionStore.loadText(context, file.name) == null) {
                             editedText = renderWithPp(sel, ppResults)
                         }
                         ppRunning = false
@@ -4637,8 +4677,13 @@ internal fun CaptureDetail(
 
     fun refreshAfterSelectionChange() {
         val sel = shownZones().filter { it.id in selectedIds }
-        editedText = renderWithPp(sel, ppResults)
-        OcrSelectionStore.save(context, file.name, sel.map { it.text })
+        val txt = renderWithPp(sel, ppResults)
+        editedText = txt
+        userTouched = true
+        // Zones + texte validé + trace `#ocr` en une écriture atomique : la désélection (même
+        // totale, texte "") est persistée et l'analyse automatique ne la réécrira plus.
+        OcrSelectionStore.saveSelection(context, file.name, sel.map { it.text }, txt)
+        lastSavedText = txt
         val missing = sel.filter { doubtful(it) && it.id !in ppResults }
         val bmp = bitmap
         if (missing.isNotEmpty() && bmp != null) {
@@ -4906,7 +4951,7 @@ internal fun CaptureDetail(
                     contentDescription = file.name,
                     modifier = Modifier.fillMaxSize()
                 )
-                if (!cropMode && viewSize != IntSize.Zero) {
+                if (viewSize != IntSize.Zero) {
                     Canvas(Modifier.fillMaxSize()) {
                         val sx = size.width / bmpSafe.width
                         val sy = size.height / bmpSafe.height
@@ -4935,14 +4980,18 @@ internal fun CaptureDetail(
                     }
                 }
                 }
-                // Éditeur de recadrage : voile hors sélection + rectangle + 4 poignées d'angle
+                // Éditeur de recadrage : voile hors sélection + rectangle + 4 poignées d'angle.
+                // Un tap simple (sans glissement) bascule la zone OCR sous le doigt, comme en
+                // lecture : quand la détection auto + recadrage auto ouvrent le détail en
+                // recadrage, l'utilisateur peut quand même désélectionner les zones.
                 if (cropMode) {
                     Canvas(
                         Modifier
                             .fillMaxSize()
-                            .pointerInput(Unit) {
+                            .pointerInput(file.absolutePath) {
                                 val minS = 0.06f
                                 val th = 30.dp.toPx()
+                                val slop = viewConfiguration.touchSlop
                                 fun grab(p: Offset): Int {
                                     val c = cropDraft
                                     val l = c.left * size.width; val t = c.top * size.height
@@ -4956,31 +5005,55 @@ internal fun CaptureDetail(
                                         else -> -1
                                     }
                                 }
-                                detectDragGestures(
-                                    onDragStart = { pos -> cropDragMode = grab(pos) },
-                                    onDragEnd = { cropDragMode = -1 },
-                                    onDragCancel = { cropDragMode = -1 },
-                                    onDrag = { change, amount ->
-                                        change.consume()
-                                        if (cropDragMode < 0 || viewSize.width == 0 || viewSize.height == 0) return@detectDragGestures
-                                        val cur = cropDraft
-                                        val dx = amount.x / viewSize.width
-                                        val dy = amount.y / viewSize.height
-                                        var l = cur.left; var t = cur.top; var r = cur.right; var b = cur.bottom
-                                        when (cropDragMode) {
-                                            0 -> {
-                                                val nw = r - l; val nh = b - t
-                                                l = (l + dx).coerceIn(0f, 1f - nw); r = l + nw
-                                                t = (t + dy).coerceIn(0f, 1f - nh); b = t + nh
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val start = down.position
+                                    cropDragMode = grab(start)
+                                    var dragging = false
+                                    var last = start
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) break
+                                        if (!dragging && (change.position - start).getDistance() > slop) dragging = true
+                                        if (dragging) {
+                                            val delta = change.position - last
+                                            last = change.position
+                                            change.consume()
+                                            if (cropDragMode < 0 || viewSize.width == 0 || viewSize.height == 0) continue
+                                            val cur = cropDraft
+                                            val dx = delta.x / viewSize.width
+                                            val dy = delta.y / viewSize.height
+                                            var l = cur.left; var t = cur.top; var r = cur.right; var b = cur.bottom
+                                            when (cropDragMode) {
+                                                0 -> {
+                                                    val nw = r - l; val nh = b - t
+                                                    l = (l + dx).coerceIn(0f, 1f - nw); r = l + nw
+                                                    t = (t + dy).coerceIn(0f, 1f - nh); b = t + nh
+                                                }
+                                                1 -> { l = (l + dx).coerceIn(0f, r - minS); t = (t + dy).coerceIn(0f, b - minS) }
+                                                2 -> { r = (r + dx).coerceIn(l + minS, 1f); t = (t + dy).coerceIn(0f, b - minS) }
+                                                3 -> { l = (l + dx).coerceIn(0f, r - minS); b = (b + dy).coerceIn(t + minS, 1f) }
+                                                4 -> { r = (r + dx).coerceIn(l + minS, 1f); b = (b + dy).coerceIn(t + minS, 1f) }
                                             }
-                                            1 -> { l = (l + dx).coerceIn(0f, r - minS); t = (t + dy).coerceIn(0f, b - minS) }
-                                            2 -> { r = (r + dx).coerceIn(l + minS, 1f); t = (t + dy).coerceIn(0f, b - minS) }
-                                            3 -> { l = (l + dx).coerceIn(0f, r - minS); b = (b + dy).coerceIn(t + minS, 1f) }
-                                            4 -> { r = (r + dx).coerceIn(l + minS, 1f); b = (b + dy).coerceIn(t + minS, 1f) }
+                                            cropDraft = Rect(l, t, r, b)
                                         }
-                                        cropDraft = Rect(l, t, r, b)
                                     }
-                                )
+                                    if (!dragging && viewSize.width > 0 && viewSize.height > 0) {
+                                        // Tap : même repère que le bitmap complet (ici l'image est
+                                        // affichée en plein cadre, sans zoom ni pan).
+                                        val ix = start.x * bmpSafe.width / viewSize.width
+                                        val iy = start.y * bmpSafe.height / viewSize.height
+                                        val hit = shownZones().lastOrNull { z ->
+                                            ix >= z.box.left && ix <= z.box.right && iy >= z.box.top && iy <= z.box.bottom
+                                        }
+                                        if (hit != null) {
+                                            selectedIds = if (hit.id in selectedIds) selectedIds - hit.id else selectedIds + hit.id
+                                            refreshAfterSelectionChange()
+                                        }
+                                    }
+                                    cropDragMode = -1
+                                }
                             }
                     ) {
                         val c = cropDraft
@@ -5148,7 +5221,13 @@ internal fun CaptureDetail(
         }
 
         LaunchedEffect(editedText) {
-            if (restored) OcrSelectionStore.saveText(context, file.name, editedText)
+            // Persiste uniquement une modification utilisateur (ou la fin d'une ré-analyse PP) :
+            // jamais le texte issu de la simple restauration à l'ouverture.
+            if (restored && userTouched && editedText != lastSavedText) {
+                OcrSelectionStore.saveText(context, file.name, editedText)
+                OcrSelectionStore.markAnalyzed(context, file.name)
+                lastSavedText = editedText
+            }
         }
 
         var ocrExpanded by remember { mutableStateOf(true) }
@@ -5260,7 +5339,7 @@ internal fun CaptureDetail(
                     } else {
                         OutlinedTextField(
                             value = editedText,
-                            onValueChange = { editedText = it },
+                            onValueChange = { editedText = it; userTouched = true },
                             modifier = Modifier.fillMaxWidth().height(170.dp),
                             label = { Text("Texte (éditable)") }
                         )

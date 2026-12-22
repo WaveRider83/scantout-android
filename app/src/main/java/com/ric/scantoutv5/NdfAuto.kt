@@ -236,7 +236,11 @@ object NdfAuto {
         val groupeNdf = GroupsStore.captureEstNdf(context, file.name)
         val texte = OcrSelectionStore.textOf(context, file.name)
             ?: run {
-                val ocrOk = ocrCaptureFile(context, file)
+                // Ne relancer l'OCR que si la capture n'a jamais été analysée : une capture dont
+                // l'utilisateur a tout désélectionné (texte vide validé, trace `#ocr`) reste
+                // telle quelle — l'analyse automatique ne re-sélectionne jamais ses zones.
+                val ocrOk = if (OcrSelectionStore.estAnalysee(context, file.name)) false
+                            else ocrCaptureFile(context, file)
                 if (!ocrOk && !groupeNdf) return null
                 OcrSelectionStore.textOf(context, file.name)
             }
@@ -291,7 +295,8 @@ object NdfAuto {
         val texte = OcrSelectionStore.textOf(context, captureName) ?: run {
             val f = File(CapturesStore.scansDir(context), captureName)
             if (!f.isFile) return@withContext captureName
-            ocrCaptureFile(context, f)
+            // Capture déjà analysée (sélection vide validée) : aucun OCR forcé, choix conservé.
+            if (!OcrSelectionStore.estAnalysee(context, captureName)) ocrCaptureFile(context, f)
             OcrSelectionStore.textOf(context, captureName)
         }
         renommerAuto(context, captureName, texte.orEmpty(), fiche, nomsAutoSeuls = true) ?: captureName
