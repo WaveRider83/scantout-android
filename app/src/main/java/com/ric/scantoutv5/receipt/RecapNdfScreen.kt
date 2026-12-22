@@ -33,7 +33,6 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StickyNote2
-import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -108,9 +107,8 @@ fun RecapNdfScreen(onClose: () -> Unit) {
     var rotations by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var crops by remember { mutableStateOf<Map<String, FloatArray>>(emptyMap()) }
     var reload by remember { mutableIntStateOf(0) }
-    // Fiche NDF ouverte (nom de capture) / import WO / partage d'un mois / gestion des doublons.
+    // Fiche NDF ouverte (nom de capture) / partage d'un mois / gestion des doublons.
     var ficheOuverte by remember { mutableStateOf<String?>(null) }
-    var importerWo by remember { mutableStateOf(false) }
     var showShare by remember { mutableStateOf(false) }
     var moisPartage by remember { mutableStateOf<RecapMois?>(null) }
     var doublonsOuverts by remember { mutableStateOf(false) }
@@ -169,14 +167,6 @@ fun RecapNdfScreen(onClose: () -> Unit) {
         }
         return
     }
-    // Import d'un rapport WO (PDF d'intervention) : le n° alimente la réf. externe des NDF du jour.
-    if (importerWo) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            com.ric.scantoutv5.WoImportScreen(initialUri = null, onClose = { importerWo = false; reload++ })
-        }
-        return
-    }
-
     BackHandler { onClose() }
 
     if (confirmerPurge) {
@@ -302,11 +292,6 @@ fun RecapNdfScreen(onClose: () -> Unit) {
                         )
                     }
                     DropdownMenu(expanded = menuOuvert, onDismissRequest = { menuOuvert = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Importer un rapport WO") },
-                            leadingIcon = { Icon(Icons.Outlined.UploadFile, contentDescription = null) },
-                            onClick = { menuOuvert = false; importerWo = true },
-                        )
                         DropdownMenuItem(
                             text = { Text("Re-analyser la bibliothèque") },
                             leadingIcon = {

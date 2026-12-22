@@ -387,19 +387,16 @@ fun GroupEditScreen(
                     val res: Triple<String, WoRapport?, Boolean> = withContext(Dispatchers.IO) {
                         val rapports = runCatching { WoStore.load(context) }.getOrDefault(emptyList())
                         if (rapports.isEmpty()) {
-                            Triple("Aucun rapport WOFR indexé — écran WO pour scanner un dossier.", null, false)
+                            Triple("Aucun rapport WOFR indexé — Réglages › Notes de frais › Rapports WO.", null, false)
                         } else {
-                            val parSn = runCatching { WoStore.rapportDuGroupe(context, group.id, ficheSn) }.getOrNull()
-                            if (parSn != null) {
-                                Triple("Rapport ${parSn.wo} trouvé par SN.", parSn, false)
+                            // rapportDuGroupe fait déjà la détection auto (SN puis rapport unique du jour).
+                            val trouve = runCatching { WoStore.rapportDuGroupe(context, group.id, ficheSn) }.getOrNull()
+                            if (trouve != null) {
+                                Triple("Rapport ${trouve.wo} trouvé.", trouve, false)
                             } else {
                                 val date = runCatching { WoStore.dateGroupe(context, group.id) }.getOrNull()
                                 val duJour = runCatching { WoStore.duJour(rapports, date) }.getOrDefault(emptyList())
                                 when {
-                                    duJour.size == 1 -> {
-                                        runCatching { WoLinkStore.link(context, group.id, duJour[0].wo, auto = false) }
-                                        Triple("Rapport ${duJour[0].wo} trouvé par la date ($date).", duJour[0], false)
-                                    }
                                     duJour.size > 1 ->
                                         Triple("${duJour.size} rapports WOFR datés du $date — choisis-en un.", null, true)
                                     date == null -> Triple("Date du groupe introuvable.", null, false)
@@ -428,7 +425,7 @@ fun GroupEditScreen(
                     val vide = trouve == null && lien?.wo?.isBlank() == true
                     val raison: String? = when {
                         trouve != null || vide -> null
-                        rapports.isEmpty() -> "aucun rapport indexé — écran WO pour scanner un dossier"
+                        rapports.isEmpty() -> "aucun rapport indexé — Réglages › Notes de frais › Rapports WO"
                         lien != null && !lien.auto && lien.wo.isNotBlank() ->
                             if (rapports.none { it.wo.equals(lien.wo, ignoreCase = true) }) {
                                 "rapport ${lien.wo} absent de l'index — rescanne le dossier"
@@ -436,9 +433,14 @@ fun GroupEditScreen(
                         else -> {
                             val sn = ficheSn?.takeIf { it.isNotBlank() }
                                 ?: runCatching { WoStore.snGroupe(context, group.id) }.getOrNull()
+                            val date = runCatching { WoStore.dateGroupe(context, group.id) }.getOrNull()
+                            val duJour = runCatching { WoStore.duJour(rapports, date) }.getOrDefault(emptyList())
                             when {
-                                sn == null -> "SN du groupe non lié"
-                                WoStore.rapportsPourSn(rapports, sn).isEmpty() -> "aucun rapport pour le SN $sn"
+                                duJour.size > 1 -> "${duJour.size} rapports WOFR datés du $date — choisis-en un"
+                                sn == null && date == null -> "SN du groupe non lié"
+                                sn != null && date != null -> "aucun rapport pour le SN $sn ni pour le $date"
+                                sn != null -> "aucun rapport pour le SN $sn"
+                                date != null -> "aucun rapport WOFR daté du $date"
                                 else -> "aucun rapport trouvé"
                             }
                         }
@@ -820,7 +822,7 @@ fun GroupEditScreen(
                             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                                 if (tries.isEmpty()) {
                                     Text(
-                                        "Aucun rapport WOFR indexé — ajoute-les dans l'écran WO.",
+                                        "Aucun rapport WOFR indexé — Réglages › Notes de frais › Rapports WO.",
                                         style = MaterialTheme.typography.bodySmall,
                                     )
                                 }

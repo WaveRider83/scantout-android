@@ -185,8 +185,9 @@ object WoStore {
      * Rapport WOFR rattaché au groupe :
      *  1. lien persisté ([WoLinkStore]) : manuel/auto s'il désigne un rapport présent ; lien
      *     explicite VIDE = l'utilisateur l'a retiré (jamais re-résolu) ;
-     *  2. sinon résolution par SN + date ([resoudre]) — le meilleur candidat est retenu puis la
-     *     liaison est persistée (auto) pour que le partage suivant soit identique.
+     *  2. sinon résolution automatique ([resoudre]) : SN + date, et à défaut un rapport WOFR
+     *     unique à la date du groupe — le meilleur candidat est retenu puis la liaison est
+     *     persistée (auto) pour que le partage suivant soit identique.
      *
      * [snConnu]/[dateConnue] évitent de relire le groupe quand l'appelant les a déjà.
      */
@@ -205,9 +206,10 @@ object WoStore {
             if (direct != null) return direct
             if (!lien.auto) return null // lien manuel vers un rapport retiré de l'index : on ne remplace pas
         }
-        val sn = snConnu?.takeIf { it.isNotBlank() } ?: snGroupe(context, groupId) ?: return null
+        val sn = snConnu?.takeIf { it.isNotBlank() } ?: snGroupe(context, groupId)
         val date = dateConnue ?: dateGroupe(context, groupId)
-        val best = choisirPourSn(rapports, sn, date) ?: return null
+        val res = resoudre(rapports, null, sn, date)
+        val best = res.rapport ?: return null
         runCatching { WoLinkStore.link(context, groupId, best.wo, auto = true) }
         return best
     }
@@ -376,8 +378,10 @@ object WoStore {
      * Résolution complète groupe → rapport (partie pure, testée JVM) :
      *  - lien persisté présent : vide = retrait explicite (aucun rapport) ; sinon le rapport
      *    désigné s'il existe encore, et un lien MANUEL vers un rapport disparu ne se remplace pas ;
-     *  - sans lien exploitable : [choisirPourSn] par SN + date ; `auto = true` quand c'est lui
-     *    qui a choisi (l'appelant persiste alors la liaison).
+     *  - sans lien exploitable : [choisirPourSn] par SN + date ; à défaut, le rapport WOFR
+     *    UNIQUE de la date du groupe (détection auto sur la fiche groupe : SN non lu ou sans
+     *    rapport, mais un seul rapport ce jour-là) ; `auto = true` quand c'est lui qui a choisi
+     *    (l'appelant persiste alors la liaison).
      */
     fun resoudre(
         rapports: List<WoRapport>,
@@ -392,6 +396,7 @@ object WoStore {
             if (!lien.auto) return WoLienResolu(null, false)
         }
         val best = choisirPourSn(rapports, sn, dateGroupe)
+            ?: duJour(rapports, dateGroupe).singleOrNull()
         return WoLienResolu(best, best != null)
     }
 

@@ -180,6 +180,35 @@ class WoStoreTest {
     }
 
     @Test
+    fun groupe_sans_sn_rapport_unique_du_jour_rattache_automatiquement() {
+        val jour = LocalDate.of(2026, 12, 18)
+        val seul = r1.copy(wo = "WOFR-00012345", date = "2026-12-18", sn = null)
+        val autre = r2.copy(wo = "WOFR-00012346", date = "2026-12-18", sn = null)
+        val autreJour = r2.copy(wo = "WOFR-00012346", date = "2026-02-01", sn = "Z22QW3ER45T")
+
+        // SN absent (non lu, groupe non lié) : le seul rapport WOFR du jour est retenu, auto.
+        val auto = WoStore.resoudre(listOf(seul), null, null, jour)
+        assertEquals("WOFR-00012345", auto.rapport?.wo)
+        assertTrue(auto.auto)
+
+        // Plusieurs rapports le même jour : aucun choix automatique.
+        val plusieurs = WoStore.resoudre(listOf(seul, autre), null, null, jour)
+        assertNull(plusieurs.rapport)
+
+        // SN connu sans rapport correspondant : repli sur le rapport unique du jour.
+        val repli = WoStore.resoudre(listOf(seul, autreJour), null, "SANS-MATCH", jour)
+        assertEquals("WOFR-00012345", repli.rapport?.wo)
+        assertTrue(repli.auto)
+
+        // Un rapport qui matche le SN reste prioritaire sur le repli par date.
+        val parSn = WoStore.resoudre(listOf(seul, autreJour), null, "Z22QW3ER45T", jour)
+        assertEquals("WOFR-00012346", parSn.rapport?.wo)
+
+        // Sans date de groupe ni SN : rien.
+        assertNull(WoStore.resoudre(listOf(seul), null, null, null).rapport)
+    }
+
+    @Test
     fun lien_groupe_persiste_et_retrait_explicite() {
         val f = tmp.newFile("group_wo.json")
         var m: MutableMap<String, WoLinkStore.Link> = WoLinkStore.load(f)

@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Article
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.Search
@@ -95,6 +96,8 @@ fun SettingsScreen(
     var stats by remember { mutableStateOf<FilesStats?>(null) }
     var recherche by remember { mutableStateOf("") }
     var advanced by remember { mutableStateOf(false) }
+    // Écran des rapports WO (dossier local, scan, liste) : sa maison est Réglages → Notes de frais.
+    var rapportsWo by remember { mutableStateOf(false) }
     val versionName = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?" }
             .getOrDefault("?")
@@ -105,6 +108,12 @@ fun SettingsScreen(
         stats = withContext(Dispatchers.IO) { computeFilesStats(context) }
     }
 
+    if (rapportsWo) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            WoImportScreen(initialUri = null, onClose = { rapportsWo = false })
+        }
+        return
+    }
     BackHandler { onClose() }
 
     Surface(modifier = Modifier.fillMaxSize()) {
@@ -537,6 +546,16 @@ fun SettingsScreen(
                             }
                         }
 
+                        ReglageId.RAPPORTS_WO -> {
+                            NavRow(
+                                icon = Icons.Outlined.Description,
+                                title = def.titre,
+                                subtitle = def.sousTitre,
+                                contentDesc = "Ouvrir les rapports d'intervention WO",
+                                onClick = { rapportsWo = true },
+                            )
+                        }
+
                         ReglageId.BASE -> {
                             NavRow(
                                 icon = Icons.AutoMirrored.Outlined.List,
@@ -644,7 +663,7 @@ private enum class ReglageId {
     ENGINE, MARGE, DROIT, STAB, TAP_FOCUS, HAPTICS, ECO_CAM, ECO_TIMEOUT, OPT_QUALITY, COMPRESS,
     DOUBTS, QR_ZONE, SN_PAIR, OCR_THUMBS,
     SHARE_FORMAT, SHARE_IMAGES, PDF_LAYOUT, PDF_QUALITY, EXPORT_LOCAL,
-    MOTIF_WO,
+    RAPPORTS_WO, MOTIF_WO,
     BASE, MODELES, FICHIERS, A_PROPOS,
 }
 
@@ -692,6 +711,7 @@ private val REGLAGES: List<ReglageDef> = listOf(
     ReglageDef(ReglageId.PDF_QUALITY, "Partage & export", "Qualité PDF", "Côté le plus long, en pixels"),
     ReglageDef(ReglageId.EXPORT_LOCAL, "Partage & export", "Export local", "Dossier, images exportées, synchro"),
     // Notes de frais
+    ReglageDef(ReglageId.RAPPORTS_WO, "Notes de frais", "Rapports WO", "Dossier local, scan et rattachement des rapports WOFR"),
     ReglageDef(ReglageId.MOTIF_WO, "Notes de frais", "Motif de référence PDF", "Motif du n° WO lu dans les rapports PDF"),
     // Données
     ReglageDef(ReglageId.BASE, "Données", "Tables et champs", "Tables locales, import de tableau, liaisons .xlsx"),
