@@ -82,14 +82,18 @@ fun GroupEditScreen(
     // Import image ou PDF directement dans le groupe ouvert (ajout immédiat, pas de sélecteur
     // de groupe) : OpenDocument accepte image/* ET application/pdf ; un PDF est rendu page par
     // page (1 page = 1 capture JPEG, [PdfImport]).
-    val importScope = rememberCoroutineScope()
+    val importUiScope = rememberCoroutineScope()
     var importEnCours by remember { mutableStateOf(false) }
     val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null && !importEnCours) {
             importEnCours = true
-            importScope.launch {
+            // Import dans le scope applicatif : même si l'écran se ferme pendant le rendu du
+            // PDF, les pages sont créées PUIS rattachées au groupe — jamais de page orpheline
+            // dans scans/. Seule la partie UI (rechargement de l'écran) repasse par le scope de
+            // l'écran, donc sans effet s'il est déjà parti.
+            PdfImport.importScope.launch {
                 try {
                     val files: List<File>? = if (PdfImport.estPdf(context, uri)) {
                         AppToast.post("Import du PDF…")
@@ -107,10 +111,10 @@ fun GroupEditScreen(
                     AppToast.post(
                         if (n > 1) "$n pages ajoutées à « $gname »" else "1 page ajoutée à « $gname »",
                     )
-                    reload++
                     postImportProcessing(context, files)
+                    importUiScope.launch { reload++ }
                 } finally {
-                    importEnCours = false
+                    importUiScope.launch { importEnCours = false }
                 }
             }
         }

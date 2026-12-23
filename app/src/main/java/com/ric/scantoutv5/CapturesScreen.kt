@@ -149,6 +149,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.layout.onGloballyPositioned
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.ric.scantoutv5.receipt.NotesCapture
@@ -2909,7 +2911,7 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     var confirmDelete by remember { mutableStateOf(false) }
     var importPending by remember { mutableStateOf<List<File>?>(null) }
     var importNewGroup by remember { mutableStateOf(false) }
-    val importScope = rememberCoroutineScope()
+    val importUiScope = rememberCoroutineScope()
     // Sélecteur image ET PDF : OpenDocument (GetContent n'accepte qu'un seul type MIME).
     val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
@@ -2917,13 +2919,21 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         if (uri != null) {
             if (PdfImport.estPdf(context, uri)) {
                 AppToast.post("Import du PDF…")
-                importScope.launch {
+                // Rendu du PDF dans le scope applicatif : il survit à la sortie de l'historique
+                // pendant l'import. L'UI (liste + sélecteur de groupe) n'est mise à jour que si
+                // l'écran est encore là (scope de l'écran annulé à la sortie) ; sinon les pages
+                // restent dans scans/ et s'affichent au retour dans l'historique.
+                PdfImport.importScope.launch {
                     val files = PdfImport.importer(context, uri)
                     if (files.isNullOrEmpty()) {
-                        toast(context, "PDF illisible ou sans page — rien n'a été importé")
+                        AppToast.post("PDF illisible ou sans page — rien n'a été importé")
+                    } else if (importUiScope.isActive) {
+                        importUiScope.launch {
+                            captures = CapturesStore.list(context)
+                            importPending = files
+                        }
                     } else {
-                        captures = CapturesStore.list(context)
-                        importPending = files
+                        AppToast.post("PDF importé : ${files.size} page(s) dans l'historique")
                     }
                 }
             } else {
@@ -4468,6 +4478,11 @@ internal fun CaptureDetail(
     val context = LocalContext.current
     androidx.activity.compose.BackHandler(onBack = onBack)
     val scope = rememberCoroutineScope()
+    // OCR courant : toute relance (rotation 90°, ré-analyse) annule l'analyse en cours au lieu
+    // de la laisser écrire des zones de l'image d'avant. `ocrGen` identifie le dernier
+    // lancement : lui seul remet `loading` à false (un ancien job annulé ne l'éteint pas).
+    val ocrJob = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val ocrGen = remember { intArrayOf(0) }
 
     var showOriginal by remember(file.absolutePath) { mutableStateOf(false) }
     val hasOpt = remember(file.absolutePath) { CapturesStore.optFile(context, file).exists() }
@@ -4696,12 +4711,17 @@ internal fun CaptureDetail(
 
     fun runOcr(resetSelection: Boolean = false) {
         val srcBmp = bitmap ?: return
+        // Une analyse encore en cours appartient à l'image d'avant (rotation) : on l'annule
+        // avant de relancer, sinon deux OCR concurrents écrivent zones/texte/bitmap.
+        ocrJob.value?.cancel()
+        val gen = ++ocrGen[0]
         loading = true
-        scope.launch {
+        ocrJob.value = scope.launch {
             try {
                 val withBarcodes = Settings.barcodesEnabled(context) || snPair
                 var finalBmp: android.graphics.Bitmap = srcBmp
                 var result: List<TextZone> = OcrEngine.recognize(srcBmp, withBarcodes)
+                ensureActive()
                 // 180° automatique uniquement si PP-OCR (confiance par ligne) préfère nettement l'image retournée.
                 fun ppConfidence(bmp: android.graphics.Bitmap, res: List<TextZone>): Double {
                     val lines = res.filter { !it.isBarcode && it.text.length >= 4 }
@@ -4736,6 +4756,7 @@ internal fun CaptureDetail(
                 }
 
                 blurry = withContext(Dispatchers.Default) { BlurDetector.isBlurry(finalBmp) }
+                ensureActive()
                 zones = result
                 val (savedIds, _) = restoreSelection(result, resetSelection)
                 restored = true
@@ -4751,27 +4772,37 @@ internal fun CaptureDetail(
                 val shownResult = displayZones(result)
                 val targets = shownResult.filter { it.id in ids && !it.isBarcode && doubtful(it) }
                 if (targets.isNotEmpty()) {
-                    scope.launch {
+                    // Enfant du job OCR : annulé avec lui (une rotation ne laisse pas un
+                    // raffinement PP-OCR écrire les zones de l'image d'avant).
+                    launch {
                         ppRunning = true
-                        val pp = mutableMapOf<Int, String>()
-                        withContext(Dispatchers.Default) {
-                            for (z in targets) PpOcrRec.recognize(context, finalBmp, z.box)?.let { pp[z.id] = it.text }
+                        try {
+                            val pp = mutableMapOf<Int, String>()
+                            withContext(Dispatchers.Default) {
+                                for (z in targets) PpOcrRec.recognize(context, finalBmp, z.box)?.let { pp[z.id] = it.text }
+                            }
+                            ppResults = ppResults + pp
+                            val sel = displayZones(result).filter { it.id in ids }
+                            // Ne pas écraser un texte validé/mémorisé par la ré-analyse PP-OCR, sauf
+                            // re-analyse explicite (resetSelection).
+                            if (resetSelection || OcrSelectionStore.loadText(context, file.name) == null) {
+                                editedText = renderWithPp(sel, ppResults)
+                            }
+                        } finally {
+                            ppRunning = false
                         }
-                        ppResults = ppResults + pp
-                        val sel = displayZones(result).filter { it.id in ids }
-                        // Ne pas écraser un texte validé/mémorisé par la ré-analyse PP-OCR, sauf
-                        // re-analyse explicite (resetSelection).
-                        if (resetSelection || OcrSelectionStore.loadText(context, file.name) == null) {
-                            editedText = renderWithPp(sel, ppResults)
-                        }
-                        ppRunning = false
                     }
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 restored = true
                 AppToast.post("OCR échoué: ${e.message}")
             } finally {
-                loading = false
+                if (ocrGen[0] == gen) {
+                    loading = false
+                    ocrJob.value = null
+                }
             }
         }
     }
@@ -4801,6 +4832,8 @@ internal fun CaptureDetail(
         bitmap = rotateBitmapTop(b, 90f)
         ppResults = emptyMap()
         zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
+        // runOcr() annule l'OCR encore en cours (image d'avant) avant de relancer : pas de
+        // relance concurrente, et la rotation est déjà appliquée ci-dessus.
         runOcr()
     }
 

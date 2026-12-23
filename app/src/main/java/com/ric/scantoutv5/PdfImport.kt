@@ -7,7 +7,9 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.exifinterface.media.ExifInterface
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -39,15 +41,38 @@ object PdfImport {
         )
     }
 
-    /** Vrai si l'URI désigne un PDF (type MIME du provider, sinon extension du nom affiché). */
+    /**
+     * Scope applicatif des imports : [importer] y survit à la fermeture de l'écran qui l'a lancé
+     * (les pages rendues dans `scans/` ne restent pas en l'air sans suite). Dispatcheur Main
+     * immédiat : l'appelant est sur le thread principal, l'IO interne d'[importer] bascule sur IO,
+     * et ce qui suit l'import (assignation au groupe, mise à jour d'état) retrouve le thread
+     * principal comme avec `rememberCoroutineScope()`. Les mises à jour d'état Compose d'un écran
+     * disparu sont sans effet : relancer la partie UI dans le scope de l'écran si on veut la garder.
+     */
+    val importScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Types MIME que des providers servent sans savoir ce qu'ils donnent : l'extension décide. */
+    private val TYPES_GENERIQUES = setOf("application/octet-stream", "binary/octet-stream", "*/*")
+
+    /**
+     * Décision pure : vrai si ([type], [nom]) désigne un PDF. Un type MIME précis (non générique)
+     * est décisif ; absent, vide ou générique (octet-stream, joker) → l'extension `.pdf` du nom
+     * affiché décide.
+     */
+    fun estPdf(type: String?, nom: String?): Boolean {
+        val t = type?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (t.isNotEmpty() && t !in TYPES_GENERIQUES) return t == MIME || t == "application/x-pdf"
+        return nom?.trim()?.lowercase()?.endsWith(".pdf") == true
+    }
+
+    /** Vrai si l'URI désigne un PDF : type MIME du provider, sinon extension du nom affiché. */
     fun estPdf(context: Context, uri: Uri): Boolean {
         val type = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-        if (!type.isNullOrBlank()) return type == MIME || type == "application/x-pdf"
         val nom = runCatching {
             context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         }.getOrNull() ?: uri.lastPathSegment
-        return nom?.lowercase()?.endsWith(".pdf") == true
+        return estPdf(type, nom)
     }
 
     /**
