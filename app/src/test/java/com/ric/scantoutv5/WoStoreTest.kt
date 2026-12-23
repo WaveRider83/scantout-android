@@ -115,6 +115,33 @@ class WoStoreTest {
     }
 
     @Test
+    fun rapport_pour_ref_retrouve_le_rapport_de_l_index_par_numero_wo() {
+        val r3 = r1.copy(wo = "WOFR-00012347", rapport = "123458")
+        val tous = listOf(r2, r3, r1)
+        assertEquals("WOFR-00012345", WoStore.rapportPourRef(tous, "WOFR-00012345")?.wo)
+        // casse et espaces ignorés
+        assertEquals("WOFR-00012347", WoStore.rapportPourRef(tous, "  wofr-00012347 ")?.wo)
+        // absent de l'index ou champ vide : aucune ligne PDF
+        assertNull(WoStore.rapportPourRef(tous, "WOFR-99999999"))
+        assertNull(WoStore.rapportPourRef(tous, null))
+        assertNull(WoStore.rapportPourRef(tous, "   "))
+        assertNull(WoStore.rapportPourRef(emptyList(), "WOFR-00012345"))
+    }
+
+    @Test
+    fun ref_auto_ou_vide_reliee_mais_jamais_une_saisie_manuelle() {
+        // champ vide : la résolution auto peut remplir
+        assertTrue(WoStore.peutEcraserRef(null, false))
+        assertTrue(WoStore.peutEcraserRef("  ", false))
+        // valeur posée par l'app : elle suit la date/heure de la fiche
+        assertTrue(WoStore.peutEcraserRef("WOFR-00012345", true))
+        // référence saisie à la main : jamais écrasée
+        assertFalse(WoStore.peutEcraserRef("WOFR-00012345", false))
+        // auto avec champ vide : remplissable
+        assertTrue(WoStore.peutEcraserRef(null, true))
+    }
+
+    @Test
     fun fiches_a_clotter_compte_les_fiches_sans_ref_avec_plusieurs_wo() {
         val r3 = r1.copy(wo = "WOFR-00012347", rapport = "123458", pdf = "WOFR-00012347_2026-12-18.pdf")
         val rapports = listOf(r1, r3, r2)

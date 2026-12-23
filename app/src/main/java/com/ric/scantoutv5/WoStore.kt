@@ -391,6 +391,23 @@ object WoStore {
     fun candidats(rapports: List<WoRapport>, date: LocalDate?): List<WoRapport> = duJour(rapports, date)
 
     /**
+     * Rapport de l'index dont le n° WO correspond à [ref] (casse et espaces ignorés). `null` si
+     * [ref] est vide ou absent de l'index (la fiche garde alors le champ seul, sans ligne PDF).
+     */
+    fun rapportPourRef(rapports: List<WoRapport>, ref: String?): WoRapport? {
+        val cible = ref?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return rapports.firstOrNull { it.wo.equals(cible, ignoreCase = true) }
+    }
+
+    /**
+     * La référence externe d'une fiche peut-elle être (re)liée automatiquement par sa date/heure ?
+     * Oui si le champ est vide, ou si la valeur a été posée par l'app ([auto] vrai). Une référence
+     * saisie à la main (ou choisie explicitement) n'est JAMAIS écrasée.
+     */
+    fun peutEcraserRef(refActuelle: String?, auto: Boolean): Boolean =
+        refActuelle.isNullOrBlank() || auto
+
+    /**
      * Nombre de fiches sans référence externe dont la date a au moins deux rapports WO — celles
      * qui demandent un choix explicite (jamais d'auto-liaison ambiguë).
      */

@@ -28,8 +28,10 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Save
 import android.widget.Toast
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -73,9 +75,11 @@ import com.ric.scantoutv5.StatutNdf
 import com.ric.scantoutv5.TicketImageZoom
 import com.ric.scantoutv5.TicketsStore
 import com.ric.scantoutv5.WoFolderScan
+import com.ric.scantoutv5.WoPdfDialog
 import com.ric.scantoutv5.WoRapport
 import com.ric.scantoutv5.WoStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -122,6 +126,13 @@ fun TicketFicheScreen(
     var menuFiche by remember { mutableStateOf(false) }
     var rotations by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var crops by remember { mutableStateOf<Map<String, FloatArray>>(emptyMap()) }
+    // Index WOFR chargé à l'ouverture (rempli par charger()) : sert à afficher la ligne du
+    // rapport lié et à ouvrir son PDF. Rechargé après chaque résolution (jamais rescanné ici).
+    var rapportsWo by remember { mutableStateOf<List<WoRapport>>(emptyList()) }
+    // Références posées AUTOMATIQUEMENT par l'app (état local, pas dans le modèle de données) :
+    // elles peuvent suivre un changement de date/heure ; une référence saisie à la main ne l'est
+    // pas et n'est jamais écrasée.
+    var refsAuto by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val names: List<String> = remember(captureName, groupId) {
         when {
@@ -190,7 +201,7 @@ fun TicketFicheScreen(
             // en compte sans passer par Réglages › Rapports WO.
             runCatching { WoFolderScan.rafraichirAuto(context) }
             val rapportsWo = WoStore.load(context)
-            var autoRef = false
+            val autoRefs = HashSet<String>()
             out.keys.toList().forEach { nm ->
                 val f = out[nm] ?: return@forEach
                 if (!f.refExterne.isNullOrBlank()) return@forEach
@@ -201,15 +212,17 @@ fun TicketFicheScreen(
                 )?.wo
                 if (ref != null) {
                     out[nm] = f.copy(refExterne = ref)
-                    autoRef = true
+                    autoRefs.add(nm)
                 }
             }
-            ChargeFiche(out, out.keys.associateWith { notes[it].orEmpty() }, rots, cropsEff, autoRef)
+            ChargeFiche(out, out.keys.associateWith { notes[it].orEmpty() }, rots, cropsEff, rapportsWo, autoRefs)
         }
         fiches = result.fiches
         champsParCapture = result.notes
         rotations = result.rotations
         crops = result.crops
+        rapportsWo = result.rapports
+        refsAuto = result.refsAuto
         if (result.autoRef) dirty = true
         expanded = when {
             captureName != null -> captureName
@@ -234,10 +247,26 @@ fun TicketFicheScreen(
         val fiche = fiches[name] ?: return
         val next = fiches + (name to fiche.copy(refExterne = wo))
         fiches = next
+        // Choix explicite (Rechercher, Choisir, ligne) = référence MANUELLE : la résolution
+        // automatique sur changement de date/heure ne doit plus l'écraser.
+        refsAuto = refsAuto - name
         TicketsStore.putAll(context, next)
         champsDirty.forEach { n -> CaptureNotes.save(context, n, champsParCapture[n].orEmpty()) }
         champsDirty = emptySet()
         dirty = false
+    }
+
+    /**
+     * Référence posée par la résolution AUTOMATIQUE (changement de date/heure) : remplacée dans
+     * l'état local sans écriture immédiate (la fiche passera « dirty », enregistrée par le bouton
+     * Enregistrer ou à la fermeture) et marquée auto pour pouvoir suivre un nouveau changement.
+     */
+    fun appliquerRefAuto(name: String, wo: String) {
+        val cur = fiches[name] ?: return
+        if (cur.refExterne == wo) return
+        fiches = fiches + (name to cur.copy(refExterne = wo))
+        refsAuto = refsAuto + name
+        dirty = true
     }
 
     /**
@@ -427,6 +456,12 @@ fun TicketFicheScreen(
                                 FicheEditor(
                                     fiche = fiche,
                                     champs = champsParCapture[name].orEmpty(),
+                                    rapportsInit = rapportsWo,
+                                    refAuto = name in refsAuto,
+                                    onRefAutoChange = { auto ->
+                                        refsAuto = if (auto) refsAuto + name else refsAuto - name
+                                    },
+                                    onRefAuto = { wo -> appliquerRefAuto(name, wo) },
                                     onChampsChange = { nouveaux ->
                                         champsParCapture = champsParCapture + (name to nouveaux)
                                         champsDirty = champsDirty + name
@@ -452,6 +487,12 @@ fun TicketFicheScreen(
                             FicheEditor(
                                 fiche = fiche,
                                 champs = champsParCapture[name].orEmpty(),
+                                rapportsInit = rapportsWo,
+                                refAuto = name in refsAuto,
+                                onRefAutoChange = { auto ->
+                                    refsAuto = if (auto) refsAuto + name else refsAuto - name
+                                },
+                                onRefAuto = { wo -> appliquerRefAuto(name, wo) },
                                 onChampsChange = { nouveaux ->
                                     champsParCapture = champsParCapture + (name to nouveaux)
                                     champsDirty = champsDirty + name
@@ -524,6 +565,10 @@ private fun CarteFiche(titre: String, content: @Composable () -> Unit) {
 private fun FicheEditor(
     fiche: TicketFiche,
     champs: List<TicketChamp>,
+    rapportsInit: List<WoRapport>,
+    refAuto: Boolean,
+    onRefAutoChange: (Boolean) -> Unit,
+    onRefAuto: (String) -> Unit,
     onChampsChange: (List<TicketChamp>) -> Unit,
     onChoisirRef: (String) -> Unit = {},
     onChange: (TicketFiche) -> Unit,
@@ -533,6 +578,11 @@ private fun FicheEditor(
     var infoWo by remember { mutableStateOf<String?>(null) }
     var rechercheWo by remember { mutableStateOf(false) }
     var tvaOuvert by remember { mutableStateOf(false) }
+    // Index WOFR (passé par la fiche, rechargé après chaque résolution sans rescanner le dossier)
+    // : la ligne du rapport lié et l'aperçu PDF sont résolus depuis cet index.
+    var rapports by remember { mutableStateOf(rapportsInit) }
+    var apercuWo by remember { mutableStateOf<WoRapport?>(null) }
+    var choixWo by remember { mutableStateOf(false) }
     // États texte locaux pour les champs numériques/dates : permettent une saisie libre sans
     // perdre les caractères intermédiaires d'une valeur encore incomplète. Initialisés une seule
     // fois par composition (l'éditeur est encadré par key(captureName)), pas re-keyés sur la
@@ -551,6 +601,27 @@ private fun FicheEditor(
                 list.add(TvaUiRow(l.taux, fmtNombre(l.taux), l.montant, l.montant?.let { fmtNombre(it) } ?: ""))
             }
         }
+    }
+
+    // Recherche automatique WOFR : relancée (débouncée ~400 ms) quand la DATE ou l'HEURE de la
+    // fiche change (saisie dans les champs Identité ou champs re-remplis par l'OCR). Jamais à
+    // l'ouverture (charger() a déjà résolu), jamais sur une référence manuelle, et SANS scan du
+    // dossier WOFR (index seul) : le scan reste à l'ouverture et au bouton « Rechercher ».
+    val cleDateHeure = fiche.date to fiche.heure
+    var cleResolue by remember { mutableStateOf(cleDateHeure) }
+    LaunchedEffect(cleDateHeure, fiche.refExterne, refAuto) {
+        if (cleDateHeure == cleResolue) return@LaunchedEffect
+        cleResolue = cleDateHeure
+        if (!WoStore.peutEcraserRef(fiche.refExterne, refAuto)) return@LaunchedEffect
+        val dateCible = fiche.date ?: return@LaunchedEffect
+        val heureCible = fiche.heure
+        delay(400)
+        val rap = withContext(Dispatchers.IO) {
+            runCatching { WoStore.load(ctx) }.getOrDefault(emptyList())
+        }
+        rapports = rap
+        val trouve = WoStore.choisirPourFiche(rap, dateCible, heureCible) ?: return@LaunchedEffect
+        if (trouve.wo != fiche.refExterne) onRefAuto(trouve.wo)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -712,11 +783,56 @@ private fun FicheEditor(
         CarteFiche("Référence WO") {
             OutlinedTextField(
                 value = fiche.refExterne.orEmpty(),
-                onValueChange = { onChange(fiche.copy(refExterne = it.takeIf { v -> v.isNotBlank() })) },
+                onValueChange = {
+                    // Saisie à la main = référence manuelle : la résolution automatique sur
+                    // changement de date/heure ne l'écrasera jamais.
+                    onRefAutoChange(false)
+                    onChange(fiche.copy(refExterne = it.takeIf { v -> v.isNotBlank() }))
+                },
                 label = { Text("Réf. externe") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 trailingIcon = copieSiVide(fiche.refExterne.orEmpty(), "Référence"),
             )
             val dateRef = fiche.date
+            // Rapport de l'index dont le n° WO correspond à la référence (manuelle ou auto) :
+            // absent de l'index → pas de ligne PDF, le champ reste seul.
+            val rapportLie = WoStore.rapportPourRef(rapports, fiche.refExterne)
+            if (rapportLie != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    // Ligne cliquable : n° WO · date · n° de rapport, ouvre l'aperçu du PDF.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).clickable { apercuWo = rapportLie }.padding(vertical = 6.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.PictureAsPdf,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Rapport : " + listOfNotNull(
+                                rapportLie.wo,
+                                rapportLie.date,
+                                rapportLie.rapport?.let { "n° $it" },
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    // Bouton explicite « Voir le PDF » (même aperçu que la ligne), description
+                    // accessible « Voir le PDF <WO> ».
+                    TextButton(onClick = { apercuWo = rapportLie }) {
+                        Icon(
+                            Icons.Outlined.PictureAsPdf,
+                            contentDescription = "Voir le PDF ${rapportLie.wo}",
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Voir le PDF")
+                    }
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(
                     enabled = dateRef != null && !rechercheWo,
@@ -735,6 +851,7 @@ private fun FicheEditor(
                                 rap to runCatching { WoStore.choisirPourFiche(rap, dateRef, heureRef) }.getOrNull()
                             }
                             rechercheWo = false
+                            rapports = res.first
                             val trouve = res.second
                             when {
                                 trouve != null -> {
@@ -757,6 +874,12 @@ private fun FicheEditor(
                     Icon(Icons.Outlined.ManageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(if (rechercheWo) "Recherche…" else "Rechercher")
+                }
+                // Plusieurs rapports WOFR le même jour : choisirPourFiche propose le plus proche
+                // par l'heure ; « Choisir » ouvre la liste des candidats du jour pour en prendre un autre.
+                val candidatsJour = WoStore.candidats(rapports, dateRef)
+                if (candidatsJour.size > 1) {
+                    TextButton(onClick = { choixWo = true }) { Text("Choisir") }
                 }
                 infoWo?.let { m ->
                     Text(
@@ -812,6 +935,47 @@ private fun FicheEditor(
             }
         }
     }
+
+    // Plusieurs rapports WOFR le même jour : liste des candidats du jour (n° WO · heure · n° de
+    // rapport) — le choix remplace la référence (choix manuel, persisté tout de suite).
+    if (choixWo) {
+        val candidats = WoStore.candidats(rapports, fiche.date)
+        AlertDialog(
+            onDismissRequest = { choixWo = false },
+            title = { Text("Rapports WOFR du ${fiche.date}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    candidats.forEach { r ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                choixWo = false
+                                onChoisirRef(r.wo)
+                            }.padding(vertical = 8.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.PictureAsPdf,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                listOfNotNull(r.wo, r.heure, r.rapport?.let { "n° $it" }).joinToString(" · "),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { choixWo = false }) { Text("Fermer") }
+            },
+        )
+    }
+
+    // Aperçu plein écran du PDF du rapport lié (même aperçu que la fiche groupe).
+    apercuWo?.let { r -> WoPdfDialog(rapport = r, onDismiss = { apercuWo = null }) }
 }
 
 /**
@@ -854,5 +1018,8 @@ private data class ChargeFiche(
     val notes: Map<String, List<TicketChamp>>,
     val rotations: Map<String, Int>,
     val crops: Map<String, FloatArray>,
-    val autoRef: Boolean,
-)
+    val rapports: List<WoRapport>,
+    val refsAuto: Set<String>,
+) {
+    val autoRef: Boolean get() = refsAuto.isNotEmpty()
+}
