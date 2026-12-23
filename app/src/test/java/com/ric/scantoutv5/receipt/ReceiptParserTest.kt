@@ -95,13 +95,18 @@ class ReceiptParserTest {
 
     @Test
     fun ticketSansLieuConnu_sortAClasser() {
-        val r = ReceiptParser.parse(fixture("inconnu.txt"))
+        val texte = fixture("inconnu.txt")
+        val r = ReceiptParser.parse(texte)
 
-        assertNull(r.lieu)
-        assertEquals("", r.lieuBrut)
+        // Commerçant hors table : la catégorie reste A_CLASSER (règle 6, jamais devinée) et la
+        // confiance A_VERIFIER, mais le champ Lieu n'est plus vide : libellé de repli de l'en-tête.
         assertEquals(Categorie.A_CLASSER, r.categorie)
         assertEquals("À classer", r.type)
         assertEquals(Confiance.A_VERIFIER, r.confiance)
+        assertNotNull(r.lieu)
+        assertTrue(r.lieuBrut.isNotBlank())
+        assertTrue("lieu « ${r.lieu} » hors de la ligne d'en-tête « ${r.lieuBrut} »",
+            r.lieuBrut.contains(r.lieu!!))
         // Les autres champs restent renseignés : seul le classement manque, rien n'est deviné.
         assertEquals(LocalDate.of(2026, 12, 3), r.date)
         assertNotNull(r.montantTtc)
@@ -120,8 +125,16 @@ class ReceiptParserTest {
 
         val r = ReceiptParser.parse(texte)
 
+        // Aucun match table → A_CLASSER (jamais REPAS deviné), et lieu = libellé d'en-tête.
         assertEquals(Categorie.A_CLASSER, r.categorie)
-        assertNull(r.lieu)
+        assertEquals("À classer", r.type)
+        assertNull(r.sousType)
+        assertEquals(Confiance.A_VERIFIER, r.confiance)
+        assertEquals("BOULANGERIE", r.lieu)
+        assertEquals("BOULANGERIE PAULINE", r.lieuBrut)
+        // La date et l'heure de la ligne de date restent lues normalement.
+        assertEquals(LocalDate.of(2026, 12, 3), r.date)
+        assertEquals(LocalTime.of(12, 30), r.heure)
     }
 
     @Test
@@ -226,6 +239,159 @@ class ReceiptParserTest {
     fun anneeDeuxChiffres_devient20xx() {
         val r = ReceiptParser.parse("STATION SHELL\nTOTAL 7,10\n04/12/26 09:05\n")
         assertEquals(LocalDate.of(2026, 12, 4), r.date)
+    }
+
+    // ----------------------------------------- heure hors de la ligne de date (fiche NDF)
+
+    @Test
+    fun heure_surLigneHeure_separeeDeLaDate() {
+        val texte = """
+            BOULANGERIE MARTIN
+            03/12/2026
+            HEURE 12:34
+            TOTAL 4,50
+        """.trimIndent()
+
+        val r = ReceiptParser.parse(texte)
+
+        assertEquals(LocalDate.of(2026, 12, 3), r.date)
+        assertEquals(LocalTime.of(12, 34), r.heure)
+    }
+
+    @Test
+    fun heure_seule_surSaPropreLigne() {
+        // Ligne qui n'est que l'heure, ponctuation de bord tolérée.
+        assertEquals(
+            LocalTime.of(12, 34),
+            ReceiptParser.parse("BOULANGERIE MARTIN\n03/12/2026\n(12:34)\nTOTAL 4,50\n").heure,
+        )
+        // Horaire complet avec secondes : les secondes sont jetées.
+        assertEquals(
+            LocalTime.of(8, 28),
+            ReceiptParser.parse("PARKING DU PORT\n03/12/2026\n08:28:13\nTOTAL 4,50\n").heure,
+        )
+    }
+
+    @Test
+    fun heure_precedeeDeA_et_creneauSoir() {
+        val texte = """
+            MCDONALD'S
+            03/12/2026
+            à 19:45
+            TOTAL 9,90
+        """.trimIndent()
+
+        val r = ReceiptParser.parse(texte)
+
+        assertEquals(LocalTime.of(19, 45), r.heure)
+        assertEquals(SousType.REPAS_SOIR, r.sousType)
+        assertEquals("Repas soir", r.type)
+    }
+
+    @Test
+    fun heure_ligneHeure_gagneSurUnJetonIsolePlusHaut() {
+        val texte = """
+            MCDONALD'S
+            ENTREE 08:00
+            03/12/2026
+            HEURE 12:34
+            TOTAL 9,90
+        """.trimIndent()
+
+        val r = ReceiptParser.parse(texte)
+
+        assertEquals(LocalTime.of(12, 34), r.heure)   // « HEURE » bat le jeton isolé
+        assertEquals(SousType.REPAS_MIDI, r.sousType)
+    }
+
+    @Test
+    fun heure_ligneDeDateRestePrioritaire() {
+        // Heure déjà portée par la ligne de date : rien ne change, même avec un autre jeton ailleurs.
+        val texte = """
+            STATION ESSO
+            HEURE 08:00
+            03/12/2026 14:16
+            TOTAL 8,58
+        """.trimIndent()
+
+        assertEquals(LocalTime.of(14, 16), ReceiptParser.parse(texte).heure)
+    }
+
+    @Test
+    fun heure_gardeFous_montant_telephone_tva_expiration() {
+        val texte = """
+            TICKET
+            03/12/2026
+            12,34
+            TOTAL 12,34
+            TEL 04 78 12:34
+            TVA 20% 2,06
+            MONTANT 12,34
+            Date d'expiration
+            31/12/2026 23:59
+            CARTE VALIDITE 12/28 11:11
+        """.trimIndent()
+
+        val r = ReceiptParser.parse(texte)
+
+        assertEquals(LocalDate.of(2026, 12, 3), r.date)
+        assertNull(r.heure)
+    }
+
+    // -------------------------------------------- lieu inconnu : repli libellé d'en-tête
+
+    @Test
+    fun lieuInconnu_repliEnTete_sansDevinerLaCategorie() {
+        val texte = """
+            TICKET
+            LE BISTROT DU PORT
+            14 quai des Chartrons
+            TOTAL 12,00
+            03/12/2026 20:10
+        """.trimIndent()
+
+        val r = ReceiptParser.parse(texte)
+
+        // Commerçant hors table : catégorie A_CLASSER, type « À classer », confiance A_VERIFIER.
+        assertEquals(Categorie.A_CLASSER, r.categorie)
+        assertEquals("À classer", r.type)
+        assertEquals(Confiance.A_VERIFIER, r.confiance)
+        // Libellé = premier token significatif de l'en-tête (« TICKET » générique et « LE » écartés).
+        assertEquals("BISTROT", r.lieu)
+        assertEquals("LE BISTROT DU PORT", r.lieuBrut)
+    }
+
+    @Test
+    fun lieuInconnu_enTeteSansLibelleResteNull() {
+        val r = ReceiptParser.parse("TICKET\nTOTAL 12,00\n03/12/2026 20:10\n")
+
+        assertNull(r.lieu)
+        assertEquals("", r.lieuBrut)
+        assertEquals(Categorie.A_CLASSER, r.categorie)
+        assertEquals(Confiance.A_VERIFIER, r.confiance)
+    }
+
+    @Test
+    fun ficheEtNomNdf_consommentLeLieuEtLHeureDeRepli() {
+        val texte = """
+            LE BISTROT DU PORT
+            03/12/2026
+            HEURE 20:10
+            TOTAL 12,00
+        """.trimIndent()
+
+        val r = ReceiptParser.parse(texte)
+        val fiche = ticketFromRecord(r)
+
+        // La fiche NDF reçoit le lieu de repli et l'heure, sans catégorie inventée.
+        assertEquals("BISTROT", fiche.lieu)
+        assertEquals(LocalTime.of(20, 10), fiche.heure)
+        assertEquals(LocalDate.of(2026, 12, 3), fiche.date)
+        assertEquals("À classer", fiche.type)
+        // Le nommage NDF garde le format AAAA-MM-JJ_LIEU avec ce même lieu (proposition et nom auto).
+        val jour = LocalDate.of(2026, 12, 23)
+        assertEquals("2026-12-03_BISTROT", NdfName.proposer(texte, aujourdhui = jour))
+        assertEquals("2026-12-03_BISTROT", NdfName.nomAuto(texte, aujourdhui = jour))
     }
 
     // ------------------------------------------------------------ filtre de période (dur)

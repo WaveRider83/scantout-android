@@ -395,7 +395,7 @@ fun TicketFicheScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     listOfNotNull(
-                                        fiche.date?.toString() ?: name,
+                                        if (fiche.date != null) Formats.dateHeure(fiche) else name,
                                         fiche.lieu,
                                         fiche.ttc?.let { Formats.euros(it) } ?: "montant ?",
                                     ).joinToString(" · "),

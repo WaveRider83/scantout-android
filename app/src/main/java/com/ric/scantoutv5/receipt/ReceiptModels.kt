@@ -28,8 +28,11 @@ data class TvaLigne(val taux: Double, val montant: Double?)
 /**
  * Résultat du parsing d'un ticket.
  *
- * @param lieu nom normalisé issu de la table [LieuxTable], `null` si aucun libellé connu.
- * @param lieuBrut ligne OCR d'origine du match (traçabilité / fusion de libellés) — `""` si aucun.
+ * @param lieu nom normalisé issu de la table [LieuxTable] ; quand la table ne matche pas,
+ *   libellé de repli de l'en-tête ([ReceiptParser.lieuEnTete] : premier token significatif), la
+ *   catégorie restant `A_CLASSER` ; `null` si aucun libellé lisible.
+ * @param lieuBrut ligne OCR d'origine du match (ou ligne d'en-tête du repli) — traçabilité /
+ *   fusion de libellés, `""` si aucun.
  * @param ville ville déduite du libellé normalisé ou de la ligne « code postal + ville », `null` sinon.
  * @param type libellé humain de la dépense (« Carburant », « Repas midi », …) dérivé de [categorie].
  * @param mois dérivé de [date] ; sert de **filtre dur** (voir [ReceiptParser.parse] à période).

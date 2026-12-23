@@ -24,34 +24,14 @@ import java.time.LocalDate
  */
 object NdfName {
 
-    /** Bande d'en-tête examinée (même fenêtre que [ReceiptParser]). */
-    const val LIGNES_ENTETE = 14
-
     /** Longueur maximale du segment lieu (noms de fichiers courts, lisibles au partage). */
     private const val LIEU_MAX = 32
 
-    /** Mot d'en-tête : lettres/chiffres, apostrophes et tirets internes (`Q-PARK`). */
-    private val RE_TOKEN = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}'\\-]{1,}")
+    /** `AAAA-MM-JJ_LIEU` (+ suffixe de collision `_2`), extension ignorée. */
+    private val RE_NOM = Regex("^(\\d{4})-(\\d{2})-(\\d{2})_([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?:_\\d+)?$")
 
-     /** `AAAA-MM-JJ_LIEU` (+ suffixe de collision `_2`), extension ignorée. */
-     private val RE_NOM = Regex("^(\\d{4})-(\\d{2})-(\\d{2})_([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?:_\\d+)?$")
-
-     /** En-têtes génériques : un ticket les porte tous, ils ne nomment pas un lieu. */
-     private val MOTS_GENERIQUES = setOf(
-         "TICKET", "TICKETS", "RECU", "FACTURE", "NOTE", "DATE", "HEURE", "TEL", "TELEPHONE",
-         "SIRET", "SIREN", "TVA", "TOTAL", "MERCI", "CAISSE", "CLIENT", "MONTANT", "ESPECES",
-         "CARTE", "BON", "COMMANDE", "DUPLICATA",
-     )
-
-     /**
-      * Mots bruités lus par l'OCR (fragments de mise en page, sigles, libellés de total) : jamais
-      * un nom de fichier. `SAT` = fragment OCR du ticket McDonald's du S25 (« SAT 158 »).
-      */
-     private val MOTS_BRUIT = MOTS_GENERIQUES + setOf(
-         "SAT", "HT", "TTC", "EUR", "AVOIR", "RENDU", "PAYE", "PRIX", "QTE", "ARTICLE",
-         "ADRESSE", "WEB", "WWW", "SARL", "SAS", "SASU", "RCS", "NAF", "APE", "PAGE",
-         "NUM", "NUMERO", "EDITION", "IMPRESSION", "VALIDITE", "EXPIRATION", "CARTE",
-     )
+    /** Libellés génériques et bruit OCR : une seule liste, celle de [ReceiptParser.MOTS_BRUIT]. */
+    private val MOTS_BRUIT get() = ReceiptParser.MOTS_BRUIT
 
      // ------------------------------------------------------------------ date
 
@@ -117,7 +97,7 @@ object NdfName {
             record?.ville,
             ReceiptParser.lieuEntete(texte.orEmpty()),
             fiche?.lieu,
-            tokenEnteteSignificatif(texte),
+            ReceiptParser.tokenEnteteSignificatif(texte),
         )
         val segment = candidats.firstNotNullOfOrNull { brut ->
             slug(brut).takeIf { it.isNotEmpty() && !estBruit(it) }
@@ -157,7 +137,7 @@ object NdfName {
     fun lieuPropose(texteOcr: String?): String? {
         val texte = texteOcr?.takeIf { it.isNotBlank() } ?: return null
         ReceiptParser.lieuEntete(texte)?.let { return slug(it) }
-        return premierTokenEntete(texte)?.let { slug(it) }
+        return ReceiptParser.lieuEnTete(texte)?.let { slug(it) }
     }
 
     /** Majuscules sans accents, tout caractère non alphanumérique → `-`. */
@@ -199,27 +179,5 @@ object NdfName {
         if (segment.none { it.isLetter() }) return true
         val parties = segment.split('-')
         return parties.all { it in MOTS_BRUIT || it.none { c -> c.isLetter() } }
-    }
-
-    /** Premier token porteur de sens de l'en-tête (les lignes vides sont sautées). */
-    private fun premierTokenEntete(texte: String): String? = tokenEntete(texte, longueurMin = 3)
-
-    /** Token d'en-tête de merchant pour [nomAuto] : ≥ 4 caractères, ni nombre, ni bruit OCR. */
-    private fun tokenEnteteSignificatif(texte: String?): String? =
-        texte?.takeIf { it.isNotBlank() }?.let { tokenEntete(it, longueurMin = 4) }
-
-    private fun tokenEntete(texte: String, longueurMin: Int): String? {
-        val lignes = texte.split("\n").map { it.trimEnd('\r') }
-            .filter { it.isNotBlank() }.take(LIGNES_ENTETE)
-        for (ligne in lignes) {
-            for (m in RE_TOKEN.findAll(ligne)) {
-                val token = m.value.trim('-', '\'')
-                if (token.length < longueurMin) continue
-                if (token.count { it.isLetter() } < 2) continue
-                if (ReceiptParser.normaliser(token) in MOTS_BRUIT) continue
-                return token
-            }
-        }
-        return null
     }
 }

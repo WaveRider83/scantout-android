@@ -40,6 +40,19 @@ object ReceiptParser {
     /** Lignes « date d'expiration / validité » : jamais la date du ticket (ni la ligne suivante). */
     private val MOTS_EXPIRATION = listOf("EXPIR", "VALID", "VALABLE", "JUSQU'AU", "JUSQU A", "FIN DE VALIDITE")
 
+    /** Contexte « HEURE » / « H : » : la ligne qui le porte désigne l'heure du ticket. */
+    private val RE_LIGNE_HEURE = Regex("\\bHEURE\\b|\\bH\\s*:")
+
+    /**
+     * Lignes qui ne portent jamais l'heure du ticket : taux, total, paiement, téléphone, n° de
+     * transaction/carte, validité de carte. `\bTEL` attrape aussi `TELEPHONE` (jamais `HOTEL` :
+     * pas de frontière de mot avant `TEL`).
+     */
+    private val RE_LIGNE_HORS_HEURE = Regex("\\b(TVA|TOTAL|MONTANT|ESPECES|CARTE|CB|SIRET|SIREN|TEL|EXPIR|VALID)")
+
+    /** Ponctuation de bord tolérée autour d'une heure seule : `(12:34)`, `12:34.`, `- 12:34 -`. */
+    private const val PONCTUATION_HEURE = ".,;:-()[]*·/\\|"
+
     /** Contexte qui désigne la date du ticket quand plusieurs candidats cohabitent. */
     private val MOTS_CONTEXTE_DATE = listOf("DATE", "ENTREE", "PAIEMENT", "CDE", "DUPLICATA", "OPERATION", "ANALYSE BUDGETAIRE")
     private val RE_CONTEXTE_LE = Regex("\\bLE\\b")
@@ -70,6 +83,33 @@ object ReceiptParser {
     /** Nombre de lignes d'en-tête examinées pour le lieu (au-delà, un « AUTOROUTE » est du bruit). */
     private const val LIGNES_ENTETE = 14
 
+    // ------------------------------------------- en-tête (repli lieu inconnu, nommage NDF)
+
+    /** Mot d'en-tête : lettres/chiffres, apostrophes et tirets internes (`Q-PARK`). */
+    private val RE_TOKEN_ENTETE = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}'\\-]{1,}")
+
+    /** Longueur minimale du libellé de repli (le nommage NDF exige 4 caractères, cf. [NdfName]). */
+    private const val ENTETE_LONGUEUR_MIN = 3
+
+    /** En-têtes génériques : un ticket les porte tous, ils ne nomment pas un lieu. */
+    private val MOTS_GENERIQUES = setOf(
+        "TICKET", "TICKETS", "RECU", "FACTURE", "NOTE", "DATE", "HEURE", "TEL", "TELEPHONE",
+        "SIRET", "SIREN", "TVA", "TOTAL", "MERCI", "CAISSE", "CLIENT", "MONTANT", "ESPECES",
+        "CARTE", "BON", "COMMANDE", "DUPLICATA",
+    )
+
+    /**
+     * Mots bruités lus par l'OCR (fragments de mise en page, sigles, libellés de total, voies) :
+     * jamais un libellé de lieu. `SAT` = fragment OCR du ticket McDonald's du S25 (« SAT 158 »).
+     * Partagé avec [NdfName] : une seule liste, jamais deux copies qui divergent.
+     */
+    internal val MOTS_BRUIT = MOTS_GENERIQUES + setOf(
+        "SAT", "HT", "TTC", "EUR", "AVOIR", "RENDU", "PAYE", "PRIX", "QTE", "ARTICLE",
+        "ADRESSE", "WEB", "WWW", "SARL", "SAS", "SASU", "RCS", "NAF", "APE", "PAGE",
+        "NUM", "NUMERO", "EDITION", "IMPRESSION", "VALIDITE", "EXPIRATION",
+        "RUE", "AVENUE", "AV", "BOULEVARD", "BD", "PLACE", "CHEMIN", "ROUTE", "ALLEE", "IMPASSE",
+    )
+
     // ------------------------------------------------- table des lieux compilée
 
     private val LIEUX_MATCH: List<Pair<Lieu, Regex>> = LieuxTable.entrees.map { lieu ->
@@ -91,9 +131,62 @@ object ReceiptParser {
      * (ni montants ni TVA).
      */
     fun lieuEntete(text: String): String? {
-        val lignes = text.split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }
-        val cand = trouverLieu(lignes) ?: return null
+        val cand = trouverLieu(lignesDe(text)) ?: return null
         return cand.lieu.nom ?: cand.lieu.motCle
+    }
+
+    /**
+     * Libellé de repli de l'en-tête quand [LieuxTable] ne reconnaît pas le commerçant : premier
+     * token significatif de l'en-tête (`≥ 3` caractères, au moins 2 lettres, hors [MOTS_BRUIT]),
+     * `null` si aucun. Même philosophie que [lieuEntete] et que le nommage NDF ([NdfName]) :
+     * jamais la ligne OCR brute, jamais un libellé générique (`TICKET`, `TOTAL`, `RUE`…), jamais
+     * une ligne de montant, de date, de téléphone ou d'adresse web.
+     */
+    fun lieuEnTete(text: String): String? = tokenEntete(lignesDe(text), ENTETE_LONGUEUR_MIN)?.first
+
+    /**
+     * Premier token porteur de sens de l'en-tête et la ligne qui le porte (`ligne` = ligne OCR
+     * nettoyée). `longueurMin` = 3 pour un libellé de lieu, 4 pour un segment de nom de fichier.
+     */
+    private fun tokenEntete(lignes: List<String>, longueurMin: Int): Pair<String, String>? {
+        for (ligne in lignes.take(LIGNES_ENTETE)) {
+            if (!ligneEnteteCandidate(ligne)) continue
+            for (m in RE_TOKEN_ENTETE.findAll(ligne)) {
+                val token = m.value.trim('-', '\'')
+                if (token.length < longueurMin) continue
+                if (token.count { it.isLetter() } < 2) continue
+                if (normaliser(token) in MOTS_BRUIT) continue
+                return token to ligne.trim()
+            }
+        }
+        return null
+    }
+
+    /** Token d'en-tête de merchant pour le nommage NDF : ≥ 4 caractères, ni nombre, ni bruit. */
+    internal fun tokenEnteteSignificatif(text: String?, longueurMin: Int = 4): String? =
+        text?.takeIf { it.isNotBlank() }?.let { tokenEntete(lignesDe(it), longueurMin)?.first }
+
+    /** Lignes non vides du texte OCR, fins de ligne CR retirées (même découpe que [parse]). */
+    private fun lignesDe(text: String): List<String> =
+        text.split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }
+
+    /**
+     * Ligne d'en-tête exploitable comme libellé de lieu : ni montant, ni date/heure, ni téléphone
+     * (≥ 6 chiffres : tél., n° de carte, SIRET), ni adresse web, ni ligne « code postal + ville ».
+     * Une ligne d'adresse reste candidate pour ses autres mots, mais `RUE`, `12`… sont écartés par
+     * [tokenEntete].
+     */
+    private fun ligneEnteteCandidate(ligne: String): Boolean {
+        val l = ligne.trim()
+        if (l.isEmpty()) return false
+        val n = normaliser(l)
+        if ('@' in l || "WWW" in n) return false
+        if (RE_MONTANT.containsMatchIn(l)) return false
+        if (RE_HEURE.containsMatchIn(l)) return false
+        if (RE_DATE.containsMatchIn(normaliserChiffresDates(l))) return false
+        if (RE_CODE_POSTAL.containsMatchIn(n)) return false
+        if (l.count { it.isDigit() } >= 6) return false
+        return true
     }
 
     /**
@@ -111,6 +204,9 @@ object ReceiptParser {
         val lignes = text.split("\n").map { it.trimEnd('\r') }.filter { it.isNotBlank() }
 
         val lieuCand = trouverLieu(lignes)
+        // Table muette (commerçant inconnu) : libellé de repli de l'en-tête, jamais un lieu vide.
+        // La catégorie reste A_CLASSER (règle 6) et la confiance A_VERIFIER : rien n'est deviné.
+        val entete = if (lieuCand == null) tokenEntete(lignes, ENTETE_LONGUEUR_MIN) else null
         val montants = classerMontants(lignes)
         val dateHeure = dateHeureTicket(lignes.joinToString("\n"))
         val tvas = trouverTva(text)
@@ -120,8 +216,8 @@ object ReceiptParser {
         val lieu = lieuCand?.lieu
 
         return ReceiptRecord(
-            lieu = lieu?.nom ?: lieuCand?.let { normaliserLibelle(it.ligne) },
-            lieuBrut = lieuCand?.ligne.orEmpty(),
+            lieu = lieu?.nom ?: lieuCand?.let { normaliserLibelle(it.ligne) } ?: entete?.first,
+            lieuBrut = lieuCand?.ligne ?: entete?.second.orEmpty(),
             ville = lieu?.ville ?: trouverVille(lignes),
             type = libelleType(categorie, sousType),
             categorie = categorie,
@@ -240,7 +336,9 @@ object ReceiptParser {
      * 4. une date impossible, **future** (> demain) ou hors fenêtre `année ± [5, 1]` est rejetée ;
      * 5. entre plusieurs candidats valides, une ligne porteuse de contexte (`DATE`, `LE `,
      *    `ENTREE`, `PAIEMENT`, `CDE`, `DUPLICATA`, `OPERATION`, `ANALYSE BUDGETAIRE`, `A 1x h`)
-     *    gagne ; sinon l'ordre de lecture décide.
+     *    gagne ; sinon l'ordre de lecture décide ;
+     * 6. l'heure est lue sur la ligne de date, sinon **hors** de cette ligne
+     *    ([heureHorsLigneDate] : `HEURE 12:34`, `12:34`, `à 19:45`…).
      *
      * `null` si aucune date plausible.
      */
@@ -281,8 +379,98 @@ object ReceiptParser {
         val retenu = candidats.firstOrNull { it.first }
             ?: candidats.minByOrNull { it.third }
             ?: return null
-        return retenu.second
+        val dh = retenu.second
+        // L'heure peut être écrite sur une autre ligne que la date (`HEURE 12:34`, `12:34`,
+        // `à 19:45`…) : la ligne de date fait foi quand elle porte déjà une heure.
+        return if (dh.heure != null) dh else dh.copy(heure = heureHorsLigneDate(lignes))
     }
+
+    /**
+     * Heure du ticket lue **hors de la ligne de date**, quand celle-ci n'en porte pas.
+     *
+     * Candidats = jetons [RE_HEURE] isolés des lignes qui ne sont ni « expiration / validité »
+     * (ni la ligne de valeur qui les suit), ni montant / taux / paiement / téléphone / n° de
+     * carte (`%`, `TVA`, `TOTAL`, `MONTANT`, `ESPECES`, `CARTE`, `CB`, `SIRET`, `SIREN`, `TEL`,
+     * `N°`, `EXPIR`, `VALID`) ; un jeton collé à d'autres chiffres ou séparateurs (`1:12:34`,
+     * `12:34.56`) est écarté, les secondes d'un horaire complet (`12:34:56`) sont jetées.
+     *
+     * Scoring (le meilleur gagne, à égalité la ligne la plus haute du ticket) :
+     * 1. ligne portant `HEURE` (ou `H :`) ;
+     * 2. ligne qui n'est **que** l'heure (`12:34`, `(12:34)`, `12:34.`) ;
+     * 3. heure précédée de `A`/`à` ;
+     * 4. jeton d'heure isolé.
+     *
+     * `null` si aucune candidate plausible.
+     */
+    private fun heureHorsLigneDate(lignes: List<String>): LocalTime? {
+        var meilleurScore = -1
+        var meilleure: LocalTime? = null
+        var sauterSuivante = false // ligne de valeur d'une mention « expiration / validité »
+        for (ligne in lignes) {
+            val n = normaliser(ligne)
+            if (sauterSuivante) {
+                sauterSuivante = false
+                continue
+            }
+            if (MOTS_EXPIRATION.any { it in n }) {
+                sauterSuivante = true
+                continue
+            }
+            if ('%' in ligne || "N°" in n || RE_LIGNE_HORS_HEURE.containsMatchIn(n)) continue
+            for (m in RE_HEURE.findAll(ligne)) {
+                val fin = finJetonHeure(ligne, m) ?: continue
+                val heure = runCatching {
+                    LocalTime.of(m.groupValues[1].toInt(), m.groupValues[2].toInt())
+                }.getOrNull() ?: continue
+                val score = when {
+                    RE_LIGNE_HEURE.containsMatchIn(n) -> 3
+                    estSeuleHeure(ligne, m, fin) -> 2
+                    precedeDeA(ligne, m) -> 1
+                    else -> 0
+                }
+                if (score > meilleurScore) {
+                    meilleurScore = score
+                    meilleure = heure
+                }
+            }
+        }
+        return meilleure
+    }
+
+    /**
+     * Fin exclusive du jeton d'heure (`HH:MM`, secondes `12:34:56` comprises), `null` si le jeton
+     * est collé à un chiffre ou à un séparateur numérique (`1:12:34`, `12:34.56`, `12:34/…`).
+     */
+    private fun finJetonHeure(ligne: String, m: MatchResult): Int? {
+        val avant = ligne.getOrNull(m.range.first - 1)
+        if (avant != null) {
+            if (avant.isDigit() || avant in ",./-") return null
+            // `1:12:34` : un `:` précédé d'un chiffre = horaire à champs, pas un jeton isolé.
+            if (avant == ':' && ligne.getOrNull(m.range.first - 2)?.isDigit() == true) return null
+        }
+        var fin = m.range.last + 1
+        // Secondes d'un horaire complet (`12:34:56`) : jetées, le jeton reste l'heure.
+        if (ligne.getOrNull(fin) == ':' &&
+            ligne.getOrNull(fin + 1)?.isDigit() == true &&
+            ligne.getOrNull(fin + 2)?.isDigit() == true &&
+            ligne.getOrNull(fin + 3)?.let { it.isDigit() || it in ",.:/-" } != true
+        ) fin += 3
+        val apres = ligne.getOrNull(fin)
+        if (apres != null) {
+            if (apres.isDigit() || apres in ",:/-") return null
+            if (apres == '.' && ligne.getOrNull(fin + 1)?.isDigit() == true) return null
+        }
+        return fin
+    }
+
+    /** Vrai si la ligne ne porte que l'heure, ponctuation de bord tolérée (`12:34`, `(12:34)`). */
+    private fun estSeuleHeure(ligne: String, m: MatchResult, fin: Int): Boolean =
+        ligne.trim().trim { it.isWhitespace() || it in PONCTUATION_HEURE } ==
+            ligne.substring(m.range.first, fin)
+
+    /** Vrai si l'heure est précédée de `A`/`À` (`à 19:45`, `A 14 h`). */
+    private fun precedeDeA(ligne: String, m: MatchResult): Boolean =
+        RE_AVANT_HEURE.containsMatchIn(ligne.substring(0, m.range.first).uppercase(Locale.FRENCH))
 
     /** Corrige les seules confusions de chiffres dans les jetons de date ; les mots restent intacts. */
     private fun normaliserChiffresDates(ligne: String): String =
