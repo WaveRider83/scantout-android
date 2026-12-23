@@ -224,6 +224,41 @@ internal suspend fun ocrCaptureFile(context: android.content.Context, f: File): 
     }.getOrElse { e -> android.util.Log.w("ShareOcr", "OCR échoué pour ${f.name}", e); false }
 }
 
+/**
+ * Post-traitement d'une capture IMPORTÉE (image ou page de PDF), même rituel que la caméra :
+ * compression auto éventuelle et, quand la détection auto est active, OCR + classification sur
+ * le scope applicatif (pausé hors premier plan par [ForegroundGate]). À appeler APRÈS
+ * l'assignation au groupe éventuel : l'analyse peut renommer la capture, et [GroupsStore.addPage]
+ * déclenche déjà l'analyse NDF d'un groupe NDF (les pages d'un groupe NDF sont ignorées ici).
+ */
+internal fun postImportProcessing(context: android.content.Context, files: List<File>) {
+    if (files.isEmpty()) return
+    val appCtx = context.applicationContext
+    files.forEach { f ->
+        if (Settings.autoCompress(appCtx)) {
+            BackgroundWork.submit("import-compress") { CapturesStore.ensureCompressed(appCtx, f) }
+        }
+    }
+    if (Settings.docDetectMode(appCtx) == Settings.DOC_DETECT_OFF) return
+    NdfAuto.detectionScope.launch {
+        ForegroundGate.awaitResume("ndf")
+        val t0 = System.currentTimeMillis()
+        BackgroundWork.begin("ndf")
+        try {
+            files.forEach { f ->
+                if (f.isFile && !GroupsStore.captureEstNdf(appCtx, f.name) &&
+                    !OcrSelectionStore.estAnalysee(appCtx, f.name)
+                ) {
+                    runCatching { NdfAuto.analyserCapture(appCtx, f) }
+                        .onFailure { android.util.Log.w("ScantoutImport", "OCR import échoué pour ${f.name}", it) }
+                }
+            }
+        } finally {
+            BackgroundWork.end("ndf", System.currentTimeMillis() - t0)
+        }
+    }
+}
+
 // OCR à la volée pour les captures sans texte, avant génération PDF/partage.
 private suspend fun analyzeMissingOcr(context: android.content.Context, files: List<File>, onProgress: (Int, Int) -> Unit) {
     // « Sans OCR » = jamais analysée : une capture dont l'utilisateur a tout désélectionné porte
@@ -2872,18 +2907,34 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
     }
     fun clearSelection() { checked = emptySet(); checkedGroups = emptySet() }
     var confirmDelete by remember { mutableStateOf(false) }
-    var importPending by remember { mutableStateOf<File?>(null) }
+    var importPending by remember { mutableStateOf<List<File>?>(null) }
     var importNewGroup by remember { mutableStateOf(false) }
+    val importScope = rememberCoroutineScope()
+    // Sélecteur image ET PDF : OpenDocument (GetContent n'accepte qu'un seul type MIME).
     val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.GetContent()
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val f = CapturesStore.importFromUri(context, uri)
-            if (f != null && Settings.autoCompress(context)) {
-                BackgroundWork.submit("import-compress") { CapturesStore.ensureCompressed(context, f) }
+            if (PdfImport.estPdf(context, uri)) {
+                AppToast.post("Import du PDF…")
+                importScope.launch {
+                    val files = PdfImport.importer(context, uri)
+                    if (files.isNullOrEmpty()) {
+                        toast(context, "PDF illisible ou sans page — rien n'a été importé")
+                    } else {
+                        captures = CapturesStore.list(context)
+                        importPending = files
+                    }
+                }
+            } else {
+                val f = CapturesStore.importFromUri(context, uri)
+                if (f != null) {
+                    captures = CapturesStore.list(context)
+                    importPending = listOf(f)
+                } else {
+                    toast(context, "Import impossible : image illisible")
+                }
             }
-            captures = CapturesStore.list(context)
-            if (f != null) importPending = f
         }
     }
 
@@ -3154,6 +3205,12 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                     Icon(Icons.Outlined.Checklist, modifier = Modifier.size(20.dp), contentDescription = "Sélection multiple",
                         tint = MaterialTheme.colorScheme.onSurface)
                 }
+                // Import direct depuis la barre haute (image ou PDF) : sorti du menu ⋮, où il
+                // était enfoui. Ouvre le sélecteur système (OpenDocument image/* + application/pdf).
+                IconButton(modifier = Modifier.size(48.dp), onClick = { importLauncher.launch(arrayOf("image/*", "application/pdf")) }) {
+                    Icon(Icons.Outlined.AddPhotoAlternate, modifier = Modifier.size(20.dp),
+                        contentDescription = "Importer une image ou un PDF", tint = MaterialTheme.colorScheme.primary)
+                }
                 Box {
                     IconButton(modifier = Modifier.size(48.dp), onClick = { moreOpen = true }) {
                         Icon(Icons.Outlined.MoreVert, modifier = Modifier.size(20.dp),
@@ -3182,11 +3239,6 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
                                 createAtRoot = activeGroupId == null
                                 showNewGroupFromSel = true
                             }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Importer une image") },
-                            leadingIcon = { Icon(Icons.Outlined.AddPhotoAlternate, modifier = Modifier.size(20.dp), contentDescription = null) },
-                            onClick = { moreOpen = false; importLauncher.launch("image/*") }
                         )
                         DropdownMenuItem(
                             text = {
@@ -4314,25 +4366,41 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
         )
     }
 
-    if (!importNewGroup) importPending?.let { imported ->
+    if (!importNewGroup) importPending?.let { importedPages ->
         ImportTargetDialog(
             groups = groups,
             activeId = activeGroupId,
             onPick = { targetId ->
                 if (targetId != null) {
-                    GroupsStore.addPage(context, targetId, imported.name)
+                    importedPages.forEach { GroupsStore.addPage(context, targetId, it.name) }
                     refreshGroups()
+                    val gname = GroupsStore.list(context).firstOrNull { it.id == targetId }?.name ?: "groupe"
+                    val n = importedPages.size
+                    toast(
+                        context,
+                        if (n > 1) "$n pages ajoutées à « $gname »" else "1 page ajoutée à « $gname »",
+                    )
+                } else {
+                    val n = importedPages.size
+                    toast(
+                        context,
+                        if (n > 1) "$n pages importées hors groupe" else "1 page importée hors groupe",
+                    )
                 }
+                postImportProcessing(context, importedPages)
                 importPending = null
             },
-            onDismiss = { importPending = null },
+            onDismiss = {
+                importPending?.let { postImportProcessing(context, it) }
+                importPending = null
+            },
             onNewGroup = { createAtRoot = false; importNewGroup = true },
         )
     }
 
     if (importNewGroup) {
         val imported = importPending
-        val importSuggestions = remember(imported) { imported?.let { Suggestions.default(context, files = listOf(it), includeGlobal = false) } ?: emptyList() }
+        val importSuggestions = remember(imported) { imported?.let { Suggestions.default(context, files = it, includeGlobal = false) } ?: emptyList() }
         SuggestNameDialog(
             title = "Nouveau groupe",
             initial = "",
@@ -4345,9 +4413,10 @@ fun CapturesScreen(onBack: () -> Unit, onOpenTemplates: (() -> Unit)? = null, on
             onConfirm = { name ->
                 val parentId = if (createAtRoot) null else activeGroupId
                 val g = GroupsStore.create(context, name, parentId = parentId)
-                imported?.let {
+                imported?.forEach {
                     GroupsStore.addPage(context, g.id, it.name)
                 }
+                imported?.let { postImportProcessing(context, it) }
                 markGroupActive(g.id)
                 refreshGroups()
                 toast(context, "Groupe « $name » créé")
@@ -4707,6 +4776,34 @@ internal fun CaptureDetail(
         }
     }
 
+    // Rotation 90° horaire commune à TOUS les modes de la fiche capture (lecture, recadrage,
+    // icône de la barre haute) : rotation non destructive (paramètre #rot + recadrage/quad qui
+    // suivent), bitmap tourné, OCR relancé. En recadrage, le cadre `cropDraft` pivote aussi dans
+    // le même sens (même repère que l'image affichée) via le helper pur testé rotateRect.
+    fun rotate90() {
+        val b = bitmap
+        if (b == null) {
+            AppToast.post("Image indisponible")
+            return
+        }
+        val rot = (OcrSelectionStore.loadRotation(context, file.name) + 90) % 360
+        OcrSelectionStore.saveRotation(context, file.name, rot)
+        // le recadrage mémorisé suit la rotation (même repère que l'affichage)
+        OcrSelectionStore.rotateCrop(context, file.name, 90)
+        OcrSelectionStore.rotateQuad(context, file.name, 90)
+        refreshCropState()
+        if (cropMode) {
+            val c = cropDraft
+            OcrSelectionStore.rotateRect(floatArrayOf(c.left, c.top, c.right, c.bottom), 90)?.let { r ->
+                cropDraft = Rect(r[0], r[1], r[2], r[3])
+            }
+        }
+        bitmap = rotateBitmapTop(b, 90f)
+        ppResults = emptyMap()
+        zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
+        runOcr()
+    }
+
     LaunchedEffect(file.absolutePath) { runOcr() }
 
     val ambiguousTokens = remember(editedText) {
@@ -4835,6 +4932,12 @@ internal fun CaptureDetail(
                     Spacer(Modifier.width(4.dp))
                     Text("Fiche NDF", style = MaterialTheme.typography.labelMedium)
                 }
+            }
+            // Rotation toujours accessible : barre haute, indépendante du mode (lecture ou
+            // recadrage) et du défilement de la fiche.
+            IconButton(modifier = Modifier.size(48.dp), onClick = { rotate90() }) {
+                Icon(Icons.Outlined.Rotate90DegreesCw, contentDescription = "Pivoter de 90°",
+                    tint = MaterialTheme.colorScheme.primary)
             }
             Box {
                 IconButton(modifier = Modifier.size(48.dp), onClick = { detailMenuOpen = true }) {
@@ -5130,7 +5233,7 @@ internal fun CaptureDetail(
         // Barre d'icônes compacte sous l'image
         if (cropMode) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -5147,6 +5250,11 @@ internal fun CaptureDetail(
                 }) { Icon(Icons.Outlined.Check, contentDescription = "Valider le recadrage", tint = Couleur.primary) }
                 IconButton(modifier = Modifier.size(48.dp), onClick = { cropMode = false }) {
                     Icon(Icons.Outlined.Close, contentDescription = "Annuler le recadrage", tint = Couleur.texte)
+                }
+                // Rotation en mode recadrage : l'image ET cropDraft tournent de 90° horaire
+                // (rotate90() fait pivoter le cadre du même sens).
+                IconButton(modifier = Modifier.size(48.dp), onClick = { rotate90() }) {
+                    Icon(Icons.Outlined.Rotate90DegreesCw, contentDescription = "Pivoter de 90°", tint = Couleur.texte)
                 }
                 OutlinedButton(
                     onClick = {
@@ -5218,19 +5326,7 @@ internal fun CaptureDetail(
                     Text("Rogner", style = MaterialTheme.typography.labelMedium)
                 }
                 OutlinedButton(
-                    onClick = {
-                        val b = bitmap ?: return@OutlinedButton
-                        val rot = (OcrSelectionStore.loadRotation(context, file.name) + 90) % 360
-                        OcrSelectionStore.saveRotation(context, file.name, rot)
-                        // le recadrage mémorisé suit la rotation (même repère que l'affichage)
-                        OcrSelectionStore.rotateCrop(context, file.name, 90)
-                        OcrSelectionStore.rotateQuad(context, file.name, 90)
-                        refreshCropState()
-                        bitmap = rotateBitmapTop(b, 90f)
-                        ppResults = emptyMap()
-                        zoom = 1f; pan = androidx.compose.ui.geometry.Offset.Zero
-                        runOcr()
-                    },
+                    onClick = { rotate90() },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Icon(Icons.Outlined.Rotate90DegreesCw, contentDescription = null, modifier = Modifier.size(18.dp))

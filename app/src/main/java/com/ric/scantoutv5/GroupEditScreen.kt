@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Article
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.MoreVert
@@ -78,6 +79,42 @@ fun GroupEditScreen(
     BackHandler { flushSave.value(); onClose() }
     var reload by remember { mutableIntStateOf(0) }
     var openCapture by remember { mutableStateOf<java.io.File?>(null) }
+    // Import image ou PDF directement dans le groupe ouvert (ajout immédiat, pas de sélecteur
+    // de groupe) : OpenDocument accepte image/* ET application/pdf ; un PDF est rendu page par
+    // page (1 page = 1 capture JPEG, [PdfImport]).
+    val importScope = rememberCoroutineScope()
+    var importEnCours by remember { mutableStateOf(false) }
+    val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && !importEnCours) {
+            importEnCours = true
+            importScope.launch {
+                try {
+                    val files: List<File>? = if (PdfImport.estPdf(context, uri)) {
+                        AppToast.post("Import du PDF…")
+                        PdfImport.importer(context, uri)
+                    } else {
+                        CapturesStore.importFromUri(context, uri)?.let { listOf(it) }
+                    }
+                    if (files.isNullOrEmpty()) {
+                        AppToast.post("Import impossible : fichier illisible ou PDF sans page")
+                        return@launch
+                    }
+                    files.forEach { GroupsStore.addPage(context, groupId, it.name) }
+                    val gname = GroupsStore.byId(context, groupId)?.name ?: "groupe"
+                    val n = files.size
+                    AppToast.post(
+                        if (n > 1) "$n pages ajoutées à « $gname »" else "1 page ajoutée à « $gname »",
+                    )
+                    reload++
+                    postImportProcessing(context, files)
+                } finally {
+                    importEnCours = false
+                }
+            }
+        }
+    }
     // Fiche NDF du groupe : visible si au moins une capture est reconnue NDF (fiche existante ou
     // OCR classé en ticket). Aucune analyse n'est relancée ici.
     var showFiche by remember { mutableStateOf(false) }
@@ -260,6 +297,17 @@ fun GroupEditScreen(
                 // État de synchronisation du groupe ouvert (remplace le bouton « Synchroniser ce
                 // groupe », décision Ric 18/12) : simple voyant, sans action.
                 GroupSyncIcon(group = group, name = name, notes = notes)
+                // Import image / PDF dans ce groupe (bouton dédié dans la barre d'en-tête).
+                IconButton(
+                    modifier = Modifier.size(48.dp),
+                    onClick = { importLauncher.launch(arrayOf("image/*", "application/pdf")) },
+                ) {
+                    Icon(
+                        Icons.Outlined.AddPhotoAlternate,
+                        contentDescription = "Importer une image ou un PDF",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 FilledTonalButton(
                     onClick = { showShare = true },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
