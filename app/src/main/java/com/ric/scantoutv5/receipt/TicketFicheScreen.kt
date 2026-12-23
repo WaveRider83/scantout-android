@@ -260,9 +260,19 @@ fun TicketFicheScreen(
      * Référence posée par la résolution AUTOMATIQUE (changement de date/heure) : remplacée dans
      * l'état local sans écriture immédiate (la fiche passera « dirty », enregistrée par le bouton
      * Enregistrer ou à la fermeture) et marquée auto pour pouvoir suivre un nouveau changement.
+     * [wo] `null` = aucun rapport ne correspond à la nouvelle date/heure : la référence auto
+     * précédente (qui pointerait vers une autre date) est effacée et repasse non-auto.
      */
-    fun appliquerRefAuto(name: String, wo: String) {
+    fun appliquerRefAuto(name: String, wo: String?) {
         val cur = fiches[name] ?: return
+        if (wo == null) {
+            if (cur.refExterne != null) {
+                fiches = fiches + (name to cur.copy(refExterne = null))
+                dirty = true
+            }
+            refsAuto = refsAuto - name
+            return
+        }
         if (cur.refExterne == wo) return
         fiches = fiches + (name to cur.copy(refExterne = wo))
         refsAuto = refsAuto + name
@@ -456,7 +466,8 @@ fun TicketFicheScreen(
                                 FicheEditor(
                                     fiche = fiche,
                                     champs = champsParCapture[name].orEmpty(),
-                                    rapportsInit = rapportsWo,
+                                    rapports = rapportsWo,
+                                    onRapportsChange = { rapportsWo = it },
                                     refAuto = name in refsAuto,
                                     onRefAutoChange = { auto ->
                                         refsAuto = if (auto) refsAuto + name else refsAuto - name
@@ -487,7 +498,8 @@ fun TicketFicheScreen(
                             FicheEditor(
                                 fiche = fiche,
                                 champs = champsParCapture[name].orEmpty(),
-                                rapportsInit = rapportsWo,
+                                rapports = rapportsWo,
+                                onRapportsChange = { rapportsWo = it },
                                 refAuto = name in refsAuto,
                                 onRefAutoChange = { auto ->
                                     refsAuto = if (auto) refsAuto + name else refsAuto - name
@@ -565,10 +577,13 @@ private fun CarteFiche(titre: String, content: @Composable () -> Unit) {
 private fun FicheEditor(
     fiche: TicketFiche,
     champs: List<TicketChamp>,
-    rapportsInit: List<WoRapport>,
+    // Index WOFR remonté dans la fiche (source unique `rapportsWo`) : l'éditeur ne garde pas de
+    // copie locale, il relit donc toujours le dernier index chargé par le parent (charger()).
+    rapports: List<WoRapport>,
+    onRapportsChange: (List<WoRapport>) -> Unit,
     refAuto: Boolean,
     onRefAutoChange: (Boolean) -> Unit,
-    onRefAuto: (String) -> Unit,
+    onRefAuto: (String?) -> Unit,
     onChampsChange: (List<TicketChamp>) -> Unit,
     onChoisirRef: (String) -> Unit = {},
     onChange: (TicketFiche) -> Unit,
@@ -578,9 +593,6 @@ private fun FicheEditor(
     var infoWo by remember { mutableStateOf<String?>(null) }
     var rechercheWo by remember { mutableStateOf(false) }
     var tvaOuvert by remember { mutableStateOf(false) }
-    // Index WOFR (passé par la fiche, rechargé après chaque résolution sans rescanner le dossier)
-    // : la ligne du rapport lié et l'aperçu PDF sont résolus depuis cet index.
-    var rapports by remember { mutableStateOf(rapportsInit) }
     var apercuWo by remember { mutableStateOf<WoRapport?>(null) }
     var choixWo by remember { mutableStateOf(false) }
     // États texte locaux pour les champs numériques/dates : permettent une saisie libre sans
@@ -619,9 +631,15 @@ private fun FicheEditor(
         val rap = withContext(Dispatchers.IO) {
             runCatching { WoStore.load(ctx) }.getOrDefault(emptyList())
         }
-        rapports = rap
-        val trouve = WoStore.choisirPourFiche(rap, dateCible, heureCible) ?: return@LaunchedEffect
-        if (trouve.wo != fiche.refExterne) onRefAuto(trouve.wo)
+        onRapportsChange(rap)
+        val trouve = WoStore.choisirPourFiche(rap, dateCible, heureCible)
+        if (trouve != null) {
+            if (trouve.wo != fiche.refExterne) onRefAuto(trouve.wo)
+        } else if (refAuto) {
+            // Nouvelle date/heure sans rapport correspondant : la réf auto précédente pointe vers
+            // une autre date -> effacée. Une réf manuelle (refAuto=false) n'atteint jamais ce cas.
+            onRefAuto(null)
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -851,7 +869,7 @@ private fun FicheEditor(
                                 rap to runCatching { WoStore.choisirPourFiche(rap, dateRef, heureRef) }.getOrNull()
                             }
                             rechercheWo = false
-                            rapports = res.first
+                            onRapportsChange(res.first)
                             val trouve = res.second
                             when {
                                 trouve != null -> {
