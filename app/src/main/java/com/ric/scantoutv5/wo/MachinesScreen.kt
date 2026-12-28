@@ -1254,8 +1254,15 @@ fun MachinesScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: S
         return sanitizeName(out)
     }
 
+    fun docUri(file: java.io.File): android.net.Uri? = runCatching {
+        FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", file)
+    }.getOrElse {
+        toast = "Document introuvable : ${file.name}"
+        null
+    }
+
     fun openInWord(file: java.io.File): Boolean {
-        val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", file)
+        val uri = docUri(file) ?: return false
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1268,26 +1275,30 @@ fun MachinesScreen(sourcePath: String?, onBack: () -> Unit, initialTemplateId: S
 
     fun sendDocToOneDrive(file: java.io.File): Boolean {
         if (context.packageManager.getLaunchIntentForPackage("com.microsoft.skydrive") == null) return false
-        val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", file)
+        val uri = docUri(file) ?: return true // erreur déjà signalée par le toast, ne pas annoncer « OneDrive absent »
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             setPackage("com.microsoft.skydrive")
         }
-        context.startActivity(intent)
-        return true
+        return runCatching { context.startActivity(intent); true }.getOrElse {
+            toast = "OneDrive n'accepte pas ce document"
+            true
+        }
     }
 
     fun shareDoc(file: java.io.File, title: String) {
-        val uri = FileProvider.getUriForFile(context, "com.ric.scantoutv5.fileprovider", file)
+        val uri = docUri(file) ?: return
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, title)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Partager $title"))
+        runCatching { context.startActivity(Intent.createChooser(intent, "Partager $title")) }.onFailure {
+            toast = "Partage impossible"
+        }
     }
 
     pendingRequired?.let { t ->

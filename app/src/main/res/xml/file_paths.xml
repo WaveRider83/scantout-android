@@ -4,4 +4,6 @@
     <files-path name="publish" path="publish/" />
     <cache-path name="updates" path="update/" />
     <cache-path name="wo" path="wo/" />
+    <!-- Documents .docx générés depuis un modèle WO (Templates.generate → cacheDir/docs) -->
+    <cache-path name="docs" path="docs/" />
 </paths>
